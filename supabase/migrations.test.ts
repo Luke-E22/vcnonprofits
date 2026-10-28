@@ -60,14 +60,43 @@ function triggerFunctionNames(sql: string): string[] {
 const PURE_JOIN_TABLES = new Set<string>([]);
 
 describe('migration files', () => {
-  it('are the five expected files in order', () => {
+  it('are the six expected files in order', () => {
     expect(migrationFiles).toEqual([
       '20261027000100_extensions.sql',
       '20261027000200_tables.sql',
       '20261027000300_rls.sql',
       '20261027000400_functions.sql',
       '20261027000500_storage.sql',
+      '20261027000600_revenue_source.sql',
     ]);
+  });
+
+  it('add the revenue source columns for the ProPublica enrichment (SPEC 7.1)', () => {
+    const revenueSource = migrations[5].sql;
+    expect(revenueSource).toMatch(
+      /alter table public\.organizations\s+add column revenue_source text not null default 'irs_bmf',\s+add column revenue_tax_period text,\s+add column propublica_url text,\s+add column propublica_checked_at timestamptz;/,
+    );
+    expect(revenueSource).toMatch(
+      /constraint organizations_revenue_source_check check \(revenue_source in \('irs_bmf', 'propublica'\)\)/,
+    );
+    expect(revenueSource).toMatch(
+      /revenue_tax_period is null or revenue_tax_period ~ '\^\[0-9\]\{6\}\$'/,
+    );
+    // The comment says what the BMF TAX_PERIOD is and when the import leaves the period null.
+    expect(revenueSource).toMatch(/the latest return filed, of any kind/);
+    expect(revenueSource).toMatch(/null for Form 990-N filers/);
+    const orgRow = typesSource.slice(
+      typesSource.indexOf('organizations: {'),
+      typesSource.indexOf('policy_positions: {'),
+    );
+    for (const column of [
+      'revenue_source',
+      'revenue_tax_period',
+      'propublica_url',
+      'propublica_checked_at',
+    ]) {
+      expect(orgRow, `organizations.${column}`).toMatch(new RegExp(`\\n          ${column}[?]?: `));
+    }
   });
 
   it('enable the two extensions', () => {

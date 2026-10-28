@@ -1,0 +1,10 @@
+{
+  "_comment": "The match.* and featured.* settings with the values supabase/seed.sql inserts (SPEC 4). featured.cap_per_cause is null until Luke decides whether to cap Featured per cause area [CONFIRM]. The stats.* keys are not here: the seed unit writes them to data/fixtures/stats.json when it runs, and src/lib/data/fixtures.ts reads that file beside this one.",
+  "values": {
+    "match.results_count": 3,
+    "match.featured_max_slots": 2,
+    "match.featured_min_score": 0.3,
+    "match.city_penalty": 0.5,
+    "featured.cap_per_cause": null
+  }
+}

@@ -75,6 +75,10 @@ export const IRS_STATUSES = [
 export const ORGANIZATION_SOURCES = ['irs_bmf', 'manual'] as const;
 export type OrganizationSource = (typeof ORGANIZATION_SOURCES)[number];
 
+/** Where organizations.revenue_amount came from (SPEC 7.1), per the 0600 migration. */
+export const ORGANIZATION_REVENUE_SOURCES = ['irs_bmf', 'propublica'] as const;
+export type OrganizationRevenueSource = (typeof ORGANIZATION_REVENUE_SOURCES)[number];
+
 export const NEWS_SOURCES = ['member', 'rss', 'coalition'] as const;
 export type NewsSource = (typeof NEWS_SOURCES)[number];
 

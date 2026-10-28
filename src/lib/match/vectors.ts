@@ -90,10 +90,14 @@ export const CAUSE_AREA_MIN_WEIGHT = 0.5;
 /**
  * Cause area keys for organizations.cause_areas: every cause at or above CAUSE_AREA_MIN_WEIGHT, or
  * the single strongest cause when none reaches it, so every seeded organization with any cause
- * weight shows up under a Directory cause filter. A blank or unrecognized code takes the Z row and
- * lists community_civic; T has no cause weights and lists nothing.
+ * weight shows up under a Directory cause filter. A blank or unrecognized code, or the IRS's own
+ * Z (unknown) classification, says nothing about what the organization does, so it lists no cause
+ * area in the Directory; Donor Match still scores it with the Z row through seedVectorFromNtee.
+ * T has no cause weights and lists nothing.
  */
 export function causeAreasFromNtee(nteeCode: string | null | undefined): CauseKey[] {
+  const letter = nteeMajorGroup(nteeCode);
+  if (!letter || letter === 'Z') return [];
   const group = nteeSeedGroupOrUnknown(nteeCode);
   const weightOf = (key: CauseKey): number => group.cause[key] ?? 0;
   const strong = CAUSE_AREA_KEYS.filter((key) => weightOf(key) >= CAUSE_AREA_MIN_WEIGHT);

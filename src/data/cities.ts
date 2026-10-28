@@ -37,8 +37,16 @@ export const POSTAL_PLACE_NAMES: Record<string, string> = {
   SATICOY: 'Saticoy',
   'LAKE SHERWOOD': 'Lake Sherwood',
   'WESTLAKE VILLAGE': 'Westlake Village',
+  'WESTLAKE VLG': 'Westlake Village',
   'BELL CANYON': 'Bell Canyon',
   'SAN BUENAVENTURA': 'Ventura',
+  // Two more unincorporated places the IRS file uses (24 and 2 rows in the October 2026 file),
+  // confirmed against Luke's reference list in data/reference.
+  'SANTA ROSA VA': 'Santa Rosa Valley',
+  'SANTA ROSA VALLEY': 'Santa Rosa Valley',
+  'POINT MUGU': 'Point Mugu',
+  'PT MUGU': 'Point Mugu',
+  'PT MUGU NAWC': 'Point Mugu',
 };
 
 /**
@@ -57,6 +65,8 @@ export const MATCH_CITY_OF_PLACE: Record<string, CityOption> = {
   Saticoy: UNINCORPORATED,
   'Lake Sherwood': UNINCORPORATED,
   'Bell Canyon': UNINCORPORATED,
+  'Santa Rosa Valley': UNINCORPORATED,
+  'Point Mugu': UNINCORPORATED,
 };
 
 /** Trim, collapse spaces and upper case a raw CITY value from the IRS file. */

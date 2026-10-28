@@ -18,6 +18,11 @@ One line per shipped change. Newest first within a phase.
 - IRS import: names, streets and cities are title-cased for display from the IRS all-caps text, with a conservative acronym list. revenue_amount stores REVENUE_AMT as reported, zeros included; only a blank becomes null. STATUS 01, 02 and 25 are active, any other code present on a row is treated as revoked, a blank is unknown. Rows on a county-line ZIP whose city is outside the county are sent to review and not imported. Westlake Village rows are always reviewed. The import never writes cities_served or countywide, and a refresh writes only IRS_REFRESH_COLUMNS. The ZIP list comes from the Census 2020 ZCTA to county relationship file plus twenty PO Box ZIPs that still need confirmation.
 - RSS and email: a paused feed is recorded in rss_feeds.last_status (there is no paused column). RSS story slugs carry a short hash so they never collide. Undated items are dated at import time. send.ts and fetch.ts are server-only and skip quietly when keys are missing. Email HTML is the one place hex values appear, read from tokens.json.
 
+- Phase 1 seed: settings.stats.* rows hold { value, source } so the caption travels with the number, plus stats.by_city, stats.by_cause_area and stats.by_subsection. Subsections 03, 04 and 06 are imported (04 and 06 with donor_match_eligible false) through one INCLUDE_SUBSECTIONS constant pending SPEC 14 item 3. On refresh, an organization absent from this run's kept county rows is marked unknown; a file that would keep fewer than 90 percent of the last run's organizations is refused before anything is written (MIN_KEPT_SHARE); review rows are deduplicated on EIN and reason; the hidden-profile notice goes to claimed organizations from the cron route and the script; founding partners keep source manual but receive the IRS columns; revenue_tax_period is stored only beside a Form 990 or 990-EZ revenue; ProPublica enrichment refuses to run without --terms-confirmed. Fixture ids are deterministic UUIDs from the EIN.
+- Data layer: pages read through one DataSource chosen per process. With no Supabase variables the site runs in preview mode on data/fixtures (refused when VERCEL_ENV is production). The preview search approximates Postgres websearch plus trigram similarity. Both backends show active organizations only; drafts are returned only with includeDrafts in preview. Preview quiz results live in .cache/quiz-results. Admin-published stats are one settings row, stats.extra, as a list of { label, value, source }. Dates format in America/Los_Angeles. A page past the end returns an empty page with total 0.
+- Stripe: one subscription per organization (checkout refuses with membership_exists; events for another subscription are ignored). Stripe statuses map to the schema as active, trialing, canceled (canceled, incomplete, incomplete_expired) and past_due (past_due, unpaid, paused, unknown). The Featured add-on is a subscription item on the existing subscription, invoiced now with payment_behavior error_if_incomplete after an in-dashboard confirmation, not a second Checkout. The per-cause cap applies to every cause the buyer lists. Event idempotency rows live in settings under stripe.event.* and are pruned nightly by the reconcile cron. Emails link to /dashboard. Payment methods are cards only.
+- Place names: Santa Rosa Valley and Point Mugu count as unincorporated county for Donor Match. Organizations with a blank, unrecognized or Z NTEE code carry no cause area in the Directory.
+
 ## Phase 0: Scaffold and design
 
 - Scaffold Next.js 16 (App Router, TypeScript, Tailwind 4, pnpm) with the VCN build kit copied in unchanged under `design/`.
@@ -120,6 +125,76 @@ One line per shipped change. Newest first within a phase.
 - Send the Featured disclosure line with every quiz results email and label a featured match with the gold Featured tag in the HTML version.
 - Document the Resend SMTP settings Supabase needs so magic link email goes out through Resend.
 
+## Phase 1: Seed
+
+- Add the IRS import pipeline (src/lib/irs/run-import.ts): streams the EO BMF, inserts new county organizations with seed vectors and cause areas, refreshes existing ones through refreshFields only, writes import_review, import_logs and the settings.stats.* rows, with a Supabase store and an in-memory store.
+- Add pnpm seed:irs with --dry-run, --refresh, --fresh and --cache-dir; a dry run writes data/fixtures/organizations.json, stats.json and import-summary.txt and touches no database.
+- Run the first dry-run import against the October 2026 IRS file: 3,855 Ventura County organizations, both founding partners flagged, fixtures committed under data/fixtures.
+- Add /api/cron/irs-refresh: the monthly refresh behind the CRON_SECRET header, 503 without Supabase, organizations missing from the file go to irs_status unknown.
+- Add migration 20261027000600_revenue_source: organizations.revenue_source, revenue_tax_period, propublica_url and propublica_checked_at, with matching types.
+- Add ProPublica enrichment (src/lib/irs/propublica.ts, pnpm seed:propublica): one request a second, retry on 429, replaces IRS revenue only with a newer filing; --limit, --offset and --dry-run.
+- Add data/README.md describing the generated fixtures and the rule that they are never edited by hand.
+- Refuse an IRS file that keeps fewer than 90 percent of the organizations the last file had (MIN_KEPT_SHARE) before anything is written, so a truncated or reorganized extract can never mark the Directory unknown or publish a zero Stat; the refusal, and every other failed run, is recorded in import_logs.
+- Chunk every in filter of SupabaseImportStore by encoded length as well as by count (FILTER_CHAR_BUDGET), so the slug collision lookup stays under the Supabase gateway URL limit on the first seed.
+- Write an import_review row once per EIN and reason, resolved or not, so a monthly refresh does not re-insert the review set.
+- Keep source manual on the founding partners through the refresh, so they never join the absent-from-file check.
+- Store revenue_tax_period only beside a revenue a Form 990 or 990-EZ filer reported; Form 990-N filers and a blank revenue carry no period, and the column comment says why.
+- Email the member of every claimed profile the refresh hides (SPEC 12) with the organizationRevoked template, from the cron route through sendEmail and from pnpm seed:irs through Resend; count notices in import_logs and list every hidden EIN there.
+- Write stats.by_city, stats.by_cause_area and stats.by_subsection to settings beside the totals (SPEC 7.5), each with its source line.
+- Require --terms-confirmed on pnpm seed:propublica until ProPublica's terms are confirmed [CONFIRM].
+- Move the .env and argv helpers out of the import library into scripts/seed-irs.ts so they stay out of the server bundle.
+- Test SupabaseImportStore and SupabaseEnrichmentStore on a supabase-js client with a recorded fetch.
+- Regenerate data/fixtures from the October 2026 file: 3,855 organizations, 8 stats rows, tax periods only where a 990 or 990-EZ reported revenue.
+- Reword data/README.md: only the three generated files are never edited by hand; the four preview fixtures beside them belong to the data unit.
+
+### Data access layer and preview mode
+
+- Add the data access layer in src/lib/data: one DataSource interface every page reads through, a Supabase backend that calls the migration's SQL functions through rpc under RLS, and a fixture backend for preview mode on a laptop with no database.
+- Add preview fixtures under data/fixtures: three sample News stories, the first policy position published for preview only, the match.* and featured.* settings with the seed values, and the two founding partner sign-ons.
+- Add page formatting helpers in src/lib/data/format.ts: card and long dates per BRAND in the county time zone, revenue band labels, and OrgCard and NewsItem props from data rows.
+- Add preview fixtures under data/fixtures: three sample News stories that say they are samples, the first policy position as the draft seed.sql seeds it, the match.* and featured.* settings with the seed values, and an empty sign-on list.
+- Add getOrganizationsByIds for the Donor Match results page: OrgCard data plus the vector, countywide flag and cities served, in the order of a saved result's ids, active organizations only.
+- Hide a profile whose IRS status is not active from both data backends, the rule the public organizations policy and SPEC 7.3 and 12 apply, so preview mode shows what production shows.
+- Return an empty News page instead of an error when ?page= is past the end, and order the feed by published_at, created_at and id so equal timestamps page stably.
+- Count Policy Agenda sign-ons for every position in one query and from the rows a position page already reads, instead of one sign_on_count call and one client per position.
+- Add includeDrafts to the policy position reads so an admin, or a preview page behind isPreviewMode(), can render a draft position; the public reads never return one.
+- Read stats.extra, a list of admin-published Stats with label, value and source, through settings_get for About; an entry without a source is dropped.
+- Make the preview Directory search match Postgres more closely: a term matches a word by equal stem or as a prefix within three characters, possessives are dropped, and the fallback is pg_trgm's trigram similarity at the 0.3 threshold instead of substring matching.
+- Count an admin Featured comp as a live placement in preview Donor Match candidates, as match_candidates does.
+- Warn in every environment when pages read data/fixtures, and refuse preview mode when VERCEL_ENV is production so sample content is never served as the live site.
+
+### Stripe membership library
+
+- Add the Stripe client with a pinned API version, tier data and live Price reads with a ten minute cache for the join page (src/lib/stripe/client, tiers, price-ids, prices)
+- Add Featured derivation, posting rights and the 14 day grace helpers as the TypeScript twin of reconcile_featured (src/lib/stripe/featured)
+- Wire Stripe webhook handlers for checkout completed, subscription created, updated and deleted, and failed payments, with event id idempotency and the welcome, ending and payment failed emails (src/lib/stripe/webhook, src/app/api/webhooks/stripe)
+- Add membership Checkout in subscription mode, the Featured add-on as a subscription item on the existing subscription, the per-cause cap check and Customer Portal sessions (src/lib/stripe/checkout)
+- Add the Supabase-backed membership store on the service role client for the webhook and checkout (src/lib/stripe/store)
+- Add the nightly reconcile cron route that runs reconcile_featured() and reports grace counts (src/app/api/cron/reconcile)
+- Enforce one Stripe subscription per organization: checkout refuses an organization with a live or comped membership (membership_exists) and the webhook ignores events about any other subscription while the tracked one is live (src/lib/stripe/checkout, webhook, featured canStartNewSubscription)
+- Give an incomplete Stripe subscription no standing: it mirrors as canceled with no posting, no Featured and no welcome until the payment completes (src/lib/stripe/webhook)
+- Record processed Stripe events as processing then done, retry a delivery that meets a fresh claim (409) and take over a claim older than five minutes, so a webhook cut off mid-request no longer loses the event (src/lib/stripe/webhook, store, src/app/api/webhooks/stripe)
+- Add the Featured add-on to an existing subscription only when its prorated invoice is paid (payment_behavior error_if_incomplete, payment_failed on a decline) and rename the call addFeaturedToMembership (src/lib/stripe/checkout)
+- Send the membership welcome when a new subscription takes over a canceled row, and send the ending and welcome emails to the Stripe customer when the organization has no claimant (src/lib/stripe/webhook)
+- Check the per-cause Featured cap on every cause area the buyer lists, matching how Featured organizations are counted (src/lib/stripe/featured featuredCausesFull, checkout)
+- Prune processed Stripe event ids older than seven days from the nightly reconcile cron and report the count (src/app/api/cron/reconcile)
+- Guard the checkout tier at runtime (invalid_tier) and mark the tier cadence copy [CONFIRM] (src/lib/stripe/checkout, tiers)
+- Add the Stripe Dashboard, keys, webhook, portal and cron setup checklist (src/lib/stripe/README.md)
+
+### Shared form and content components
+
+- Add form.css and the form components TextField, TextArea, SelectField, CheckboxField, FileField, Fieldset, Notice, FormMessage and SubmitButton (@/components/form) with visible labels, hint and error linked by aria-describedby, aria-invalid on error, Notice roles, and a pending label with aria-busy on SubmitButton.
+- Add content.css and the content components Markdown (react-markdown with GFM, no raw HTML, headings demoted one level, external links in a new tab), Pagination, PageHeader and EmptyState (@/components/content).
+- Add Forms and Content sections to /styleguide with 24 tests across both kits.
+
+### Corrections after review
+
+- Add Santa Rosa Valley, Point Mugu and the USPS spelling Westlake Vlg to the county place names (23, 2 and 319 rows in the October 2026 file); the county filter's alias table is gone.
+- Stop listing a cause area for organizations with a blank, unrecognized or Z (unknown) NTEE code; Donor Match still scores them with the Z row. Community and civic life drops from 1,625 to 677 organizations in the Directory.
+- Save Luke's reference list of 4,120 county nonprofits as data/reference/ventura_county_nonprofits.csv with a README; it is a cross-check, not a source.
+- Regenerate data/fixtures from the October 2026 file: 3,855 organizations, 1,200 rows for review, 12 unmatched place names.
+- Turn off Cache Components and Next's agentRules; move the Vitest config to two projects (jsdom for components and pages, node for the rest).
+
 ## Open questions for Luke
 
 Beyond SPEC.md section 14, which still stands in full:
@@ -132,3 +207,11 @@ Beyond SPEC.md section 14, which still stands in full:
 - Westlake Village: all 364 rows are reviewed, including WESTLAKE VLG rows with a Thousand Oaks ZIP, as SPEC 7.2 says. Narrow it if that is review noise.
 - IRS STATUS 12 (a 4947(a)(2) trust) is the only non-active code the file carries; it is treated as revoked. Choose a different word for the member email if that reads wrong.
 - Emails say "reply to this email", which assumes EMAIL_FROM is a monitored inbox.
+- ProPublica: confirm its terms allow the enrichment before running pnpm seed:propublica --terms-confirmed (SPEC 7.1 and 12).
+- 501(c)(4) and 501(c)(6): the October 2026 file has 117 and 96 of them in the county; they are imported with a "Not a charity" note and kept out of Donor Match until SPEC 14 item 3 is answered.
+- Refresh safety floor: a monthly file that would keep fewer than 90 percent of the previous organizations is refused. Keep 0.9 or choose another floor.
+- Founding partners: today the refresh updates their IRS columns (address, revenue, status) but never their flags, website or vector. Say if they should be left entirely to seed.sql and the dashboard.
+- Cron scheduling: vercel.json schedules the hourly RSS import, the monthly IRS refresh and the nightly reconcile. Do not also create the pg_cron job described in supabase/README.md.
+- Stripe setup is manual: four Prices, the webhook endpoint subscribed to five event types, and the Customer Portal configuration; src/lib/stripe/README.md is the checklist.
+- Featured add-on purchase from the dashboard charges the saved card after an in-site confirmation. Say if you want a Stripe-hosted confirmation screen instead.
+- Westlake Village: 354 organizations carry that postal address (most inside Thousand Oaks city limits); all are flagged for review as SPEC 7.2 says.

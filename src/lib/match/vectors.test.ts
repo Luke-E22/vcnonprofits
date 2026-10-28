@@ -224,15 +224,21 @@ describe('causeAreasFromNtee', () => {
     expect(causeAreasFromNtee('B')).toEqual(['education', 'youth']);
     expect(causeAreasFromNtee('E')).toEqual(['health']);
     expect(causeAreasFromNtee('X')).toEqual(['community_civic']);
-    for (const code of ['U', 'V', 'Y', 'Z', null, '']) {
+    for (const code of ['U', 'V', 'Y']) {
       expect(causeAreasFromNtee(code), String(code)).toEqual(['community_civic']);
     }
     expect(causeAreasFromNtee('T')).toEqual([]);
   });
 
-  it('gives every eligible letter at least one cause area', () => {
+  it('lists no cause area for a blank, unrecognized or Z (unknown) code', () => {
+    for (const code of ['Z', 'Z99', null, '', '9', undefined]) {
+      expect(causeAreasFromNtee(code), String(code)).toEqual([]);
+    }
+  });
+
+  it('gives every eligible letter except Z at least one cause area', () => {
     for (const group of NTEE_SEED_GROUPS) {
-      if (!group.donorMatchEligible) continue;
+      if (!group.donorMatchEligible || group.letter === 'Z') continue;
       expect(causeAreasFromNtee(group.letter).length, group.letter).toBeGreaterThan(0);
     }
   });

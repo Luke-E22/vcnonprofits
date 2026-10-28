@@ -140,11 +140,11 @@ describe('rowToOrganization', () => {
   });
 
   it('uses the raw city for the slug when the city is not a county place', () => {
-    const santaRosa: BmfRow = { ...STARTUP_VENTURA, CITY: 'SANTA ROSA VA', ZIP: '93012' };
-    const org = rowToOrganization(santaRosa, classifyRow(santaRosa), FILE_DATE);
+    const misspelled: BmfRow = { ...STARTUP_VENTURA, CITY: 'OXANRD', ZIP: '93030' };
+    const org = rowToOrganization(misspelled, classifyRow(misspelled), FILE_DATE);
     expect(org.city_normalized).toBeNull();
-    expect(org.city).toBe('Santa Rosa Va');
-    expect(org.slug).toBe('startup-ventura-santa-rosa-va');
+    expect(org.city).toBe('Oxanrd');
+    expect(org.slug).toBe('startup-ventura-oxanrd');
   });
 
   it('stores the postal place as city_normalized and uses it in the slug', () => {

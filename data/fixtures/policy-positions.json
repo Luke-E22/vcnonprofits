@@ -1,0 +1,18 @@
+{
+  "_comment": "The first policy position exactly as supabase/seed.sql seeds it, status draft included. It stays a draft until Luke replaces every placeholder in evidence_md and the [CONFIRM] items in ask_md (SPEC 5.9, 14 item 6). In preview mode the About and position pages read it with includeDrafts: isPreviewMode() and mark it as a draft; the public reads never return it.",
+  "items": [
+    {
+      "id": "9f5a934a-345c-4b62-845f-e6519f0a7b58",
+      "slug": "fund-the-organizations-already-doing-the-work",
+      "title": "Fund the organizations already doing the work",
+      "summary": "We ask the Board of Supervisors to commission a public study comparing nonprofit contracting with direct county delivery before the county expands its own service lines.",
+      "position_md": "Ventura County should study contracting more of its social services to the county's nonprofits instead of expanding direct agency delivery.",
+      "evidence_md": "> [PLACEHOLDER, CONFIRM with Luke: county budget figures for the relevant service lines]\n\n> [PLACEHOLDER, CONFIRM with Luke: cost comparisons between nonprofit contracting and direct county delivery]\n\n> [PLACEHOLDER, CONFIRM with Luke: examples from other California counties]",
+      "ask_md": "The Board of Supervisors directs the County Executive Office to produce a public cost-and-outcomes study comparing nonprofit contracting with direct county delivery for [CONFIRM service lines], reporting by [CONFIRM date].",
+      "status": "draft",
+      "deadline": null,
+      "created_at": "2026-10-01T16:00:00Z",
+      "updated_at": "2026-10-01T16:00:00Z"
+    }
+  ]
+}

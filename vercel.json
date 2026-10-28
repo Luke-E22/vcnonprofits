@@ -1,0 +1,7 @@
+{
+  "crons": [
+    { "path": "/api/cron/rss", "schedule": "17 * * * *" },
+    { "path": "/api/cron/reconcile", "schedule": "15 10 * * *" },
+    { "path": "/api/cron/irs-refresh", "schedule": "30 11 2 * *" }
+  ]
+}

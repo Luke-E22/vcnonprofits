@@ -1,0 +1,45 @@
+Ventura County nonprofits in the IRS Exempt Organizations Business Master File, October 2026
+Organizations imported: 3,855
+By city:
+  Ventura: 667
+  Oxnard: 506
+  Simi Valley: 453
+  Thousand Oaks: 453
+  Camarillo: 429
+  Westlake Village: 354
+  Ojai: 241
+  Newbury Park (Thousand Oaks): 171
+  Moorpark: 170
+  Santa Paula: 111
+  Fillmore: 72
+  Port Hueneme: 63
+  Oak Park: 45
+  Somis: 31
+  Ojai Valley: 24
+  Santa Rosa Valley: 23
+  Bell Canyon: 20
+  Unmatched place: 12
+  Lake Sherwood: 5
+  Piru: 3
+  Point Mugu: 2
+By cause area:
+  Youth: 773
+  Community and civic life: 677
+  Education: 400
+  Food, housing and crisis: 384
+  Arts and culture: 302
+  Health: 228
+  Animals: 134
+  Economic opportunity: 119
+  Environment: 75
+By subsection:
+  501(c)(3): 3,642
+  501(c)(4): 117
+  501(c)(6): 96
+Donor Match eligible: 3,291 of 3,855 (not eligible: 564)
+Reported revenue: $3.9B ($3,869,560,770) across 2,729 organizations with a revenue amount in the file
+Source: IRS Exempt Organizations Business Master File, October 2026
+Rows for review: 1,200 (821 reviewed without import)
+Rows skipped by subsection: 288
+Organizations in organizations.json: 3,855 (every imported status)
+Dry run on 2026-10-28T05:37:13.935Z from eo_ca.csv

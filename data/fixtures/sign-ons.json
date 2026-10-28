@@ -1,0 +1,4 @@
+{
+  "_comment": "Sign-ons for preview mode (src/lib/data/fixtures.ts). Empty on purpose: no organization has signed anything, and the first position is still a draft, which the database would not let anyone sign. A row names its position and organization by slug: { position_slug, org_slug, signed_at, org_name, org_city }, the last two read only when organizations.json is missing. The sign-on panel's populated state is exercised with inline rows in src/lib/data/fixtures.test.ts.",
+  "items": []
+}

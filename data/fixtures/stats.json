@@ -1,0 +1,94 @@
+[
+  {
+    "key": "stats.organizations_count",
+    "value": {
+      "value": 3855,
+      "source": "Source: IRS Exempt Organizations Business Master File, October 2026"
+    }
+  },
+  {
+    "key": "stats.cities_count",
+    "value": {
+      "value": 10,
+      "source": "Source: incorporated cities of Ventura County, October 2026"
+    }
+  },
+  {
+    "key": "stats.revenue_sum",
+    "value": {
+      "value": 3869560770,
+      "source": "Source: IRS EO BMF revenue field, October 2026"
+    }
+  },
+  {
+    "key": "stats.revenue_count",
+    "value": {
+      "value": 2729,
+      "source": "Source: IRS EO BMF revenue field, October 2026"
+    }
+  },
+  {
+    "key": "stats.as_of",
+    "value": {
+      "value": "October 2026",
+      "source": "Source: IRS Exempt Organizations Business Master File, October 2026"
+    }
+  },
+  {
+    "key": "stats.by_city",
+    "value": {
+      "value": {
+        "Ventura": 667,
+        "Oxnard": 506,
+        "Simi Valley": 453,
+        "Thousand Oaks": 453,
+        "Camarillo": 429,
+        "Westlake Village": 354,
+        "Ojai": 241,
+        "Newbury Park (Thousand Oaks)": 171,
+        "Moorpark": 170,
+        "Santa Paula": 111,
+        "Fillmore": 72,
+        "Port Hueneme": 63,
+        "Oak Park": 45,
+        "Somis": 31,
+        "Ojai Valley": 24,
+        "Santa Rosa Valley": 23,
+        "Bell Canyon": 20,
+        "Unmatched place": 12,
+        "Lake Sherwood": 5,
+        "Piru": 3,
+        "Point Mugu": 2
+      },
+      "source": "Source: IRS Exempt Organizations Business Master File, October 2026"
+    }
+  },
+  {
+    "key": "stats.by_cause_area",
+    "value": {
+      "value": {
+        "Youth": 773,
+        "Community and civic life": 677,
+        "Education": 400,
+        "Food, housing and crisis": 384,
+        "Arts and culture": 302,
+        "Health": 228,
+        "Animals": 134,
+        "Economic opportunity": 119,
+        "Environment": 75
+      },
+      "source": "Source: IRS Exempt Organizations Business Master File, October 2026"
+    }
+  },
+  {
+    "key": "stats.by_subsection",
+    "value": {
+      "value": {
+        "03": 3642,
+        "04": 117,
+        "06": 96
+      },
+      "source": "Source: IRS Exempt Organizations Business Master File, October 2026"
+    }
+  }
+]

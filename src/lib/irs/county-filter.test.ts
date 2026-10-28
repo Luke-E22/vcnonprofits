@@ -22,6 +22,12 @@ const CITY_ZIPS: Record<(typeof CITIES)[number], string> = {
 
 /** A ZIP the BMF uses with each postal name. Some are shared ZIPs; only Westlake Village reviews. */
 const POSTAL_ZIPS: Record<string, string> = {
+  'WESTLAKE VLG': '91361-1234',
+  'SANTA ROSA VA': '93012-0000',
+  'SANTA ROSA VALLEY': '93012-0000',
+  'POINT MUGU': '93042-0000',
+  'PT MUGU': '93042-0000',
+  'PT MUGU NAWC': '93042-0000',
   'NEWBURY PARK': '91320',
   'OAK PARK': '91377',
   'OAK VIEW': '93022',
@@ -83,17 +89,27 @@ describe('classifyRow', () => {
     expect(result.reviewReason).not.toContain('SPEC');
   });
 
+  it('reads Santa Rosa Valley and Point Mugu as county places', () => {
+    expect(classifyRow(row('SANTA ROSA VA', '93012-0000')).cityNormalized).toBe(
+      'Santa Rosa Valley',
+    );
+    expect(classifyRow(row('PT MUGU NAWC', '93042-0000')).cityNormalized).toBe('Point Mugu');
+    expect(classifyRow(row('POINT MUGU', '93042'))).toMatchObject({
+      keep: true,
+      matchedBy: 'both',
+      review: false,
+    });
+  });
+
   it('keeps a ZIP-only match on a listed ZIP but sends it to review', () => {
-    const result = classifyRow(row('SANTA ROSA VA', '93012-0000'));
+    const result = classifyRow(row('OXANRD', '93030-0000'));
     expect(result).toMatchObject({
       keep: true,
       matchedBy: 'zip',
       review: true,
       cityNormalized: null,
     });
-    expect(result.reviewReason).toBe(
-      'ZIP 93012 matched but city SANTA ROSA VA is not a county place',
-    );
+    expect(result.reviewReason).toBe('ZIP 93030 matched but city OXANRD is not a county place');
   });
 
   it('keeps a city-only match with a non-county ZIP but sends it to review', () => {

@@ -33,14 +33,6 @@ export interface RowClassification {
   zip5: string | null;
 }
 
-/**
- * USPS abbreviations the IRS file uses for county places that src/data/cities.ts spells out.
- * Looked up after normalizeCityName, so keys are upper case with single spaces.
- */
-export const CITY_ALIASES: Readonly<Record<string, string>> = {
-  'WESTLAKE VLG': 'WESTLAKE VILLAGE',
-};
-
 /** The display name cities.ts gives Westlake Village; SPEC 7.2 flags it for review every time. */
 const WESTLAKE_VILLAGE = POSTAL_PLACE_NAMES['WESTLAKE VILLAGE'];
 
@@ -70,8 +62,7 @@ export function classifyRow(row: ClassifiableRow): RowClassification {
   if ((row.STATE ?? '').trim().toUpperCase() !== 'CA') return dropped(null, zip);
 
   const cityUpper = normalizeCityName(row.CITY ?? '');
-  const cityKey = CITY_ALIASES[cityUpper] ?? cityUpper;
-  const cityNormalized = cityKey ? cityNormalizedFor(cityKey) : null;
+  const cityNormalized = cityUpper ? cityNormalizedFor(cityUpper) : null;
 
   const cityMatch = cityNormalized !== null;
   const listedZip = isVenturaCountyZip(zip);
