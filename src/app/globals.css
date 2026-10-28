@@ -1,26 +1,99 @@
-@import "tailwindcss";
+@import 'tailwindcss';
+@import '../design/tokens.css';
+@import '../components/ui/ui.css' layer(components);
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
+/* Font stacks. The two variables come from next/font/local in src/app/fonts.ts. */
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-serif: var(--font-newsreader), Georgia, 'Times New Roman', serif;
+  --font-sans: var(--font-public-sans), system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@layer base {
+  html,
+  body {
+    min-height: 100%;
+    background: var(--surface);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 26px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Native controls and scrollbars follow the chosen theme. */
+  :root[data-theme='light'] {
+    color-scheme: light;
+  }
+  :root[data-theme='dark'] {
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme='light']) {
+      color-scheme: dark;
+    }
+  }
+
+  /* Keyboard focus: a 2px gap in the ground color, then a solid 2px ring. Never removed. */
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+  .vcn-on-navy :focus-visible {
+    outline-color: var(--focus-ring-on-navy);
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+@layer components {
+  /* One container, container-max wide, centered. space-6 gutters below 768px, space-8 above. */
+  .vcn-container {
+    width: 100%;
+    max-width: var(--container-max);
+    margin-inline: auto;
+    padding-inline: var(--space-6);
+  }
+  @media (min-width: 768px) {
+    .vcn-container {
+      padding-inline: var(--space-8);
+    }
+  }
+
+  /* Assets that differ by theme, such as the header lockup. Both follow the data-theme rules. */
+  .vcn-dark-only {
+    display: none;
+  }
+  :root[data-theme='dark'] .vcn-dark-only {
+    display: block;
+  }
+  :root[data-theme='dark'] .vcn-light-only {
+    display: none;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme='light']) .vcn-dark-only {
+      display: block;
+    }
+    :root:not([data-theme='light']) .vcn-light-only {
+      display: none;
+    }
+  }
+
+  /* Running text never exceeds prose-max. Links in it are underlined in the link color. */
+  .vcn-prose {
+    max-width: var(--prose-max);
+  }
+  .vcn-prose a {
+    color: var(--link);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+
+/* Motion is 150ms ease-out on color and shadow. People who ask for less get none. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    transition: none;
+  }
 }

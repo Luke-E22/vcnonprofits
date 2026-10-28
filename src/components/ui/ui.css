@@ -1,0 +1,512 @@
+/* Ventura County Nonprofits: component stylesheet. A port of design/components/reference.css.
+   Every value is a token from tokens.css. Base styles for html and body live in globals.css. */
+
+/* Preview helpers used by the styleguide */
+.vcn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-4);
+}
+.vcn-row > .vcn-org,
+.vcn-row > .vcn-stat {
+  flex: 1 1 var(--card-min);
+  width: auto;
+}
+.vcn-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+.vcn-plate {
+  background: var(--navy);
+  border: 1px solid var(--navy-edge);
+  border-radius: var(--radius-md);
+}
+
+/* Button */
+.vcn-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+  min-height: 44px;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+  color: var(--ink);
+  cursor: pointer;
+  text-decoration: none;
+  transition:
+    background-color 150ms ease-out,
+    border-color 150ms ease-out,
+    color 150ms ease-out;
+}
+.vcn-btn:hover {
+  background: var(--surface-sunken);
+}
+.vcn-btn-lg {
+  font-size: 17px;
+  line-height: 24px;
+  min-height: 52px;
+  padding: var(--space-3) var(--space-5);
+}
+.vcn-btn-primary {
+  background: var(--navy);
+  border-color: var(--navy-edge);
+  color: var(--on-navy);
+}
+.vcn-btn-primary:hover {
+  background: var(--pacific);
+  border-color: var(--pacific);
+  color: var(--on-pacific);
+}
+.vcn-btn-secondary {
+  background: transparent;
+  border-color: var(--pacific);
+  color: var(--pacific);
+}
+.vcn-btn-secondary:hover {
+  background: var(--pacific-soft);
+}
+.vcn-btn-quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--pacific);
+  padding-left: var(--space-2);
+  padding-right: var(--space-2);
+}
+.vcn-btn-quiet:hover {
+  background: var(--pacific-soft);
+}
+.vcn-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.vcn-btn[disabled],
+.vcn-btn[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+/* on a navy plate */
+.vcn-on-navy .vcn-btn-primary {
+  background: var(--on-navy);
+  border-color: var(--on-navy);
+  color: var(--navy);
+}
+.vcn-on-navy .vcn-btn-primary:hover {
+  background: var(--on-navy-muted);
+  border-color: var(--on-navy-muted);
+  color: var(--navy);
+}
+.vcn-on-navy .vcn-btn-secondary {
+  border-color: var(--on-navy);
+  color: var(--on-navy);
+}
+.vcn-on-navy .vcn-btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+.vcn-on-navy .vcn-btn:focus-visible {
+  outline-color: var(--focus-ring-on-navy);
+}
+/* Icons are 16px inside buttons and Tags (CLAUDE.md, BRAND.md); reference.css drew 18px and 14px. */
+.vcn-btn svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+/* Tag */
+.vcn-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--surface-sunken);
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.vcn-tag-pacific {
+  background: var(--pacific-soft);
+  color: var(--pacific);
+}
+.vcn-tag-gold {
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+.vcn-tag-kelp {
+  background: var(--kelp-soft);
+  color: var(--kelp);
+}
+.vcn-tag-alert {
+  background: var(--alert-soft);
+  color: var(--alert);
+}
+.vcn-tag svg {
+  width: 16px;
+  height: 16px;
+}
+button.vcn-tag {
+  border: 0;
+  cursor: pointer;
+}
+button.vcn-tag:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* SearchField */
+.vcn-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  max-width: 560px;
+}
+.vcn-field-label {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.vcn-field-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.vcn-field-wrap svg {
+  position: absolute;
+  left: var(--space-3);
+  width: 20px;
+  height: 20px;
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+.vcn-field-input {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 16px;
+  line-height: 26px;
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4) var(--space-2) 44px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+  color: var(--ink);
+}
+.vcn-field-input::placeholder {
+  color: var(--ink-muted);
+}
+.vcn-field-input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-color: var(--pacific);
+}
+.vcn-field-hint {
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--ink-muted);
+}
+
+/* OrgCard */
+.vcn-org {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 420px;
+  min-width: var(--card-min);
+  padding: var(--space-5);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+  color: var(--ink);
+  text-decoration: none;
+  transition:
+    box-shadow 150ms ease-out,
+    border-color 150ms ease-out;
+}
+a.vcn-org:hover {
+  box-shadow: var(--shadow-card);
+  border-color: var(--line-strong);
+}
+a.vcn-org:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+/* Featured: the gold Tag in the head and a gold top rule, as on a featured NewsItem (BRAND.md). */
+.vcn-org-featured {
+  border-top: 3px solid var(--gold);
+}
+.vcn-org-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.vcn-org-name {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.vcn-org-meta {
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--ink-muted);
+}
+.vcn-org-mission {
+  margin: 0;
+  font-size: 16px;
+  line-height: 26px;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.vcn-org-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.vcn-org-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--pacific);
+  margin-top: var(--space-1);
+}
+.vcn-org-cta svg {
+  width: 16px;
+  height: 16px;
+}
+/* The directory grid: auto-fill columns at least card-min wide, space-5 gaps. Cards fill their cell. */
+.vcn-org-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr));
+  gap: var(--space-5);
+}
+.vcn-org-grid > .vcn-org {
+  max-width: none;
+  min-width: 0;
+}
+
+/* NewsItem */
+.vcn-news {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-2);
+  width: 100%;
+  max-width: 720px;
+  padding: var(--space-4) 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  text-decoration: none;
+}
+.vcn-news-card {
+  padding: var(--space-5);
+  border: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+.vcn-news-featured {
+  border-top: 3px solid var(--gold);
+}
+a.vcn-news:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+.vcn-news-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--ink-muted);
+}
+.vcn-news-source b {
+  font-weight: 600;
+  color: var(--ink);
+}
+.vcn-news-headline {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 600;
+  color: var(--ink);
+}
+a.vcn-news:hover .vcn-news-headline {
+  color: var(--pacific);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.vcn-news-excerpt {
+  margin: 0;
+  font-size: 16px;
+  line-height: 26px;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+/* The news feed: a single column of rows at prose-max. */
+.vcn-news-list {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: var(--prose-max);
+}
+.vcn-news-list > .vcn-news {
+  max-width: none;
+}
+
+/* QuizOption */
+.vcn-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 560px;
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  transition:
+    background-color 150ms ease-out,
+    border-color 150ms ease-out;
+}
+.vcn-opt:hover {
+  background: var(--surface-sunken);
+}
+.vcn-opt:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.vcn-opt[aria-checked='true'] {
+  background: var(--pacific-soft);
+  border-color: var(--pacific);
+}
+.vcn-opt-radio {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-top: 2px;
+  border-radius: 50%;
+  border: 2px solid var(--line-strong);
+  background: var(--surface-raised);
+  display: grid;
+  place-items: center;
+}
+.vcn-opt[aria-checked='true'] .vcn-opt-radio {
+  border-color: var(--pacific);
+  background: var(--pacific);
+  color: var(--on-pacific);
+}
+.vcn-opt-radio svg {
+  width: 14px;
+  height: 14px;
+  display: none;
+}
+.vcn-opt[aria-checked='true'] .vcn-opt-radio svg {
+  display: block;
+}
+.vcn-opt-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.vcn-opt-label {
+  font-size: 16px;
+  line-height: 26px;
+  font-weight: 600;
+}
+.vcn-opt-desc {
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--ink-muted);
+}
+
+/* Stat */
+.vcn-stat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 160px;
+  padding: var(--space-5);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+}
+.vcn-stat-value {
+  font-family: var(--font-serif);
+  font-size: 48px;
+  line-height: 52px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.vcn-stat-label {
+  font-size: 16px;
+  line-height: 26px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.vcn-stat-source {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-muted);
+}
+.vcn-on-navy .vcn-stat {
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.24);
+}
+.vcn-on-navy .vcn-stat-value,
+.vcn-on-navy .vcn-stat-label {
+  color: var(--on-navy);
+}
+.vcn-on-navy .vcn-stat-source {
+  color: var(--on-navy-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vcn-btn,
+  .vcn-org,
+  .vcn-opt {
+    transition: none;
+  }
+}

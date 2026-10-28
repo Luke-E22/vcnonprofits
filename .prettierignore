@@ -7,3 +7,5 @@ public
 src/lib/supabase/database.types.ts
 data/fixtures
 CHANGELOG.md
+CLAUDE.md
+SPEC.md

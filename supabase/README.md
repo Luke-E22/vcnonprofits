@@ -1,0 +1,141 @@
+# Supabase
+
+The database for vcnonprofits.com: Postgres tables, row level security, query functions, storage
+buckets and the seed. Everything here is applied to a Supabase project by hand or with the
+Supabase CLI. Nothing in the app creates tables at runtime.
+
+## Files
+
+```
+supabase/
+  migrations/
+    20261027000100_extensions.sql   pgcrypto, pg_trgm
+    20261027000200_tables.sql       every table in SPEC.md section 4, indexes, updated_at triggers
+    20261027000300_rls.sql          is_admin(), my_org_id(), membership_in_good_standing(), can_sign_on(), guard triggers, policies
+    20261027000400_functions.sql    search_organizations, match_candidates, reconcile_featured, the news quota trigger and so on
+    20261027000500_storage.sql      logos (public) and claim-evidence (private) buckets and policies
+  seed.sql                          settings, the two founding partners, the first policy position
+  migrations.test.ts                static checks on the SQL (RLS everywhere, timestamps, no em dash)
+```
+
+## Apply the migrations and the seed
+
+Either path works. Run the files in filename order; each one depends on the one before it.
+
+**SQL editor.** In the Supabase dashboard open SQL editor, paste `20261027000100_extensions.sql`,
+run it, and repeat for 0200, 0300, 0400 and 0500. Then paste and run `seed.sql`.
+
+**CLI.** With the Supabase CLI installed and the project linked:
+
+```
+supabase link --project-ref <project-ref>
+supabase db push
+psql "$DATABASE_URL" -f supabase/seed.sql
+```
+
+`supabase db push` applies every file in `migrations/` that the project has not seen. The seed is
+not part of `db push`; run it once with `psql` (the connection string is under Project settings,
+Database). The seed is safe to run again: settings use `on conflict do nothing`, the founding
+partners are matched by EIN, and the policy position is matched by slug.
+
+Run the seed before `pnpm seed:irs`. The IRS import upserts by EIN and must never clear
+`founding_partner`, `featured`, `verified`, `countywide`, `website` or `match_vector`.
+
+## Auth
+
+Magic link sign-in only. In the dashboard under Authentication:
+
+- URL configuration: set Site URL to the production domain and add `http://localhost:3300/**`
+  and the Vercel preview pattern to Redirect URLs.
+- Email templates: Supabase sends the magic link itself, so its text is set under Authentication,
+  Email templates, Magic link, not in app code. Write it in the voice from `design/BRAND.md`:
+  plain, sentence case, no exclamation mark, signed by Ventura County Nonprofits. The other
+  transactional emails (claims, membership, quiz results) go out through Resend from the app.
+- Providers: Email with "Confirm email" off and "Secure email change" on. No social providers.
+
+A trigger on `auth.users` creates the `profiles` row with role `donor` and the sign-in email.
+Roles move to `member` or `admin` only through an approved claim or an admin, never from the
+client: a trigger rejects any client change to `role`, `org_id` or `email`. `profiles.email`
+mirrors the sign-in email through a trigger on `auth.users`, so the email-domain claim path
+(SPEC 5.10) must read the domain from the verified auth user (`getUser()` in
+`src/lib/auth/session.ts`), never from the profile row.
+
+## The service role rule
+
+`SUPABASE_SERVICE_ROLE_KEY` bypasses row level security. It is read only by
+`src/lib/supabase/admin.ts` (which imports `server-only`), by route handlers for webhooks and
+cron, and by the scripts in `scripts/`. It never reaches a client component, the browser bundle or
+a log line. Anything a page can do with the anon key and the signed-in session should use
+`src/lib/supabase/server.ts` instead.
+
+Writes to `memberships` come from the Stripe webhook through the service role and from admins
+(comped and founding memberships, SPEC 5.12). A member reads their own organization's row and
+never writes it: there is no member insert, update or delete policy.
+
+`quiz_results` is written only by the Donor Match API through the service role and read by id
+the same way. There is no anon or authenticated write policy on the table, so nobody can forge a
+results page or a Featured placement by writing a row directly. Every row records the
+`question_bank_version` it was scored with, so results can be re-scored after the bank changes.
+
+Member news posts are gated in the database as well as in the dashboard. The `news_items`
+policies require a membership in good standing (`membership_in_good_standing()`: active, trialing,
+comped, or past due for fewer than 14 days), and the `news_items_guard_member_quota` trigger
+enforces `posts_per_year` when a story is published. Drafts never count, and RSS and coalition
+items come through the service role.
+
+`settings_get()` is callable with the anon key but returns only the `match.*`, `stats.*` and
+`featured.*` keys, which hold tunables and the generated home page stats. Every other key is admin
+only.
+
+## Types
+
+`src/lib/supabase/database.types.ts` is hand-written to match these migrations column for column.
+Once a project exists, regenerate it from the live schema:
+
+```
+SUPABASE_PROJECT_ID=<project-ref> pnpm db:types
+```
+
+That runs `supabase gen types typescript --project-id ... --schema public` and overwrites the
+file. Re-run it after every migration and commit the result. The convenience row types in
+`src/lib/supabase/types.ts` read from the generated file and do not need editing.
+
+## Nightly reconcile of Featured
+
+`organizations.featured` is derived: founding partner, admin comp (`featured_comped`), or a
+membership with the Featured add-on that is active, trialing, comped, or past due for fewer than
+14 days. The Stripe webhook sets it immediately; `reconcile_featured()` corrects drift every night
+and returns the number of rows it changed.
+
+Schedule it with pg_cron from the SQL editor (enable the `pg_cron` extension under Database,
+Extensions first):
+
+```sql
+select cron.schedule(
+  'reconcile-featured-nightly',
+  '15 10 * * *',            -- 10:15 UTC; any quiet hour works, change it as needed
+  $$ select public.reconcile_featured(); $$
+);
+```
+
+If pg_cron is not available on the plan, call the function from a Vercel cron route with the
+service role client instead: `supabase.rpc('reconcile_featured')`.
+
+## Storage
+
+- `logos` is public. A member uploads to `logos/<org_id>/<file>`; anyone reads. 2 MB limit, PNG,
+  JPEG or WebP. SVG is not accepted: a public SVG can carry script, and the profile only needs a
+  rendered image.
+- `claim-evidence` is private. A claimant uploads to `claim-evidence/<user_id>/<file>` and can read
+  their own files; admins read everything. 10 MB limit, PDF, PNG or JPEG.
+
+The size and type limits are starting values, set in `20261027000500_storage.sql`, and can be
+changed in the dashboard without a migration.
+
+## Local checks
+
+No database runs on the build machine, so the tests here read the SQL as text:
+
+```
+pnpm exec vitest run supabase
+```
