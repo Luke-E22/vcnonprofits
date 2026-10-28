@@ -60,7 +60,7 @@ function triggerFunctionNames(sql: string): string[] {
 const PURE_JOIN_TABLES = new Set<string>([]);
 
 describe('migration files', () => {
-  it('are the six expected files in order', () => {
+  it('are the seven expected files in order', () => {
     expect(migrationFiles).toEqual([
       '20261027000100_extensions.sql',
       '20261027000200_tables.sql',
@@ -68,7 +68,40 @@ describe('migration files', () => {
       '20261027000400_functions.sql',
       '20261027000500_storage.sql',
       '20261027000600_revenue_source.sql',
+      '20261027000700_verified_at.sql',
     ]);
+  });
+
+  it('add organizations.verified_at and one open claim per person per organization (SPEC 5.5, 5.10)', () => {
+    const verifiedAt = migrations[6].sql;
+    expect(verifiedAt).toMatch(
+      /alter table public\.organizations\s+add column verified_at timestamptz;/,
+    );
+    expect(verifiedAt).toMatch(/comment on column public\.organizations\.verified_at is/);
+    // The backfill reads approved claims only and never invents a date for any other row.
+    expect(verifiedAt).toMatch(/set verified_at = c\.reviewed_at/);
+    expect(verifiedAt).toMatch(/where status = 'approved' and reviewed_at is not null/);
+    expect(verifiedAt).not.toMatch(/verified_at = now\(\)/);
+    expect(verifiedAt).toMatch(
+      /create unique index org_claims_open_per_person_key on public\.org_claims\s+using btree \(org_id, user_id\) where status in \('pending', 'approved'\);/,
+    );
+    // The guard keeps letting the service role through, and members still cannot set the date.
+    const rls = migrations[2].sql;
+    expect(rls).toMatch(/if auth\.uid\(\) is null or public\.is_admin\(\) then\s+return new;/);
+    const editable = rls.match(/editable text\[\] := array\[([\s\S]*?)\];/);
+    expect(editable?.[1]).not.toContain("'verified_at'");
+    expect(editable?.[1]).not.toContain("'verified'");
+    const orgTypes = typesSource.slice(
+      typesSource.indexOf('organizations: {'),
+      typesSource.indexOf('policy_positions: {'),
+    );
+    // Row and Update; Insert leaves it out until the IRS seed row sets every insertable column.
+    expect(orgTypes.match(/\n          verified_at[?]?: string \| null;/g)).toHaveLength(2);
+    const bySlug = typesSource.slice(
+      typesSource.indexOf('organization_by_slug: {'),
+      typesSource.indexOf('SetofOptions', typesSource.indexOf('organization_by_slug: {')),
+    );
+    expect(bySlug).toMatch(/\n          verified_at[?]?: string \| null;/);
   });
 
   it('add the revenue source columns for the ProPublica enrichment (SPEC 7.1)', () => {

@@ -1,0 +1,802 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  createAdminClient: vi.fn(),
+  sendEmail: vi.fn(),
+  lookup: vi.fn(),
+}));
+vi.mock('server-only', () => ({}));
+vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: mocks.createAdminClient }));
+// fetchFeed resolves every host before it fetches; the fake answers with a public address.
+vi.mock('node:dns/promises', () => ({ lookup: mocks.lookup, default: { lookup: mocks.lookup } }));
+vi.mock('@/lib/email', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/email')>();
+  return { ...actual, sendEmail: mocks.sendEmail };
+});
+
+import type { AdminSupabaseClient } from '@/lib/supabase/admin';
+
+import { FEEDS_PER_RUN, ifModifiedSince, runRssImport } from './import-feeds';
+import { GET, maxDuration, runtime } from './route';
+
+// ---------------------------------------------------------------------------
+// A fake service role client: an in-memory table store behind the query chains the import uses.
+// ---------------------------------------------------------------------------
+
+type Row = Record<string, unknown>;
+type Tables = Record<
+  'rss_feeds' | 'organizations' | 'memberships' | 'news_items' | 'profiles',
+  Row[]
+>;
+type DbError = { code?: string; message: string };
+type Result = { data: unknown; error: DbError | null };
+
+interface FakeOptions {
+  /** The existing rss_guid read comes back empty, as if another run inserted after it. */
+  staleKeys?: boolean;
+  /** Every news_items insert fails with an error that is not a unique violation. */
+  failInsert?: boolean;
+  /** The rss_feeds list read fails. */
+  failFeedList?: boolean;
+  /** Every rss_feeds update fails. */
+  failFeedUpdate?: boolean;
+}
+
+interface Call {
+  table: string;
+  op: string;
+  payload?: unknown;
+}
+
+function createFakeAdmin(tables: Tables, options: FakeOptions = {}) {
+  const calls: Call[] = [];
+  let nextId = 1;
+
+  function conflicts(row: Row): 'guid' | 'slug' | null {
+    const existing = tables.news_items;
+    if (
+      row.rss_guid !== null &&
+      row.rss_guid !== undefined &&
+      existing.some((other) => other.org_id === row.org_id && other.rss_guid === row.rss_guid)
+    ) {
+      return 'guid';
+    }
+    if (existing.some((other) => other.slug === row.slug)) return 'slug';
+    return null;
+  }
+
+  function store(row: Row): Row {
+    const stored = { id: `news-${nextId++}`, ...row };
+    tables.news_items.push(stored);
+    return stored;
+  }
+
+  class Query implements PromiseLike<Result> {
+    private op: 'select' | 'update' | 'insert' = 'select';
+    private columns = '*';
+    private readonly filters: Array<(row: Row) => boolean> = [];
+    private payload: unknown;
+    private single = false;
+
+    constructor(private readonly table: keyof Tables) {}
+
+    select(columns = '*') {
+      if (this.op === 'select') this.columns = columns;
+      return this;
+    }
+    eq(column: string, value: unknown) {
+      this.filters.push((row) => row[column] === value);
+      return this;
+    }
+    in(column: string, values: unknown[]) {
+      this.filters.push((row) => values.includes(row[column]));
+      return this;
+    }
+    not(column: string, operator: string, value: unknown) {
+      if (operator === 'is' && value === null) {
+        this.filters.push((row) => row[column] !== null && row[column] !== undefined);
+      }
+      return this;
+    }
+    order() {
+      return this;
+    }
+    maybeSingle() {
+      this.single = true;
+      return this;
+    }
+    update(payload: Row) {
+      this.op = 'update';
+      this.payload = payload;
+      return this;
+    }
+    insert(rows: Row | Row[]) {
+      this.op = 'insert';
+      this.payload = rows;
+      return this;
+    }
+
+    then<A = Result, B = never>(
+      onFulfilled?: ((value: Result) => A | PromiseLike<A>) | null,
+      onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null,
+    ): PromiseLike<A | B> {
+      return Promise.resolve()
+        .then(() => this.run())
+        .then(onFulfilled, onRejected);
+    }
+
+    private matching(): Row[] {
+      return tables[this.table].filter((row) => this.filters.every((filter) => filter(row)));
+    }
+
+    private run(): Result {
+      calls.push({ table: this.table, op: this.op, payload: this.payload });
+      if (this.op === 'select') return this.runSelect();
+      if (this.op === 'update') {
+        if (this.table === 'rss_feeds' && options.failFeedUpdate) {
+          return { data: null, error: { message: 'write refused' } };
+        }
+        for (const row of this.matching()) Object.assign(row, this.payload);
+        return { data: null, error: null };
+      }
+      return this.runInsert();
+    }
+
+    private runSelect(): Result {
+      if (this.table === 'rss_feeds' && options.failFeedList) {
+        return { data: null, error: { message: 'connection refused' } };
+      }
+      if (this.table === 'news_items' && this.columns === 'rss_guid' && options.staleKeys) {
+        return { data: [], error: null };
+      }
+      let rows: Row[] = this.matching().map((row) => ({ ...row }));
+      if (this.table === 'rss_feeds') {
+        rows = rows.map((row) => {
+          const org = tables.organizations.find((candidate) => candidate.id === row.org_id);
+          return {
+            ...row,
+            organizations: org
+              ? {
+                  name: org.name,
+                  cause_areas: org.cause_areas,
+                  claimed_by: org.claimed_by,
+                  irs_status: org.irs_status,
+                }
+              : null,
+          };
+        });
+      }
+      return { data: this.single ? (rows[0] ?? null) : rows, error: null };
+    }
+
+    private runInsert(): Result {
+      if (options.failInsert) {
+        return { data: null, error: { code: '23502', message: 'null value in column' } };
+      }
+      const rows = Array.isArray(this.payload) ? (this.payload as Row[]) : [this.payload as Row];
+      // One statement: a unique violation on any row refuses every row, as Postgres does.
+      if (rows.some((row) => conflicts(row) !== null)) {
+        return { data: null, error: { code: '23505', message: 'duplicate key value' } };
+      }
+      return { data: rows.map(store).map((row) => ({ id: row.id })), error: null };
+    }
+  }
+
+  return {
+    admin: { from: (table: keyof Tables) => new Query(table) },
+    calls,
+    tables,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const DAY = 24 * 60 * 60 * 1000;
+const ORG_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const USER_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const FEED_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const FEED_URL = 'https://feeds.example.org/harbor.xml';
+const CLAIMANT_EMAIL = 'director@harbor.example.org';
+
+function isoDaysAgo(days: number): string {
+  return new Date(Date.now() - days * DAY).toISOString();
+}
+
+function organization(id: string, name: string, extra: Row = {}): Row {
+  return {
+    id,
+    name,
+    cause_areas: ['basic_needs'],
+    claimed_by: null,
+    irs_status: 'active',
+    ...extra,
+  };
+}
+
+function membership(orgId: string, status: string, changedDaysAgo = 30): Row {
+  return {
+    org_id: orgId,
+    status,
+    featured_addon: false,
+    status_changed_at: isoDaysAgo(changedDaysAgo),
+  };
+}
+
+function feed(extra: Row = {}): Row {
+  return {
+    id: FEED_ID,
+    org_id: ORG_ID,
+    url: FEED_URL,
+    last_fetched_at: null,
+    last_status: null,
+    etag: null,
+    error_count: 0,
+    ...extra,
+  };
+}
+
+function baseTables(feedRow: Row = feed()): Tables {
+  return {
+    rss_feeds: [feedRow],
+    organizations: [organization(ORG_ID, 'Harbor & Hills Shelter', { claimed_by: USER_ID })],
+    memberships: [membership(ORG_ID, 'active')],
+    news_items: [],
+    profiles: [{ id: USER_ID, email: CLAIMANT_EMAIL }],
+  };
+}
+
+function rssBody(items: Array<{ guid: string; title: string; daysAgo?: number }>): string {
+  const entries = items
+    .map(
+      (item) => `<item>
+        <title>${item.title}</title>
+        <link>https://harbor.example.org/news/${item.guid}</link>
+        <guid isPermaLink="false">${item.guid}</guid>
+        <pubDate>${new Date(Date.now() - (item.daysAgo ?? 1) * DAY).toUTCString()}</pubDate>
+        <description>&lt;p&gt;About ${item.title}.&lt;/p&gt;</description>
+      </item>`,
+    )
+    .join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>Harbor and Hills</title>
+    <link>https://harbor.example.org</link>${entries}</channel></rss>`;
+}
+
+type FetchHandler = (headers: Record<string, string>) => Response;
+
+function stubFetch(handlers: Record<string, FetchHandler>) {
+  const requests: Array<{ url: string; headers: Record<string, string> }> = [];
+  const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    requests.push({ url, headers });
+    const handler = handlers[url];
+    return handler ? handler(headers) : new Response('missing', { status: 404 });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return { fetchMock, requests };
+}
+
+const ORIGINAL_SECRET = process.env.CRON_SECRET;
+
+function cronRequest(authorization: string | null = 'Bearer s3cret'): Request {
+  const headers = new Headers();
+  if (authorization) headers.set('authorization', authorization);
+  return new Request('http://localhost:3300/api/cron/rss', { headers });
+}
+
+async function run(fake: ReturnType<typeof createFakeAdmin>) {
+  mocks.createAdminClient.mockReturnValue(fake.admin);
+  const response = await GET(cronRequest());
+  return { response, body: await response.json() };
+}
+
+let logSpy: ReturnType<typeof vi.spyOn>;
+
+beforeEach(() => {
+  process.env.CRON_SECRET = 's3cret';
+  mocks.createAdminClient.mockReset();
+  mocks.sendEmail.mockReset();
+  mocks.sendEmail.mockResolvedValue({ sent: true, id: 'email-1' });
+  mocks.lookup.mockReset();
+  mocks.lookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+  logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  logSpy.mockRestore();
+  if (ORIGINAL_SECRET === undefined) delete process.env.CRON_SECRET;
+  else process.env.CRON_SECRET = ORIGINAL_SECRET;
+});
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('GET /api/cron/rss', () => {
+  it('runs on Node.js with five minutes', () => {
+    expect(runtime).toBe('nodejs');
+    expect(maxDuration).toBe(300);
+    expect(FEEDS_PER_RUN).toBe(60);
+  });
+
+  it('answers 401 without the cron secret and touches nothing', async () => {
+    const { fetchMock } = stubFetch({});
+    expect((await GET(cronRequest(null))).status).toBe(401);
+    expect((await GET(cronRequest('Bearer wrong'))).status).toBe(401);
+    expect(mocks.createAdminClient).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 when Supabase is not configured', async () => {
+    mocks.createAdminClient.mockReturnValue(null);
+    const response = await GET(cronRequest());
+    expect(response.status).toBe(503);
+    expect((await response.json()).error).toMatch(/Supabase is not configured/);
+  });
+
+  it('answers 500 with the reason when the feed list cannot be read', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const fake = createFakeAdmin(baseTables(), { failFeedList: true });
+    const { response, body } = await run(fake);
+    expect(response.status).toBe(500);
+    expect(body).toEqual({ ok: false, error: 'Could not read rss_feeds: connection refused' });
+    error.mockRestore();
+  });
+
+  it('sends the conditional headers and records a 304 as not modified', async () => {
+    const lastFetched = '2026-10-27T10:17:00.000Z';
+    const fake = createFakeAdmin(
+      baseTables(
+        feed({ etag: '"v1"', last_fetched_at: lastFetched, last_status: 'ok', error_count: 0 }),
+      ),
+    );
+    const { requests } = stubFetch({ [FEED_URL]: () => new Response(null, { status: 304 }) });
+
+    const { response, body } = await run(fake);
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({
+      ok: true,
+      feeds: 1,
+      fetched: 0,
+      notModified: 1,
+      inserted: 0,
+      failed: 0,
+      paused: 0,
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].headers['if-none-match']).toBe('"v1"');
+    expect(requests[0].headers['if-modified-since']).toBe('Tue, 27 Oct 2026 10:17:00 GMT');
+
+    const row = fake.tables.rss_feeds[0];
+    expect(row.last_status).toBe('not-modified');
+    expect(row.error_count).toBe(0);
+    expect(row.etag).toBe('"v1"');
+    expect(Date.parse(row.last_fetched_at as string)).toBeGreaterThan(Date.parse(lastFetched));
+    expect(fake.calls.some((call) => call.op === 'upsert')).toBe(false);
+  });
+
+  it('imports new items, skips ones already stored and records the feed as ok', async () => {
+    const tables = baseTables(feed({ last_fetched_at: isoDaysAgo(1), last_status: 'ok' }));
+    tables.news_items.push({
+      id: 'existing-1',
+      org_id: ORG_ID,
+      slug: 'already-here',
+      rss_guid: 'one',
+      headline: 'One',
+    });
+    const fake = createFakeAdmin(tables);
+    stubFetch({
+      [FEED_URL]: () =>
+        new Response(
+          rssBody([
+            { guid: 'one', title: 'One' },
+            { guid: 'two', title: 'Two & more' },
+            { guid: 'two', title: 'Two & more' },
+            { guid: 'three', title: 'Three' },
+          ]),
+          { status: 200, headers: { etag: '"v2"', 'content-type': 'application/rss+xml' } },
+        ),
+    });
+
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ feeds: 1, fetched: 1, notModified: 0, inserted: 2, failed: 0 });
+
+    // One multi-row insert of the new items: no upsert, which the partial unique index refuses.
+    const inserts = fake.calls.filter((call) => call.op === 'insert');
+    expect(inserts).toHaveLength(1);
+    expect((inserts[0].payload as Row[]).map((row) => row.rss_guid)).toEqual(['two', 'three']);
+
+    const imported = fake.tables.news_items.filter((row) => row.id !== 'existing-1');
+    expect(imported.map((row) => row.rss_guid)).toEqual(['two', 'three']);
+    expect(imported[0]).toMatchObject({
+      org_id: ORG_ID,
+      headline: 'Two & more',
+      excerpt: 'About Two & more.',
+      url: 'https://harbor.example.org/news/two',
+      external: true,
+      source: 'rss',
+      status: 'published',
+      category: 'Food, housing and crisis',
+    });
+    expect(fake.tables.news_items.filter((row) => row.rss_guid === 'one')).toHaveLength(1);
+
+    const row = fake.tables.rss_feeds[0];
+    expect(row).toMatchObject({ last_status: 'ok', etag: '"v2"', error_count: 0 });
+  });
+
+  it('ignores duplicates the insert meets when the stored keys were read before another insert', async () => {
+    const tables = baseTables(feed({ last_fetched_at: isoDaysAgo(1), last_status: 'ok' }));
+    tables.news_items.push({
+      id: 'raced-1',
+      org_id: ORG_ID,
+      slug: 'raced-in',
+      rss_guid: 'one',
+      headline: 'One',
+    });
+    const fake = createFakeAdmin(tables, { staleKeys: true });
+    stubFetch({
+      [FEED_URL]: () =>
+        new Response(
+          rssBody([
+            { guid: 'one', title: 'One' },
+            { guid: 'two', title: 'Two' },
+          ]),
+        ),
+    });
+
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ fetched: 1, inserted: 1, failed: 0 });
+    expect(fake.tables.news_items.filter((row) => row.rss_guid === 'one')).toHaveLength(1);
+    expect(fake.tables.news_items.filter((row) => row.rss_guid === 'two')).toHaveLength(1);
+
+    // The next hour sees the same items again and writes nothing.
+    const again = await run(fake);
+    expect(again.body).toMatchObject({ fetched: 1, inserted: 0, failed: 0 });
+    expect(fake.tables.news_items).toHaveLength(2);
+  });
+
+  it('goes one row at a time when the batch meets a duplicate and keeps the rest', async () => {
+    const tables = baseTables(feed({ last_fetched_at: isoDaysAgo(1), last_status: 'ok' }));
+    tables.news_items.push({
+      id: 'raced-1',
+      org_id: ORG_ID,
+      slug: 'raced-in',
+      rss_guid: 'one',
+      headline: 'One',
+    });
+    const fake = createFakeAdmin(tables, { staleKeys: true });
+    stubFetch({
+      [FEED_URL]: () =>
+        new Response(
+          rssBody([
+            { guid: 'one', title: 'One' },
+            { guid: 'two', title: 'Two' },
+            { guid: 'three', title: 'Three' },
+          ]),
+        ),
+    });
+
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ fetched: 1, inserted: 2, failed: 0 });
+    // The refused batch, then one insert per row.
+    expect(fake.calls.filter((call) => call.op === 'insert')).toHaveLength(4);
+    expect(fake.tables.news_items.map((row) => row.rss_guid).sort()).toEqual([
+      'one',
+      'three',
+      'two',
+    ]);
+  });
+
+  it('skips items older than 90 days on a first import', async () => {
+    const fake = createFakeAdmin(baseTables());
+    stubFetch({
+      [FEED_URL]: () =>
+        new Response(
+          rssBody([
+            { guid: 'fresh', title: 'Fresh', daysAgo: 3 },
+            { guid: 'old', title: 'Old', daysAgo: 120 },
+          ]),
+        ),
+    });
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ fetched: 1, inserted: 1 });
+    expect(fake.tables.news_items.map((row) => row.rss_guid)).toEqual(['fresh']);
+  });
+
+  it('resolves relative item links against the feed address, in RSS and in Atom', async () => {
+    const atomUrl = 'https://blog.example.org/feeds/atom.xml';
+    const tables = baseTables(feed({ last_fetched_at: isoDaysAgo(1), last_status: 'ok' }));
+    tables.rss_feeds.push(
+      feed({ id: 'feed-atom', url: atomUrl, last_fetched_at: isoDaysAgo(1), last_status: 'ok' }),
+    );
+    const fake = createFakeAdmin(tables);
+    const published = new Date(Date.now() - DAY);
+    stubFetch({
+      [FEED_URL]: () =>
+        new Response(`<?xml version="1.0" encoding="UTF-8"?>
+          <rss version="2.0"><channel><title>Harbor and Hills</title>
+          <link>https://harbor.example.org</link>
+          <item><title>Relative post</title><link>/news/relative-post</link>
+          <pubDate>${published.toUTCString()}</pubDate></item>
+          </channel></rss>`),
+      [atomUrl]: () =>
+        new Response(`<?xml version="1.0" encoding="UTF-8"?>
+          <feed xmlns="http://www.w3.org/2005/Atom"><title>Blog</title>
+          <entry><title>Atom post</title><link href="/blog/post"/>
+          <id>tag:blog.example.org,2026:post-1</id>
+          <published>${published.toISOString()}</published>
+          <summary>About the post.</summary></entry></feed>`),
+    });
+
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ feeds: 2, fetched: 2, inserted: 2, failed: 0 });
+    const urls = Object.fromEntries(fake.tables.news_items.map((row) => [row.headline, row.url]));
+    expect(urls).toEqual({
+      'Relative post': 'https://feeds.example.org/news/relative-post',
+      'Atom post': 'https://blog.example.org/blog/post',
+    });
+  });
+
+  it('leaves If-Modified-Since out after a failed run so changes before the failure still import', async () => {
+    const fake = createFakeAdmin(
+      baseTables(
+        feed({
+          etag: null,
+          last_fetched_at: isoDaysAgo(0.5),
+          last_status: 'error: HTTP 500',
+          error_count: 1,
+        }),
+      ),
+    );
+    // A server that answers by Last-Modified only; the feed changed after the last import and
+    // before the failed run.
+    const lastModified = new Date(Date.now() - 0.75 * DAY).toUTCString();
+    const { requests } = stubFetch({
+      [FEED_URL]: (headers) => {
+        const since = headers['if-modified-since'];
+        if (since && Date.parse(since) >= Date.parse(lastModified)) {
+          return new Response(null, { status: 304 });
+        }
+        return new Response(rssBody([{ guid: 'between', title: 'Between' }]), {
+          headers: { 'last-modified': lastModified },
+        });
+      },
+    });
+
+    const { body } = await run(fake);
+    expect(requests[0].headers['if-modified-since']).toBeUndefined();
+    expect(body).toMatchObject({ fetched: 1, notModified: 0, inserted: 1, failed: 0 });
+    expect(fake.tables.news_items.map((row) => row.rss_guid)).toEqual(['between']);
+    expect(fake.tables.rss_feeds[0]).toMatchObject({ last_status: 'ok', error_count: 0 });
+  });
+
+  it('asks If-Modified-Since only from the time of a successful fetch', () => {
+    const at = '2026-10-27T10:17:00.000Z';
+    const http = 'Tue, 27 Oct 2026 10:17:00 GMT';
+    expect(ifModifiedSince({ last_fetched_at: at, last_status: 'ok' })).toBe(http);
+    expect(ifModifiedSince({ last_fetched_at: at, last_status: 'not-modified' })).toBe(http);
+    expect(ifModifiedSince({ last_fetched_at: at, last_status: 'error: HTTP 500' })).toBeNull();
+    expect(ifModifiedSince({ last_fetched_at: at, last_status: null })).toBeNull();
+    expect(ifModifiedSince({ last_fetched_at: null, last_status: 'ok' })).toBeNull();
+  });
+
+  it('imports nothing for an organization whose profile is hidden by its IRS status', async () => {
+    const tables = baseTables(feed({ last_fetched_at: isoDaysAgo(1), last_status: 'ok' }));
+    tables.organizations[0].irs_status = 'revoked';
+    const fake = createFakeAdmin(tables);
+    const { fetchMock } = stubFetch({
+      [FEED_URL]: () => new Response(rssBody([{ guid: 'one', title: 'One' }])),
+    });
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ feeds: 0, skipped: 1, inserted: 0, failed: 0 });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fake.tables.news_items).toHaveLength(0);
+  });
+
+  it('counts an insert refused for another reason as a failure and leaves the feed row alone', async () => {
+    const fake = createFakeAdmin(
+      baseTables(feed({ last_fetched_at: isoDaysAgo(1), last_status: 'ok', error_count: 0 })),
+      { failInsert: true },
+    );
+    stubFetch({ [FEED_URL]: () => new Response(rssBody([{ guid: 'one', title: 'One' }])) });
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ feeds: 1, fetched: 0, failed: 1, inserted: 0 });
+    expect(body.errors).toEqual([
+      `${FEED_ID}: Could not insert imported items: null value in column`,
+    ]);
+    expect(fake.tables.rss_feeds[0]).toMatchObject({ last_status: 'ok', error_count: 0 });
+  });
+
+  it('records a failure by raising error_count and keeping the feed running', async () => {
+    const fake = createFakeAdmin(
+      baseTables(
+        feed({ last_fetched_at: isoDaysAgo(1), last_status: 'error: HTTP 500', error_count: 3 }),
+      ),
+    );
+    stubFetch({ [FEED_URL]: () => new Response('down', { status: 500 }) });
+
+    const { response, body } = await run(fake);
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({ feeds: 1, fetched: 0, failed: 1, paused: 0, inserted: 0 });
+    expect(body.errors).toEqual([`${FEED_ID}: HTTP 500`]);
+    expect(fake.tables.rss_feeds[0]).toMatchObject({
+      error_count: 4,
+      last_status: 'error: HTTP 500',
+    });
+    expect(mocks.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('counts a document that is not a feed as a failure', async () => {
+    const fake = createFakeAdmin(baseTables());
+    stubFetch({ [FEED_URL]: () => new Response('<html><body>Not a feed</body></html>') });
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ failed: 1, fetched: 0 });
+    expect(fake.tables.rss_feeds[0].error_count).toBe(1);
+    expect(String(fake.tables.rss_feeds[0].last_status)).toMatch(/^error: /);
+  });
+
+  it('pauses a feed on its tenth failure and emails the claimant exactly once', async () => {
+    const fake = createFakeAdmin(
+      baseTables(
+        feed({ last_fetched_at: isoDaysAgo(1), last_status: 'error: HTTP 500', error_count: 9 }),
+      ),
+    );
+    const { fetchMock } = stubFetch({ [FEED_URL]: () => new Response('down', { status: 500 }) });
+
+    const first = await run(fake);
+    expect(first.body).toMatchObject({ feeds: 1, failed: 1, paused: 1 });
+    expect(fake.tables.rss_feeds[0]).toMatchObject({
+      error_count: 10,
+      last_status: 'paused: HTTP 500',
+    });
+    expect(mocks.sendEmail).toHaveBeenCalledTimes(1);
+    const email = mocks.sendEmail.mock.calls[0][0];
+    expect(email.to).toBe(CLAIMANT_EMAIL);
+    expect(email.subject).toBe('Your RSS feed is paused');
+    expect(email.text).toContain(FEED_URL);
+    expect(email.text).toContain('Harbor & Hills Shelter');
+    expect(email.text).toContain('/dashboard');
+
+    const second = await run(fake);
+    expect(second.body).toMatchObject({ feeds: 0, failed: 0, paused: 0, skipped: 1 });
+    expect(mocks.sendEmail).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetches only feeds of organizations in good standing, inside the 14 day grace', async () => {
+    const ids = {
+      active: ORG_ID,
+      canceled: '11111111-1111-4111-8111-111111111111',
+      lapsed: '22222222-2222-4222-8222-222222222222',
+      grace: '33333333-3333-4333-8333-333333333333',
+      none: '44444444-4444-4444-8444-444444444444',
+    };
+    const url = (name: string) => `https://feeds.example.org/${name}.xml`;
+    const tables: Tables = {
+      rss_feeds: Object.entries(ids).map(([name, orgId], index) =>
+        feed({ id: `feed-${index}`, org_id: orgId, url: url(name) }),
+      ),
+      organizations: Object.entries(ids).map(([name, orgId]) => organization(orgId, name)),
+      memberships: [
+        membership(ids.active, 'active'),
+        membership(ids.canceled, 'canceled'),
+        membership(ids.lapsed, 'past_due', 20),
+        membership(ids.grace, 'past_due', 2),
+      ],
+      news_items: [],
+      profiles: [],
+    };
+    const fake = createFakeAdmin(tables);
+    const notModified = () => new Response(null, { status: 304 });
+    const { requests } = stubFetch(
+      Object.fromEntries(Object.keys(ids).map((name) => [url(name), notModified])),
+    );
+
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ feeds: 2, notModified: 2, skipped: 3, deferred: 0 });
+    expect(requests.map((request) => request.url).sort()).toEqual([url('active'), url('grace')]);
+  });
+
+  it('takes the 60 feeds fetched longest ago, never-fetched first, and leaves the rest', async () => {
+    const tables = baseTables();
+    tables.rss_feeds = Array.from({ length: 65 }, (_, index) =>
+      feed({
+        id: `feed-${String(index).padStart(2, '0')}`,
+        url: `https://feeds.example.org/${index}.xml`,
+        // Feed 64 has never been fetched; the others were fetched index hours ago.
+        last_fetched_at:
+          index === 64 ? null : new Date(Date.now() - index * 3600_000).toISOString(),
+        last_status: 'ok',
+      }),
+    );
+    const fake = createFakeAdmin(tables);
+    const handlers = Object.fromEntries(
+      tables.rss_feeds.map((row) => [row.url as string, () => new Response(null, { status: 304 })]),
+    );
+    const { requests } = stubFetch(handlers);
+
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ feeds: 60, notModified: 60, deferred: 5 });
+    expect(requests[0].url).toBe('https://feeds.example.org/64.xml');
+    expect(requests[1].url).toBe('https://feeds.example.org/63.xml');
+    const fetched = new Set(requests.map((request) => request.url));
+    for (const index of [0, 1, 2, 3, 4]) {
+      expect(fetched.has(`https://feeds.example.org/${index}.xml`)).toBe(false);
+    }
+  });
+});
+
+describe('runRssImport', () => {
+  const lookup = async () => ['93.184.216.34'];
+
+  it('starts no feed once the time budget has passed and leaves the rest for the next run', async () => {
+    const tables = baseTables();
+    tables.rss_feeds = Array.from({ length: 4 }, (_, index) =>
+      feed({ id: `feed-${index}`, url: `https://feeds.example.org/${index}.xml` }),
+    );
+    const fake = createFakeAdmin(tables);
+    const fetchMock = vi.fn(async () => new Response(null, { status: 304 }));
+    // Every call to now() moves the clock a minute; the budget is two and a half minutes.
+    let clock = Date.parse('2026-10-28T12:00:00Z');
+    const now = () => new Date((clock += 60_000));
+    const log = vi.fn();
+
+    const result = await runRssImport({
+      admin: fake.admin as unknown as AdminSupabaseClient,
+      now,
+      log,
+      timeBudgetMs: 150_000,
+      fetchOptions: { fetch: fetchMock as unknown as typeof fetch, lookup },
+    });
+    expect(result).toMatchObject({ feeds: 1, notModified: 1, deferred: 3 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith('time budget reached; 3 feeds left for the next run');
+  });
+
+  it('counts a failed database write once and leaves error_count alone', async () => {
+    const fake = createFakeAdmin(
+      baseTables(feed({ last_fetched_at: isoDaysAgo(1), last_status: 'ok', error_count: 2 })),
+      { failFeedUpdate: true },
+    );
+    const result = await runRssImport({
+      admin: fake.admin as unknown as AdminSupabaseClient,
+      log: () => undefined,
+      fetchOptions: {
+        fetch: (async () => new Response(null, { status: 304 })) as unknown as typeof fetch,
+        lookup,
+      },
+    });
+    expect(result).toMatchObject({ feeds: 1, failed: 1, notModified: 0 });
+    expect(result.errors).toEqual([`${FEED_ID}: Could not update the feed: write refused`]);
+    expect(fake.tables.rss_feeds[0].error_count).toBe(2);
+  });
+
+  it('pauses a feed whose organization has no claimant without sending anything', async () => {
+    const tables = baseTables(
+      feed({ last_fetched_at: isoDaysAgo(1), last_status: 'error: HTTP 500', error_count: 9 }),
+    );
+    tables.organizations[0].claimed_by = null;
+    const fake = createFakeAdmin(tables);
+    const log = vi.fn();
+    const send = vi.fn();
+    const result = await runRssImport({
+      admin: fake.admin as unknown as AdminSupabaseClient,
+      log,
+      send,
+      fetchOptions: {
+        fetch: (async () => new Response('down', { status: 503 })) as unknown as typeof fetch,
+        lookup,
+      },
+    });
+    expect(result).toMatchObject({ failed: 1, paused: 1 });
+    expect(send).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith(
+      `feed ${FEED_ID} paused; the organization has no claimant to email`,
+    );
+  });
+});

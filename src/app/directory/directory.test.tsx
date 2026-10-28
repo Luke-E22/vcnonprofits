@@ -1,0 +1,731 @@
+/**
+ * @vitest-environment jsdom
+ */
+import { cleanup, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { NewsFixtureRow } from '@/lib/data/fixtures';
+import type { DataSource, OrgCardData } from '@/lib/data/types';
+import type { Organization, PolicyPosition } from '@/lib/supabase/types';
+
+// Rows for a small FixtureDataSource. Names, EINs and addresses are made up for the tests.
+const rows = vi.hoisted(() => {
+  function org(seed: Record<string, unknown> & { ein: string; slug: string; name: string }) {
+    return {
+      id: `00000000-0000-4000-8000-000${seed.ein}`,
+      sort_name: null,
+      street: null,
+      city: null,
+      state: 'CA',
+      zip: null,
+      city_normalized: 'Ventura',
+      website: null,
+      phone: null,
+      mission: null,
+      description: null,
+      logo_path: null,
+      ntee_code: null,
+      cause_areas: [],
+      subsection: '03',
+      foundation_code: '15',
+      revenue_amount: null,
+      revenue_band: null,
+      revenue_source: 'irs_bmf',
+      revenue_tax_period: null,
+      propublica_url: null,
+      propublica_checked_at: null,
+      ruling_year: null,
+      irs_status: 'active',
+      claimed_by: null,
+      verified: false,
+      featured: false,
+      featured_comped: false,
+      founding_partner: false,
+      donate_url: null,
+      donor_match_eligible: true,
+      match_vector: null,
+      cities_served: [],
+      countywide: false,
+      source: 'irs_bmf',
+      irs_last_seen_at: '2026-10-01T00:00:00Z',
+      search_tsv: null,
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-01T00:00:00Z',
+      ...seed,
+    };
+  }
+
+  const organizations = [
+    org({
+      ein: '990000001',
+      slug: 'harbor-arts-foundation-ventura',
+      name: 'Harbor Arts Foundation',
+      street: '100 Harbor Blvd',
+      city: 'Ventura',
+      zip: '93001-0001',
+      city_normalized: 'Ventura',
+      cause_areas: ['arts_culture', 'youth'],
+      revenue_band: '$1M to $5M',
+      ruling_year: 1990,
+      website: 'https://harborarts.example.org',
+      donate_url: 'https://harborarts.example.org/give',
+      mission: 'Music lessons for every kid in Ventura.',
+      description: '## Programs\n\nWe teach strings and brass after school.',
+      verified: true,
+      featured: true,
+      founding_partner: true,
+      claimed_by: '11111111-1111-4111-8111-111111111111',
+      verified_at: '2026-10-20T17:00:00Z',
+      updated_at: '2026-10-21T00:00:00Z',
+    }),
+    org({
+      ein: '990000002',
+      slug: 'oxnard-neighbors-league-oxnard',
+      name: 'Oxnard Neighbors League',
+      city: 'Oxnard',
+      city_normalized: 'Oxnard',
+      subsection: '04',
+      cause_areas: ['community_civic'],
+      revenue_band: null,
+      ruling_year: null,
+    }),
+    org({
+      ein: '990000003',
+      slug: 'ojai-valley-food-pantry-oak-view',
+      name: 'Ojai Valley Food Pantry',
+      city: 'Oak View',
+      city_normalized: 'Ojai Valley',
+      cause_areas: ['basic_needs'],
+      revenue_band: 'Small organization',
+      mission: 'Groceries for families in the Ojai Valley.',
+    }),
+    org({
+      ein: '990000004',
+      slug: 'ojai-youth-choir-ojai',
+      name: 'Ojai Youth Choir',
+      city: 'Ojai',
+      city_normalized: 'Ojai',
+      cause_areas: ['arts_culture', 'youth'],
+      revenue_band: 'Under $250K',
+    }),
+    org({
+      ein: '990000005',
+      slug: 'conejo-cats-script-newbury-park',
+      name: 'Conejo Cats </script><script>alert(1)</script>',
+      city: 'Newbury Park',
+      city_normalized: 'Newbury Park (Thousand Oaks)',
+      cause_areas: ['animals'],
+      revenue_band: '$250K to $1M',
+      revenue_source: 'propublica',
+      revenue_tax_period: '202406',
+    }),
+    org({
+      ein: '990000006',
+      slug: 'closed-shelter-ventura',
+      name: 'Closed Shelter',
+      irs_status: 'revoked',
+    }),
+  ];
+
+  const news = [
+    {
+      id: '0f0f0f0f-0000-4000-8000-000000000001',
+      org_slug: 'harbor-arts-foundation-ventura',
+      slug: 'harbor-arts-spring-concert-2026-10-12',
+      headline: 'Harbor Arts announces its spring concert',
+      excerpt: 'Students perform at the harbor in May.',
+      body: 'Students perform at the harbor in May.',
+      url: null,
+      external: false,
+      category: 'Arts and culture',
+      featured: false,
+      status: 'published',
+      source: 'member',
+      published_at: '2026-10-12T16:00:00Z',
+      rss_guid: null,
+      created_at: '2026-10-12T16:00:00Z',
+      updated_at: '2026-10-12T16:00:00Z',
+    },
+  ];
+
+  const stats = [
+    {
+      key: 'stats.as_of',
+      value: {
+        value: 'October 2026',
+        source: 'Source: IRS Exempt Organizations Business Master File, October 2026',
+      },
+    },
+  ];
+
+  const policyPositions = [
+    {
+      id: '0e0e0e0e-0000-4000-8000-000000000001',
+      slug: 'keep-the-parks-open',
+      title: 'Keep the parks open',
+      summary: null,
+      position_md: null,
+      evidence_md: null,
+      ask_md: null,
+      status: 'published',
+      deadline: null,
+      created_at: '2026-10-02T00:00:00Z',
+      updated_at: '2026-10-05T00:00:00Z',
+    },
+    {
+      id: '0e0e0e0e-0000-4000-8000-000000000002',
+      slug: 'a-draft-position',
+      title: 'A draft position',
+      summary: null,
+      position_md: null,
+      evidence_md: null,
+      ask_md: null,
+      status: 'draft',
+      deadline: null,
+      created_at: '2026-10-03T00:00:00Z',
+      updated_at: '2026-10-03T00:00:00Z',
+    },
+  ];
+
+  return { organizations, news, stats, policyPositions };
+});
+
+vi.mock('server-only', () => ({}));
+
+vi.mock('next/navigation', () => ({
+  notFound: () => {
+    throw new Error('NEXT_NOT_FOUND');
+  },
+  redirect: (url: string) => {
+    throw new Error(`NEXT_REDIRECT ${url}`);
+  },
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+vi.mock('@/lib/data', async () => {
+  const { FixtureDataSource } = await import('@/lib/data/fixtures');
+  const source = new FixtureDataSource({
+    organizations: rows.organizations as unknown as Organization[],
+    news: rows.news as unknown as NewsFixtureRow[],
+    policyPositions: rows.policyPositions as unknown as PolicyPosition[],
+    signOns: [],
+    settings: {},
+    stats: rows.stats,
+    now: () => new Date('2026-10-28T12:00:00Z'),
+    log: { warn: () => {} },
+  });
+  return { data: source, isPreviewMode: () => true };
+});
+
+import { site } from '@/config/site';
+import { data } from '@/lib/data';
+import robots from '@/app/robots';
+import sitemap from '@/app/sitemap';
+import { EMPTY_FILTERS } from '@/components/directory/params';
+
+import DirectoryPage, { generateMetadata as directoryMetadata } from './page';
+import OrganizationPage, { generateMetadata as profileMetadata } from './[slug]/page';
+import {
+  logoUrl,
+  organizationJsonLd,
+  profileDescription,
+  safeExternalUrl,
+  serializeJsonLd,
+  taxPeriodLabel,
+} from './[slug]/profile';
+import { countLine } from './copy';
+import { placesForCity, searchDirectory } from './search';
+
+// Vitest runs without globals, so Testing Library cannot register its own cleanup.
+afterEach(cleanup);
+
+const origin = site.url.replace(/\/+$/, '');
+
+function directory(params: Record<string, string | string[]> = {}) {
+  return DirectoryPage({ searchParams: Promise.resolve(params) });
+}
+
+function profile(slug: string) {
+  return OrganizationPage({ params: Promise.resolve({ slug }) });
+}
+
+function cardNames(): string[] {
+  return screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent ?? '');
+}
+
+describe('/directory', () => {
+  it('lists every active organization with the count line, its source and the grid', async () => {
+    const { container } = render(await directory());
+    expect(screen.getByRole('heading', { level: 1, name: 'Directory' })).toBeInTheDocument();
+    expect(screen.getByRole('searchbox', { name: 'Find a nonprofit' })).toBeInTheDocument();
+    const count = screen.getByText('5 organizations');
+    expect(count).toHaveClass('t-body-sm');
+    expect(
+      screen.getByText('Source: IRS Exempt Organizations Business Master File, October 2026.'),
+    ).toHaveClass('t-caption');
+    expect(container.querySelector('.vcn-org-grid')?.children).toHaveLength(5);
+    // Verified first, then name; the revoked organization is not listed.
+    expect(cardNames()[0]).toBe('Harbor Arts Foundation');
+    expect(cardNames()).not.toContain('Closed Shelter');
+    expect(screen.queryByRole('link', { name: 'Clear filters' })).toBeNull();
+  });
+
+  it('shows the Verified and Featured Tags on a card and links it to the profile', async () => {
+    render(await directory());
+    const card = screen.getByRole('link', { name: /Harbor Arts Foundation/ });
+    expect(card).toHaveAttribute('href', '/directory/harbor-arts-foundation-ventura');
+    expect(within(card).getByText('Verified')).toHaveClass('vcn-tag-kelp');
+    expect(within(card).getByText('Featured')).toHaveClass('vcn-tag-gold');
+  });
+
+  it('says how many organizations match a search', async () => {
+    render(await directory({ q: 'food' }));
+    expect(screen.getByText('1 organization matches')).toBeInTheDocument();
+    expect(cardNames()).toEqual(['Ojai Valley Food Pantry']);
+  });
+
+  it('finds an organization by EIN with or without the dash', async () => {
+    render(await directory({ q: '99-0000004' }));
+    expect(cardNames()).toEqual(['Ojai Youth Choir']);
+  });
+
+  it('counts a city with its postal places and shows the pressed filters', async () => {
+    render(await directory({ city: 'Ojai', cause: 'youth' }));
+    expect(screen.getByText('1 organization matches')).toBeInTheDocument();
+    cleanup();
+    render(await directory({ city: 'Ojai' }));
+    expect(screen.getByText('2 organizations match')).toBeInTheDocument();
+    expect(cardNames()).toEqual(['Ojai Valley Food Pantry', 'Ojai Youth Choir']);
+    const city = screen.getByRole('group', { name: 'City' });
+    expect(within(city).getByRole('button', { name: 'Ojai' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByRole('link', { name: 'Clear filters' })).toHaveAttribute(
+      'href',
+      '/directory',
+    );
+  });
+
+  it('shows the empty state in voice when nothing matches', async () => {
+    render(await directory({ q: 'zzqqxx' }));
+    expect(screen.getByRole('heading', { name: 'No organizations match' })).toBeInTheDocument();
+    expect(screen.getByText('Try a wider search or a different city.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Clear the search' })).toHaveAttribute(
+      'href',
+      '/directory',
+    );
+    expect(screen.queryByText(/^\d[\d,]* organizations?/)).toBeNull();
+  });
+
+  it('offers one Clear filters link when filters empty the list', async () => {
+    render(await directory({ city: 'Fillmore' }));
+    expect(screen.getByRole('heading', { name: 'No organizations match' })).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: 'Clear filters' })).toHaveLength(1);
+    cleanup();
+
+    render(await directory({ q: 'zzqqxx', city: 'Ojai' }));
+    expect(screen.getAllByRole('link', { name: 'Clear filters' })).toHaveLength(1);
+    expect(screen.getByRole('link', { name: 'Clear filters' })).toHaveAttribute(
+      'href',
+      '/directory?q=zzqqxx',
+    );
+    expect(screen.getByRole('link', { name: 'Clear the search and filters' })).toHaveAttribute(
+      'href',
+      '/directory',
+    );
+  });
+
+  it('sends a page past the end to the last page there is', async () => {
+    await expect(directory({ q: 'food', page: '7' })).rejects.toThrow(
+      /^NEXT_REDIRECT \/directory\?q=food$/,
+    );
+
+    // 60 matches make three pages of 24. The data layer reports 0 past the end, so page 1 is read.
+    const card = (await data.searchOrganizations({ page: 1 })).items[0];
+    const spy = vi.spyOn(data, 'searchOrganizations').mockImplementation(async (params) => {
+      const page = params.page ?? 1;
+      const inRange = page <= 3;
+      return { items: inRange ? [card] : [], total: inRange ? 60 : 0, page, perPage: 24 };
+    });
+    try {
+      await expect(directory({ q: 'food', page: '7' })).rejects.toThrow(
+        /^NEXT_REDIRECT \/directory\?q=food&page=3$/,
+      );
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('takes the last page of a merged city list from its own total', async () => {
+    const spy = vi.spyOn(data, 'searchOrganizations');
+    try {
+      await expect(directory({ city: 'Thousand Oaks', page: '99' })).rejects.toThrow(
+        /^NEXT_REDIRECT \/directory\?city=Thousand\+Oaks$/,
+      );
+      // One read per place (Thousand Oaks, Newbury Park, Westlake Village) and no second pass.
+      expect(spy).toHaveBeenCalledTimes(3);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('titles the page Directory, or Search: <q> for a search', async () => {
+    const plain = await directoryMetadata({ searchParams: Promise.resolve({}) });
+    expect(plain.title).toBe('Directory');
+    expect(plain.description).toMatch(/^Every nonprofit in Ventura County/);
+    expect(plain.robots).toBeUndefined();
+    const search = await directoryMetadata({ searchParams: Promise.resolve({ q: 'food' }) });
+    expect(search.title).toBe('Search: food');
+    expect(search.robots).toEqual({ index: false, follow: true });
+  });
+
+  it('words the count line for the whole list and for a match', () => {
+    expect(countLine(3855, false)).toBe('3,855 organizations');
+    expect(countLine(42, true)).toBe('42 organizations match');
+    expect(countLine(1, false)).toBe('1 organization');
+  });
+});
+
+describe('searchDirectory', () => {
+  it('turns a city choice into the places it covers', () => {
+    expect(placesForCity('Thousand Oaks')).toEqual([
+      'Thousand Oaks',
+      'Newbury Park (Thousand Oaks)',
+      'Westlake Village',
+    ]);
+    expect(placesForCity('Camarillo')).toEqual(['Camarillo']);
+    const unincorporated = placesForCity('Unincorporated Ventura County');
+    expect(unincorporated).toContain('Oak Park');
+    expect(unincorporated).toContain('Piru');
+    expect(unincorporated).not.toContain('Unincorporated Ventura County');
+  });
+
+  it('merges several places, verified first then by name, and pages the result', async () => {
+    const thousandOaks = await searchDirectory(data, { ...EMPTY_FILTERS, city: 'Thousand Oaks' });
+    expect(thousandOaks.items.map((org) => org.slug)).toEqual(['conejo-cats-script-newbury-park']);
+    const second = await searchDirectory(data, { ...EMPTY_FILTERS, city: 'Ojai', page: 2 }, 1);
+    expect(second.total).toBe(2);
+    expect(second.items.map((org) => org.name)).toEqual(['Ojai Youth Choir']);
+  });
+
+  it('keeps the search order for a city that covers several places', async () => {
+    function card(name: string, place: string, verified = false): OrgCardData {
+      return {
+        id: name,
+        slug: name.toLowerCase().replace(/\s+/g, '-'),
+        name,
+        city_normalized: place,
+        revenue_band: null,
+        cause_areas: [],
+        mission: null,
+        verified,
+        featured: false,
+      };
+    }
+    // In ranked order, as the data layer returns a search: verified, then relevance, then name.
+    const ranked = [
+      card('Westlake Food Pantry', 'Westlake Village', true),
+      card('Zeta Food Bank', 'Westlake Village'),
+      card('Alpha Food Hub', 'Camarillo'),
+      card('Middle Food Share', 'Thousand Oaks'),
+      card('Able Arts', 'Newbury Park (Thousand Oaks)'),
+    ];
+    const searchOrganizations = vi.fn<DataSource['searchOrganizations']>(async (params) => {
+      const page = params.page ?? 1;
+      const perPage = params.perPage ?? 24;
+      let found = ranked.filter((org) => !params.city || org.city_normalized === params.city);
+      if (!params.q) {
+        found = [...found].sort(
+          (a, b) => Number(b.verified) - Number(a.verified) || a.name.localeCompare(b.name),
+        );
+      }
+      const start = (page - 1) * perPage;
+      return { items: found.slice(start, start + perPage), total: found.length, page, perPage };
+    });
+    const source = { searchOrganizations } as unknown as DataSource;
+
+    const search = await searchDirectory(source, {
+      ...EMPTY_FILTERS,
+      q: 'food',
+      city: 'Thousand Oaks',
+    });
+    expect(search.items.map((org) => org.name)).toEqual([
+      'Westlake Food Pantry',
+      'Zeta Food Bank',
+      'Middle Food Share',
+      'Able Arts',
+    ]);
+    expect(search.total).toBe(4);
+    expect(searchOrganizations.mock.calls.every(([params]) => params.city === null)).toBe(true);
+
+    const list = await searchDirectory(source, { ...EMPTY_FILTERS, city: 'Thousand Oaks' });
+    expect(list.items.map((org) => org.name)).toEqual([
+      'Westlake Food Pantry',
+      'Able Arts',
+      'Middle Food Share',
+      'Zeta Food Bank',
+    ]);
+  });
+});
+
+describe('/directory/[slug]', () => {
+  it('renders a verified, Featured profile with its metadata, links, news and verification date', async () => {
+    const { container } = render(await profile('harbor-arts-foundation-ventura'));
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Harbor Arts Foundation' }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+    expect(screen.getByText('Verified')).toHaveClass('vcn-tag-kelp');
+    expect(screen.getByText('Featured')).toHaveClass('vcn-tag-gold');
+    expect(screen.getByText('Featured member')).toHaveClass('t-body-sm');
+    const header = screen.getByRole('heading', { level: 1 }).closest('section') as HTMLElement;
+    expect(within(header).getByText('Arts and culture')).toHaveClass('vcn-tag');
+    expect(screen.getByText('Revenue $1M to $5M')).toBeInTheDocument();
+    expect(screen.getByText('Founded 1990')).toBeInTheDocument();
+    expect(screen.getByText('99-0000001')).toHaveClass('t-code');
+    expect(
+      screen.getByText('Source: IRS Exempt Organizations Business Master File, October 2026.'),
+    ).toHaveClass('t-caption');
+
+    expect(screen.getByText('Music lessons for every kid in Ventura.')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 3, name: 'Programs' })).toBeInTheDocument();
+
+    const website = screen.getByRole('link', { name: /harborarts\.example\.org/ });
+    expect(website).toHaveAttribute('href', 'https://harborarts.example.org/');
+    expect(website).toHaveAttribute('target', '_blank');
+    expect(website).toHaveAttribute('rel', 'noopener');
+    const donate = screen.getByRole('link', { name: /^Donate/ });
+    expect(donate).toHaveAttribute('href', 'https://harborarts.example.org/give');
+    expect(donate).toHaveAttribute('target', '_blank');
+    expect(donate).toHaveClass('vcn-btn-secondary');
+    expect(container.querySelector('form')).toBeNull();
+
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'News from Harbor Arts Foundation' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('link', { name: /Harbor Arts announces its spring concert/ }),
+    ).toHaveAttribute('href', '/news/harbor-arts-spring-concert-2026-10-12');
+
+    expect(screen.getByText('Verified by the organization on October 20, 2026')).toHaveClass(
+      't-body-strong',
+    );
+    expect(screen.queryByRole('heading', { name: 'Is this your organization?' })).toBeNull();
+    expect(container.querySelector('img')).toBeNull();
+  });
+
+  it('offers the claim panel on a profile verified without a claimant, such as a founding partner', async () => {
+    const row = await data.getOrganizationBySlug('harbor-arts-foundation-ventura');
+    const seeded = { ...row, claimed_by: null, verified_at: null } as Organization;
+    const spy = vi.spyOn(data, 'getOrganizationBySlug').mockResolvedValue(seeded);
+    try {
+      render(await profile('harbor-arts-foundation-ventura'));
+      expect(screen.getByText('Verified')).toHaveClass('vcn-tag-kelp');
+      expect(screen.getByText('Featured member')).toBeInTheDocument();
+      expect(screen.queryByText(/^Verified by the organization/)).toBeNull();
+      const panel = screen.getByRole('region', { name: 'Is this your organization?' });
+      expect(within(panel).getByRole('link', { name: 'Claim this profile' })).toHaveAttribute(
+        'href',
+        '/claim/harbor-arts-foundation-ventura',
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('writes Organization JSON-LD with the address, the EIN and the profile URL', async () => {
+    const { container } = render(await profile('harbor-arts-foundation-ventura'));
+    const script = container.querySelector('script[type="application/ld+json"]');
+    expect(script).not.toBeNull();
+    expect(JSON.parse(script?.textContent ?? '')).toEqual({
+      '@context': 'https://schema.org',
+      '@type': 'Organization',
+      '@id': `${origin}/directory/harbor-arts-foundation-ventura`,
+      name: 'Harbor Arts Foundation',
+      url: 'https://harborarts.example.org/',
+      address: {
+        '@type': 'PostalAddress',
+        streetAddress: '100 Harbor Blvd',
+        addressLocality: 'Ventura',
+        addressRegion: 'CA',
+        postalCode: '93001-0001',
+        addressCountry: 'US',
+      },
+      taxID: '99-0000001',
+      identifier: `${origin}/directory/harbor-arts-foundation-ventura`,
+    });
+  });
+
+  it('escapes the JSON-LD so a name cannot close the script element', async () => {
+    const { container } = render(await profile('conejo-cats-script-newbury-park'));
+    const scripts = container.querySelectorAll('script');
+    expect(scripts).toHaveLength(1);
+    const text = scripts[0].innerHTML;
+    expect(text).not.toContain('</script>');
+    expect(text).not.toContain('<');
+    expect(JSON.parse(text).name).toBe('Conejo Cats </script><script>alert(1)</script>');
+    expect(
+      screen.getByText(
+        'Source: IRS Exempt Organizations Business Master File, October 2026. Revenue: ProPublica Nonprofit Explorer, return for the tax period ending June 2024.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('shows the Not a charity notice and the claim panel on an unclaimed 501(c)(4)', async () => {
+    render(await profile('oxnard-neighbors-league-oxnard'));
+    const notice = screen.getByRole('status');
+    expect(notice).toHaveClass('vcn-notice-gold');
+    expect(notice).toHaveTextContent('Not a charity. A 501(c)(4) social welfare organization.');
+    expect(screen.getByText('Revenue unknown')).toBeInTheDocument();
+    expect(screen.queryByText(/^Founded/)).toBeNull();
+    expect(screen.getByText('This organization has not added a mission yet.')).toHaveClass(
+      'text-ink-muted',
+    );
+    expect(screen.queryByText('Verified')).toBeNull();
+    expect(screen.queryByText('Featured member')).toBeNull();
+    expect(screen.queryByRole('link', { name: /^Donate/ })).toBeNull();
+    expect(screen.queryByRole('heading', { name: /^News from/ })).toBeNull();
+
+    const panel = screen.getByRole('region', { name: 'Is this your organization?' });
+    expect(panel).toHaveClass('bg-surface-sunken');
+    expect(
+      within(panel).getByText('Claim this profile to update it, post news and join the coalition.'),
+    ).toBeInTheDocument();
+    const claim = within(panel).getByRole('link', { name: 'Claim this profile' });
+    expect(claim).toHaveAttribute('href', '/claim/oxnard-neighbors-league-oxnard');
+    expect(claim).toHaveClass('vcn-btn-primary');
+    expect(screen.queryByText(/^Verified by the organization/)).toBeNull();
+  });
+
+  it('returns 404 for a missing or hidden organization', async () => {
+    await expect(profile('no-such-organization')).rejects.toThrow('NEXT_NOT_FOUND');
+    await expect(profile('closed-shelter-ventura')).rejects.toThrow('NEXT_NOT_FOUND');
+    await expect(
+      profileMetadata({ params: Promise.resolve({ slug: 'closed-shelter-ventura' }) }),
+    ).rejects.toThrow('NEXT_NOT_FOUND');
+  });
+
+  it('titles the profile with its name and describes it with the mission or its city', async () => {
+    const withMission = await profileMetadata({
+      params: Promise.resolve({ slug: 'harbor-arts-foundation-ventura' }),
+    });
+    expect(withMission.title).toBe('Harbor Arts Foundation');
+    expect(withMission.description).toBe('Music lessons for every kid in Ventura.');
+    expect(withMission.openGraph).toMatchObject({
+      title: 'Harbor Arts Foundation',
+      url: '/directory/harbor-arts-foundation-ventura',
+    });
+    const withoutMission = await profileMetadata({
+      params: Promise.resolve({ slug: 'oxnard-neighbors-league-oxnard' }),
+    });
+    expect(withoutMission.description).toBe('Oxnard Neighbors League, a nonprofit in Oxnard.');
+  });
+});
+
+describe('profile helpers', () => {
+  it('links out only to web addresses', () => {
+    expect(safeExternalUrl('https://example.org/give')).toBe('https://example.org/give');
+    expect(safeExternalUrl('example.org')).toBe('https://example.org/');
+    expect(safeExternalUrl('javascript:alert(1)')).toBeNull();
+    expect(safeExternalUrl('mailto:info@example.org')).toBeNull();
+    expect(safeExternalUrl('not a url')).toBeNull();
+    expect(safeExternalUrl(null)).toBeNull();
+  });
+
+  it('builds the public logo URL only when Supabase is configured', () => {
+    expect(logoUrl('abc/logo.png', 'https://project.supabase.co/')).toBe(
+      'https://project.supabase.co/storage/v1/object/public/logos/abc/logo.png',
+    );
+    expect(logoUrl('logos/abc/my logo.png', 'https://project.supabase.co')).toBe(
+      'https://project.supabase.co/storage/v1/object/public/logos/abc/my%20logo.png',
+    );
+    expect(logoUrl('abc/logo.png', '')).toBeNull();
+    expect(logoUrl(null, 'https://project.supabase.co')).toBeNull();
+    expect(logoUrl('https://elsewhere.example/logo.png', 'https://project.supabase.co')).toBeNull();
+  });
+
+  it('shows an uploaded logo with its alt text when the URL can be built', async () => {
+    const original = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co';
+    try {
+      const row = await data.getOrganizationBySlug('ojai-youth-choir-ojai');
+      const withLogo = { ...row, logo_path: 'org-id/logo.png' } as Organization;
+      const spy = vi.spyOn(data, 'getOrganizationBySlug').mockResolvedValue(withLogo);
+      render(await profile('ojai-youth-choir-ojai'));
+      expect(screen.getByRole('img', { name: 'Ojai Youth Choir logo' })).toHaveAttribute(
+        'src',
+        'https://project.supabase.co/storage/v1/object/public/logos/org-id/logo.png',
+      );
+      spy.mockRestore();
+    } finally {
+      if (original === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = original;
+    }
+  });
+
+  it('serializes JSON-LD without a raw angle bracket', () => {
+    const json = serializeJsonLd({ name: '<b>&</b>' });
+    expect(json).toBe('{"name":"\\u003cb\\u003e\\u0026\\u003c/b\\u003e"}');
+    expect(JSON.parse(json)).toEqual({ name: '<b>&</b>' });
+  });
+
+  it('leaves the url out of the JSON-LD when there is no website', async () => {
+    const row = await data.getOrganizationBySlug('ojai-youth-choir-ojai');
+    const jsonLd = organizationJsonLd(row as Organization, 'https://vcnonprofits.com');
+    expect(jsonLd.url).toBeUndefined();
+    expect(jsonLd.identifier).toBe('https://vcnonprofits.com/directory/ojai-youth-choir-ojai');
+  });
+
+  it('trims a long mission for the description and reads a tax period', async () => {
+    const row = (await data.getOrganizationBySlug('ojai-youth-choir-ojai')) as Organization;
+    const long = profileDescription({ ...row, mission: 'word '.repeat(60) });
+    expect(long.length).toBeLessThanOrEqual(160);
+    expect(long.endsWith('…')).toBe(true);
+    expect(taxPeriodLabel('202406')).toBe('June 2024');
+    expect(taxPeriodLabel('2024')).toBeNull();
+  });
+});
+
+describe('sitemap and robots', () => {
+  it('lists the static routes and every active profile with its updated_at', async () => {
+    const entries = await sitemap();
+    const urls = entries.map((entry) => entry.url);
+    for (const route of ['', '/match', '/directory', '/news', '/join', '/about']) {
+      expect(urls).toContain(`${origin}${route}`);
+    }
+    expect(urls).toContain(`${origin}/directory/harbor-arts-foundation-ventura`);
+    expect(urls).not.toContain(`${origin}/directory/closed-shelter-ventura`);
+    expect(urls.filter((url) => url.includes('/directory/'))).toHaveLength(5);
+    const harbor = entries.find((entry) => entry.url.endsWith('/harbor-arts-foundation-ventura'));
+    expect(harbor?.lastModified).toEqual(new Date('2026-10-21T00:00:00Z'));
+    const index = entries.find((entry) => entry.url === `${origin}/directory`);
+    expect(index?.lastModified).toEqual(new Date('2026-10-21T00:00:00Z'));
+  });
+
+  it('lists member stories and published positions, never a draft', async () => {
+    const entries = await sitemap();
+    const story = entries.find((entry) =>
+      entry.url.endsWith('/news/harbor-arts-spring-concert-2026-10-12'),
+    );
+    expect(story).toEqual({
+      url: `${origin}/news/harbor-arts-spring-concert-2026-10-12`,
+      lastModified: new Date('2026-10-12T16:00:00Z'),
+    });
+    const urls = entries.map((entry) => entry.url);
+    expect(urls).toContain(`${origin}/about/policy/keep-the-parks-open`);
+    expect(urls).not.toContain(`${origin}/about/policy/a-draft-position`);
+    expect(new Set(urls).size).toBe(urls.length);
+  });
+
+  it('keeps private and signed-in areas out of search and points at the sitemap', () => {
+    const result = robots();
+    expect(result.rules).toEqual({
+      userAgent: '*',
+      allow: '/',
+      disallow: ['/admin', '/dashboard', '/api', '/styleguide', '/match/results'],
+    });
+    expect(result.sitemap).toBe(`${origin}/sitemap.xml`);
+  });
+});

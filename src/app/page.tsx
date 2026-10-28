@@ -1,9 +1,29 @@
-import { Container, NavyBand, Section } from '@/components/site';
-import { Button } from '@/components/ui';
+import type { Metadata } from 'next';
 
-// A provisional home. Phase 7 adds the generated Stats, the three latest News items and the
-// Policy Agenda teaser (SPEC 5.1). No Stat ships here until its source line is generated.
-export default function Home() {
+import { LatestNews, MemberStrip, PolicyTeaser, SectorStats, sectorStats } from '@/components/home';
+import { Container, NavyBand } from '@/components/site';
+import { Button } from '@/components/ui';
+import { site } from '@/config/site';
+import { data, isPreviewMode } from '@/lib/data';
+
+// The layout's defaults, stated here so the home page keeps them whatever the template becomes.
+export const metadata: Metadata = {
+  title: { absolute: site.name },
+  description: site.tagline,
+};
+
+/** How many stories the home page shows (SPEC 5.1: three latest). */
+const LATEST_NEWS_COUNT = 3;
+
+export default async function Home() {
+  const [stats, latest, positions] = await Promise.all([
+    data.getStats(),
+    data.listLatestNews(LATEST_NEWS_COUNT),
+    // Newest first. Preview mode reads the draft first position so the teaser can be checked;
+    // it carries the Draft Tag. The public read never returns a draft.
+    data.listPolicyPositions({ includeDrafts: isPreviewMode() }),
+  ]);
+
   return (
     <>
       <NavyBand>
@@ -23,29 +43,15 @@ export default function Home() {
               Browse the directory
             </Button>
           </div>
+          {/* Generated at seed time with their sources (SPEC 5.1, 7.5). A figure without a value
+              or a source is left out, so the band shows two Stats rather than a placeholder. */}
+          <SectorStats stats={sectorStats(stats)} className="mt-space-8" />
         </Container>
       </NavyBand>
 
-      <Section aria-labelledby="claim-heading">
-        <Container>
-          <h2 id="claim-heading" className="t-heading-1">
-            Claim your profile
-          </h2>
-          <p className="t-body vcn-prose mt-space-3">
-            Claim your organization&apos;s profile to update its mission, website and cause areas,
-            post to News and sign the Policy Agenda.
-          </p>
-          <div className="mt-space-5">
-            {/* SPEC 5.1 sends this button to /claim, but SPEC 3 defines only /claim/[slug], which
-                needs an organization first. Until a /claim index exists the button goes to the
-                Directory, where every unclaimed profile carries "Claim this profile" (SPEC 5.5).
-                Recorded under Assumptions in CHANGELOG.md. */}
-            <Button href="/directory" variant="secondary" icon="arrow">
-              Find your organization
-            </Button>
-          </div>
-        </Container>
-      </Section>
+      <LatestNews items={latest.slice(0, LATEST_NEWS_COUNT)} />
+      <PolicyTeaser position={positions[0] ?? null} />
+      <MemberStrip />
     </>
   );
 }

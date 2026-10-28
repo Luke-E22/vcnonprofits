@@ -2,16 +2,24 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { Suspense } from 'react';
 import { site } from '@/config/site';
+import { AccountLink } from './AccountLink';
 import { Container } from './Container';
 import { MobileNav } from './MobileNav';
 import { NavList } from './NavList';
 
-/** The site header: the horizontal lockup linking home and the primary navigation. */
+/**
+ * The site header: the horizontal lockup linking home, the primary navigation and, at its end, the
+ * account links (Sign in, or Dashboard and Sign out once signed in). Under 768px the account link sits beside
+ * the Menu button so it stays on the first row when the menu opens.
+ */
 export function Header() {
   return (
     <header className="border-b border-line bg-surface">
       <Container className="flex flex-wrap items-center justify-between gap-x-space-5 gap-y-space-3 py-space-3">
-        <Link href="/" className="inline-flex shrink-0 items-center rounded-sm">
+        <Link
+          href="/"
+          className="mr-auto inline-flex shrink-0 items-center rounded-sm max-md:-order-2"
+        >
           {/* The navy lockup sits on sand; in the dark theme the surface is navy, so the reverse
               lockup takes over. Only one is displayed, so only one reaches assistive tech. */}
           <Image
@@ -40,6 +48,10 @@ export function Header() {
           }
         >
           <MobileNav />
+        </Suspense>
+        {/* Reads the session cookie, so it streams in after the rest of the header. */}
+        <Suspense fallback={null}>
+          <AccountLink />
         </Suspense>
       </Container>
     </header>

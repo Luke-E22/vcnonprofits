@@ -338,6 +338,9 @@ export type Database = {
           subsection: string | null;
           updated_at: string;
           verified: boolean;
+          // Optional until the row builders in src/lib/data, src/lib/irs and src/lib/stripe set it
+          // (0700 migration); the next `pnpm db:types` makes it required here and adds it to Insert.
+          verified_at?: string | null;
           website: string | null;
           zip: string | null;
         };
@@ -382,6 +385,8 @@ export type Database = {
           subsection?: string | null;
           updated_at?: string;
           verified?: boolean;
+          // verified_at is left out until OrganizationSeedRow in src/lib/irs/run-import.ts, which
+          // requires every insertable column, sets it; no insert writes it today.
           website?: string | null;
           zip?: string | null;
         };
@@ -426,6 +431,7 @@ export type Database = {
           subsection?: string | null;
           updated_at?: string;
           verified?: boolean;
+          verified_at?: string | null;
           website?: string | null;
           zip?: string | null;
         };
@@ -765,6 +771,7 @@ export type Database = {
           subsection: string | null;
           updated_at: string;
           verified: boolean;
+          verified_at?: string | null;
           website: string | null;
           zip: string | null;
         }[];

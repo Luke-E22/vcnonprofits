@@ -1,0 +1,273 @@
+/**
+ * @vitest-environment jsdom
+ */
+import { cleanup, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DataSource } from '@/lib/data/types';
+
+const holder = vi.hoisted(() => ({ source: null as unknown as DataSource }));
+vi.mock('server-only', () => ({}));
+vi.mock('next/navigation', () => ({
+  notFound: () => {
+    throw new Error('NEXT_NOT_FOUND');
+  },
+  useRouter: () => ({ push: vi.fn() }),
+  usePathname: () => '/news',
+}));
+vi.mock('@/lib/data', () => ({
+  get data() {
+    return holder.source;
+  },
+  isPreviewMode: () => true,
+}));
+
+import { FixtureDataSource, type NewsFixtureRow } from '@/lib/data/fixtures';
+import { makeOrganization } from '@/lib/data/test-helpers';
+
+import StoryPage, { generateMetadata } from './page';
+
+afterEach(cleanup);
+
+const NOW = new Date('2026-10-28T12:00:00Z');
+const startup = makeOrganization({
+  ein: '392204612',
+  slug: 'startup-ventura-ventura',
+  name: 'Startup Ventura',
+  cause_areas: ['economic_opportunity'],
+});
+
+let counter = 0;
+function story(seed: Partial<NewsFixtureRow> & Pick<NewsFixtureRow, 'headline'>): NewsFixtureRow {
+  counter += 1;
+  return {
+    id: `00000000-0000-4000-8000-${String(counter).padStart(12, '0')}`,
+    org_slug: null,
+    org_name: null,
+    slug: `story-${counter}`,
+    excerpt: null,
+    body: null,
+    url: null,
+    external: false,
+    category: null,
+    featured: false,
+    status: 'published',
+    source: 'member',
+    published_at: '2026-10-10T16:00:00Z',
+    rss_guid: null,
+    created_at: '2026-10-10T16:00:00Z',
+    updated_at: '2026-10-10T16:00:00Z',
+    ...seed,
+  };
+}
+
+const MEMBER = story({
+  headline: 'Twelve founders finish the program',
+  excerpt: 'Twelve founders finished the spring program in Ventura.',
+  body: 'Twelve founders finished the spring program in Ventura.\n\n## What comes next\n\nApplications for the fall open in **November**.',
+  org_slug: startup.slug,
+  category: 'Economic opportunity',
+  slug: 'twelve-founders-finish-the-program-2026-10-13',
+  published_at: '2026-10-13T17:00:00Z',
+});
+const OLDER_MEMBER = Array.from({ length: 6 }, (_, index) =>
+  story({
+    headline: `Earlier member story ${index}`,
+    org_slug: startup.slug,
+    category: 'Economic opportunity',
+    slug: `earlier-member-story-${index}`,
+    published_at: new Date(Date.UTC(2026, 8, 1 + index, 16)).toISOString(),
+  }),
+);
+const IMPORTED = story({
+  headline: 'Imported from the member feed',
+  org_slug: startup.slug,
+  source: 'rss',
+  external: true,
+  url: 'https://startup.example.org/post',
+  rss_guid: 'post-1',
+  slug: 'imported-from-the-member-feed-2026-10-12-abcd1234',
+  published_at: '2026-10-12T16:00:00Z',
+});
+const COALITION = story({
+  headline: 'The coalition opens the Directory',
+  excerpt: 'Every nonprofit in the county now has a profile.',
+  body: 'Every nonprofit in the county now has a profile.',
+  category: 'Coalition',
+  source: 'coalition',
+  featured: true,
+  slug: 'the-coalition-opens-the-directory-2026-10-06',
+  published_at: '2026-10-06T16:00:00Z',
+});
+const EARLIER_COALITION = story({
+  headline: 'The coalition names its first Policy Agenda position',
+  category: 'Coalition',
+  source: 'coalition',
+  slug: 'the-coalition-names-its-first-policy-agenda-position-2026-09-30',
+  published_at: '2026-09-30T16:00:00Z',
+});
+/** A member story whose organization row level security hides (an IRS status that is not active). */
+const HIDDEN_PROFILE = story({
+  headline: 'From a hidden profile',
+  body: 'The organization is no longer listed.',
+  org_id: '00000000-0000-4000-8000-000770000009',
+  category: 'Health',
+  slug: 'from-a-hidden-profile-2026-10-20',
+  published_at: '2026-10-20T16:00:00Z',
+});
+const DRAFT = story({
+  headline: 'A draft',
+  org_slug: startup.slug,
+  status: 'draft',
+  slug: 'a-draft',
+});
+
+beforeEach(() => {
+  holder.source = new FixtureDataSource({
+    organizations: [startup],
+    news: [MEMBER, ...OLDER_MEMBER, IMPORTED, COALITION, DRAFT],
+    policyPositions: [],
+    signOns: [],
+    settings: {},
+    stats: {},
+    now: () => NOW,
+    log: { warn: () => undefined },
+  });
+});
+
+function props(slug: string) {
+  return { params: Promise.resolve({ slug }) };
+}
+
+async function renderStory(slug: string) {
+  render(await StoryPage(props(slug)));
+}
+
+describe('/news/[slug]', () => {
+  it('renders a member story: source line, long date, category, the h1 and the body', async () => {
+    await renderStory(MEMBER.slug as string);
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+    const article = screen.getByRole('article');
+    expect(
+      within(article).getByRole('heading', {
+        level: 1,
+        name: 'Twelve founders finish the program',
+      }),
+    ).toHaveClass('t-display');
+    expect(within(article).getByRole('link', { name: 'Startup Ventura' })).toHaveAttribute(
+      'href',
+      '/directory/startup-ventura-ventura',
+    );
+    const time = within(article).getByText('October 13, 2026');
+    expect(time.tagName).toBe('TIME');
+    expect(time).toHaveAttribute('dateTime', '2026-10-13T17:00:00Z');
+    expect(within(article).getByText('Economic opportunity')).toHaveClass('vcn-tag');
+    expect(
+      within(article).getByRole('heading', { level: 3, name: 'What comes next' }),
+    ).toBeInTheDocument();
+    expect(within(article).getByText('November').tagName).toBe('STRONG');
+  });
+
+  it('lists up to five other published stories from the organization', async () => {
+    await renderStory(MEMBER.slug as string);
+    const more = screen.getByRole('region', { name: 'More from Startup Ventura' });
+    const headlines = within(more)
+      .getAllByRole('heading', { level: 3 })
+      .map((heading) => heading.textContent);
+    expect(headlines).toHaveLength(5);
+    expect(headlines).not.toContain('Twelve founders finish the program');
+    expect(headlines).not.toContain('A draft');
+    expect(headlines[0]).toBe('Imported from the member feed');
+    expect(
+      within(more).getByRole('link', { name: /Imported from the member feed/ }),
+    ).toHaveAttribute('target', '_blank');
+    expect(screen.getByRole('link', { name: 'All news' })).toHaveAttribute('href', '/news');
+  });
+
+  it('signs a coalition story with the site name instead of an organization link', async () => {
+    await renderStory(COALITION.slug as string);
+    const article = screen.getByRole('article');
+    expect(within(article).getByText('Ventura County Nonprofits').tagName).toBe('SPAN');
+    expect(within(article).queryByRole('link', { name: 'Ventura County Nonprofits' })).toBeNull();
+    expect(within(article).getByText('Coalition')).toHaveClass('vcn-tag');
+    expect(screen.queryByRole('region', { name: /More from/ })).toBeNull();
+  });
+
+  it('lists other coalition stories under a coalition story, never a hidden member story', async () => {
+    holder.source = new FixtureDataSource({
+      organizations: [startup],
+      news: [MEMBER, COALITION, EARLIER_COALITION, HIDDEN_PROFILE],
+      policyPositions: [],
+      signOns: [],
+      settings: {},
+      stats: {},
+      now: () => NOW,
+      log: { warn: () => undefined },
+    });
+    await renderStory(COALITION.slug as string);
+    const more = screen.getByRole('region', { name: 'More from Ventura County Nonprofits' });
+    expect(
+      within(more)
+        .getAllByRole('heading', { level: 3 })
+        .map((heading) => heading.textContent),
+    ).toEqual(['The coalition names its first Policy Agenda position']);
+  });
+
+  it('is a 404 for a member story whose organization the public cannot see', async () => {
+    holder.source = new FixtureDataSource({
+      organizations: [startup],
+      news: [MEMBER, COALITION, HIDDEN_PROFILE],
+      policyPositions: [],
+      signOns: [],
+      settings: {},
+      stats: {},
+      now: () => NOW,
+      log: { warn: () => undefined },
+    });
+    await expect(StoryPage(props(HIDDEN_PROFILE.slug as string))).rejects.toThrow('NEXT_NOT_FOUND');
+    expect((await generateMetadata(props(HIDDEN_PROFILE.slug as string))).title).toBe(
+      'Story not found',
+    );
+  });
+
+  it('is a 404 for an RSS item, a draft and a slug that does not exist', async () => {
+    await expect(StoryPage(props(IMPORTED.slug as string))).rejects.toThrow('NEXT_NOT_FOUND');
+    await expect(StoryPage(props('a-draft'))).rejects.toThrow('NEXT_NOT_FOUND');
+    await expect(StoryPage(props('no-such-story'))).rejects.toThrow('NEXT_NOT_FOUND');
+  });
+
+  it('builds metadata from the headline and excerpt as an article', async () => {
+    const metadata = await generateMetadata(props(MEMBER.slug as string));
+    expect(metadata.title).toBe('Twelve founders finish the program');
+    expect(metadata.description).toBe('Twelve founders finished the spring program in Ventura.');
+    expect(metadata.openGraph).toMatchObject({
+      type: 'article',
+      title: 'Twelve founders finish the program',
+      description: 'Twelve founders finished the spring program in Ventura.',
+      url: '/news/twelve-founders-finish-the-program-2026-10-13',
+      publishedTime: '2026-10-13T17:00:00Z',
+    });
+    expect((await generateMetadata(props(IMPORTED.slug as string))).title).toBe('Story not found');
+  });
+
+  it('escapes the structured data so a headline cannot close the script tag', async () => {
+    holder.source = new FixtureDataSource({
+      organizations: [startup],
+      news: [
+        story({ headline: 'A </script><b>x</b> headline', slug: 'tricky', org_slug: startup.slug }),
+      ],
+      policyPositions: [],
+      signOns: [],
+      settings: {},
+      stats: {},
+      now: () => NOW,
+      log: { warn: () => undefined },
+    });
+    const { container } = render(await StoryPage(props('tricky')));
+    const script = container.querySelector('script[type="application/ld+json"]');
+    expect(script?.innerHTML).not.toContain('</script>');
+    expect(JSON.parse(script?.textContent ?? '{}')).toMatchObject({
+      '@type': 'NewsArticle',
+      headline: 'A </script><b>x</b> headline',
+    });
+  });
+});

@@ -109,6 +109,18 @@ export const MEMBER_EDITABLE_ORGANIZATION_COLUMNS = [
 export type MemberEditableOrganizationColumn =
   (typeof MEMBER_EDITABLE_ORGANIZATION_COLUMNS)[number];
 
+/**
+ * The organization columns an approved claim writes (SPEC 5.10), always together and only through
+ * the service role in src/lib/claims. verified_at comes from the 0700 migration and is the date
+ * the profile shows beside "Verified by the organization" (SPEC 5.5).
+ */
+export const CLAIM_ORGANIZATION_COLUMNS = [
+  'claimed_by',
+  'verified',
+  'verified_at',
+] as const satisfies readonly (keyof Organization)[];
+export type ClaimOrganizationColumn = (typeof CLAIM_ORGANIZATION_COLUMNS)[number];
+
 /** Settings keys the seed writes (SPEC 4). stats.* keys are written by the IRS import. */
 export const SETTING_KEYS = [
   'match.results_count',

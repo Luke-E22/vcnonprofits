@@ -1,0 +1,33 @@
+import type { Metadata } from 'next';
+
+import { LegalDraftPage, legalContactSentence } from '@/components/home/LegalDraft';
+import { site } from '@/config/site';
+
+// noindex until Luke's final text replaces the placeholder (SPEC 13 Phase 9, 14 item 10).
+export const metadata: Metadata = {
+  title: 'Terms',
+  description: 'The terms for using the Ventura County Nonprofits site.',
+  robots: { index: false, follow: true },
+};
+
+export default function TermsPage() {
+  return (
+    <LegalDraftPage
+      title="Terms"
+      lead="The terms for using this site."
+      sections={[
+        {
+          id: 'what-the-site-does',
+          heading: 'What the site does',
+          body: "The site lists the county's nonprofits and links to each organization's own pages, and it never processes donations.",
+        },
+        // [CONFIRM entity type, SPEC 12 and SPEC 14 item 7]: what the site may say about
+        // membership fees and lobbying depends on the entity type, so both sections stay unwritten
+        // and make no deductibility or tax status claim until it is settled.
+        { id: 'membership-fees', heading: 'Membership fees', pending: true },
+        { id: 'lobbying', heading: 'Lobbying', pending: true },
+        { id: 'contact', heading: 'Contact', body: legalContactSentence(site.contactEmail) },
+      ]}
+    />
+  );
+}
