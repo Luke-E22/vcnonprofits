@@ -1,0 +1,3 @@
+# OrgCard
+
+One nonprofit in the directory grid, the whole card a link to its profile. Consumer passes `name`, `city`, `revenueBand` (a band, never an exact figure), up to three `causes`, a `mission` (clamped to two lines) and `verified` (true only when a claim has been approved). Name in `heading-3` serif, metadata in `body-sm` muted, the Verified Tag top-right. Grid: `repeat(auto-fill, minmax(card-min, 1fr))` with `space-5` gaps. Resting state is a `line` border; hover adds `shadow-card`. Don't put logos on cards (most member organizations don't have usable ones); the profile page carries the logo if the organization uploads one. Don't show revenue bands for organizations under $50K; show "Small organization" instead.

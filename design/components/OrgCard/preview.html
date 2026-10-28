@@ -1,0 +1,14 @@
+<!-- @dsCard group="Data" height=300 subtitle="Verified and unclaimed profiles in the directory grid" -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>OrgCard: preview</title></head>
+<body>
+<div id="root" class="vcn-row" style="align-items:stretch"></div>
+<script>
+  var V = window.VCN, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h(React.Fragment, null,
+    h(V.OrgCard, { name: 'Food Share of Ventura County', city: 'Oxnard', revenueBand: 'Revenue over $10M', causes: ['Food security', 'Human services'], mission: 'The regional food bank, distributing food to a network of partner agencies across the county.', verified: true, href: '#' }),
+    h(V.OrgCard, { name: 'Ojai Valley Land Conservancy', city: 'Ojai', revenueBand: 'Revenue $1M to $5M', causes: ['Environment', 'Open space', 'Trails'], mission: 'Preserves open space and trails in the Ojai Valley for the public.', verified: false, href: '#', cta: 'View profile' })));
+</script>
+</body>
+</html>

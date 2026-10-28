@@ -1,0 +1,3 @@
+# NewsItem
+
+One story in the feed. Row form (default) for the News page and an organization's profile: source in `body-strong`, date and category Tags in `body-sm` muted, headline in `heading-3` serif, excerpt clamped to two lines, a `line` rule beneath. Card form (`card`) for the home page's three latest; `featured` adds a `gold` top rule and the Featured Tag, used for the coalition's own announcements. The whole item is a link; stories from member sites open in a new tab (`external`). Consumer passes the normalized story from `news_items`. Never show a story without its `source`; never editorialize in the excerpt (it is the source's own first paragraph, trimmed).

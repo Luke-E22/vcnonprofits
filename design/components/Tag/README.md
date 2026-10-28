@@ -1,0 +1,3 @@
+# Tag
+
+Short classification in `label` style, uppercase, on a pill. Neutral for cause areas and cities on cards; `pacific` for the active filter and the selected city; `gold` for Featured and deadlines; `kelp` with the check icon for Verified (a claimed, reviewed profile); `alert` only for a revoked or flagged status. Each tone also carries its word, so color is never the only signal. Pass `onClick` and `pressed` to get a filter chip (renders a button with `aria-pressed`). Keep text to one or two words; a cause area that needs more is a category name problem, not a Tag problem. Never put a Tag in a sentence.

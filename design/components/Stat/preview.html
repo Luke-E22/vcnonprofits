@@ -1,0 +1,17 @@
+<!-- @dsCard group="Data" height=200 subtitle="Sourced numbers, on surface and on navy" -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Stat: preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var V = window.VCN, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h(React.Fragment, null,
+    h('div', { className: 'vcn-row', style: { alignItems: 'stretch' } },
+      h(V.Stat, { value: '1,948', label: 'Registered nonprofits', source: 'IRS EO BMF, Sept 2026' }),
+      h(V.Stat, { value: '10', label: 'Cities, one voice', source: 'Ventura County' })),
+    h('div', { className: 'vcn-row vcn-plate vcn-on-navy', style: { margin: '0 16px 16px', alignItems: 'stretch' } },
+      h(V.Stat, { value: '$2.1B', label: 'Sector revenue', source: 'Form 990 filings, FY2024' }))));
+</script>
+</body>
+</html>

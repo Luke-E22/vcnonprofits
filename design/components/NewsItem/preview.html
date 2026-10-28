@@ -1,0 +1,15 @@
+<!-- @dsCard group="Data" height=340 subtitle="Feed rows and a featured card" -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>NewsItem: preview</title></head>
+<body>
+<div id="root" class="vcn-col"></div>
+<script>
+  var V = window.VCN, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h(React.Fragment, null,
+    h(V.NewsItem, { source: 'Boys & Girls Club of Greater Oxnard', date: 'Oct 24, 2026', category: 'Youth', headline: 'New teen center opens on Saviers Road', excerpt: 'The 12,000 square foot center adds after-school programming for 400 more teens on the south side of the city.', href: '#', external: true }),
+    h(V.NewsItem, { source: 'Ventura Land Trust', date: 'Oct 22, 2026', category: 'Environment', headline: 'Harmon Canyon trail reopens after winter repairs', href: '#', external: true }),
+    h(V.NewsItem, { card: true, featured: true, source: 'Ventura County Nonprofits', date: 'Oct 20, 2026', headline: 'County supervisors adopt nonprofit indirect cost policy', excerpt: 'Member organizations asked for it in March. Here is what changes for county-funded contracts starting July 2027.', href: '#' })));
+</script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+<!-- @dsCard group="Data" height=72 subtitle="Neutral, pacific, gold, kelp, alert; a pressed filter chip" -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tag: preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var V = window.VCN, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h('div', { className: 'vcn-row' },
+    h(V.Tag, null, 'Youth development'),
+    h(V.Tag, { tone: 'pacific' }, 'Camarillo'),
+    h(V.Tag, { tone: 'gold' }, 'Featured'),
+    h(V.Tag, { tone: 'kelp', icon: 'check' }, 'Verified'),
+    h(V.Tag, { tone: 'alert' }, 'Revoked'),
+    h(V.Tag, { onClick: function(){}, pressed: true, tone: 'pacific' }, 'Arts & culture'),
+    h(V.Tag, { onClick: function(){}, pressed: false }, 'Environment')));
+</script>
+</body>
+</html>

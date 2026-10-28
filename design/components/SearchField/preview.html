@@ -1,0 +1,12 @@
+<!-- @dsCard group="Inputs" height=136 subtitle="The directory search box with label and hint" -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>SearchField: preview</title></head>
+<body>
+<div id="root" class="vcn-col"></div>
+<script>
+  var V = window.VCN, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h(V.SearchField, { label: 'Find a nonprofit', placeholder: 'Name, cause or city', hint: 'Try "food", "Ojai" or an EIN.', defaultValue: '' }));
+</script>
+</body>
+</html>

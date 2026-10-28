@@ -1,0 +1,21 @@
+<!-- @dsCard group="Actions" height=176 subtitle="Primary, secondary, quiet; large; on navy" -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Button: preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var V = window.VCN, h = React.createElement;
+  ReactDOM.createRoot(document.getElementById('root')).render(h(React.Fragment, null,
+    h('div', { className: 'vcn-row' },
+      h(V.Button, null, 'Take the quiz'),
+      h(V.Button, { variant: 'secondary' }, 'Claim your profile'),
+      h(V.Button, { variant: 'quiet', icon: 'arrow' }, 'Read the agenda'),
+      h(V.Button, { size: 'lg', icon: 'arrow' }, 'Find your match'),
+      h(V.Button, { disabled: true }, 'Submitting')),
+    h('div', { className: 'vcn-row vcn-plate vcn-on-navy', style: { margin: '0 16px 16px' } },
+      h(V.Button, null, 'Sign the letter'),
+      h(V.Button, { variant: 'secondary' }, 'See who signed'))));
+</script>
+</body>
+</html>

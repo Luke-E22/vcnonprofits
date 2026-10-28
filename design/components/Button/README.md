@@ -1,0 +1,3 @@
+# Button
+
+Primary (`navy` fill, `on-navy` label) at most once per view, for the one thing the page is for: "Take the quiz", "Claim your profile", "Sign the letter". Secondary (`pacific` outline) for the alternative; quiet for in-line actions. Labels are a verb first, sentence case, under four words. Pass `href` to render a link that looks like a button; the trailing `arrow` icon marks navigation, the leading `check` marks a completed state. Inside a `.vcn-on-navy` container (hero, footer) the primary inverts to a `surface-raised` fill with `navy` text and focus uses `focus-ring-on-navy`. Minimum height 44px; never shrink it. Don't stack two primaries, don't use all caps, don't put a button inside an OrgCard that is already a link.

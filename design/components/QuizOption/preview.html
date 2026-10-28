@@ -1,0 +1,22 @@
+<!-- @dsCard group="Inputs" height=300 subtitle="A radio group of answers, one selected" -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>QuizOption: preview</title></head>
+<body>
+<div id="root" class="vcn-col" role="radiogroup" aria-label="What matters most to you?"></div>
+<script>
+  var V = window.VCN, h = React.createElement;
+  function Demo(){
+    var s = React.useState('kids'); var sel = s[0], set = s[1];
+    var opts = [
+      { value: 'kids', label: 'Kids and families', description: 'Youth programs, early childhood, family stability' },
+      { value: 'land', label: 'Land, water and coast', description: 'Conservation, trails, climate' },
+      { value: 'basics', label: 'Food, housing and health', description: 'Food banks, shelters, clinics' },
+      { value: 'arts', label: 'Arts and culture', description: 'Music, theater, museums, libraries' }
+    ];
+    return h(React.Fragment, null, opts.map(function(o){ return h(V.QuizOption, { key: o.value, label: o.label, description: o.description, selected: sel === o.value, onSelect: function(){ set(o.value); }, name: 'q1', value: o.value }); }));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -1,0 +1,3 @@
+# QuizOption
+
+One answer in the donor match quiz: a `role="radio"` button with a drawn radio, `label` in `body-strong`, `description` in `body-sm` muted. Selected state is `pacific-soft` ground, `pacific` border and a filled radio with the check in `on-pacific`. Wrap each question's options in `role="radiogroup"` with the question as its label; arrow keys move between options, space selects. Consumer holds the answer and advances on the Next button, not on select, so people can change their mind. Three to five options per question, each description one line. Don't add images or icons to options; the quiz is fast on purpose.

@@ -1,0 +1,9 @@
+node_modules
+.next
+.cache
+pnpm-lock.yaml
+design
+public
+src/lib/supabase/database.types.ts
+data/fixtures
+CHANGELOG.md
