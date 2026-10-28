@@ -124,8 +124,8 @@ export const FIXTURE_FILE_NAMES = {
 export const FOUNDING_PARTNER_WEBSITES: Readonly<Record<string, string | null>> = {
   // Read from Luke's own orchestra site. [CONFIRM] SPEC 14 item 5 with Luke.
   [NEW_WEST_SYMPHONY_EIN]: 'https://newwestsymphony.org',
-  // [CONFIRM] with Luke; seed.sql leaves it null.
-  [STARTUP_VENTURA_EIN]: null,
+  // Confirmed by Luke on October 28, 2026; matches seed.sql.
+  [STARTUP_VENTURA_EIN]: 'https://startupventura.com',
 };
 
 /** The settings keys the breakdowns are written under (SPEC 7.5), beside statsForSettings' keys. */

@@ -608,6 +608,7 @@ One line per shipped change. Newest first within a phase.
 - Add README.md and docs/LAUNCH.md, the ordered launch checklist for GitHub, Supabase, Resend, Netlify, the first data import, Stripe, the domain, analytics, the content still owed and the go-live checks.
 - Remove @vercel/analytics; keep generated function bundles and Playwright output out of lint and formatting checks.
 - Switch the site domain to vcnonprofits.org in the email default, the feed and ProPublica user agents, the Stripe app name, the docs and the tests.
+- Set Startup Ventura's website to https://startupventura.com, confirmed by Luke: in the live database, supabase/seed.sql, the founding partner websites the IRS import applies, the preview fixture and the launch checklist. The email-domain claim path now works for startupventura.com addresses.
 
 ## Open questions for Luke
 

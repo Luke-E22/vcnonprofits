@@ -336,7 +336,7 @@ describe('runImport', () => {
     const startupVentura = store.get(STARTUP_VENTURA) as Organization;
     expect(startupVentura.slug).toBe('startup-ventura-ventura');
     expect(startupVentura.founding_partner).toBe(true);
-    expect(startupVentura.website).toBeNull();
+    expect(startupVentura.website).toBe('https://startupventura.com');
     expect(startupVentura.match_vector).toEqual(FOUNDING_PARTNER_VECTORS[STARTUP_VENTURA]);
     expect(startupVentura.cause_areas).toEqual([
       'education',

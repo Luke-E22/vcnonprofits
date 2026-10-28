@@ -102,8 +102,8 @@ Read this once. The steps below rely on it.
       October 2026 IRS file and the orchestra's own site. If either is wrong, change it in
       `supabase/seed.sql` and in the matching constants (`NEW_WEST_SYMPHONY_EIN` in
       `src/lib/match/vectors.ts`, `FOUNDING_PARTNER_WEBSITES` in `src/lib/irs/run-import.ts`),
-      run `pnpm test`, and commit before you run the seed. Startup Ventura's website is empty in
-      the seed for the same reason; add it the same way if you want it shown.
+      run `pnpm test`, and commit before you run the seed. Startup Ventura's website,
+      `https://startupventura.com`, was confirmed on October 28, 2026 and is in the seed.
 
 - [ ] **Apply the migrations in order.** Either path in `supabase/README.md` works.
   - SQL editor (nothing to install): open SQL editor, then paste and run each file in
@@ -430,7 +430,7 @@ From SPEC.md section 14:
       [src/data/cities.ts](../src/data/cities.ts), signed off through
       [docs/PHASE1-SIGNOFF.md](PHASE1-SIGNOFF.md) before step 5.
 - [ ] **5. New West Symphony's EIN and website.** [supabase/seed.sql](../supabase/seed.sql), before
-      step 2's seed. Startup Ventura's website is empty there too.
+      step 2's seed. Startup Ventura's website is set (confirmed October 28, 2026).
 - [ ] **6. The first policy position.** Evidence paragraphs, service lines and the report date:
       edit the position at `/admin/policy`. It cannot be published while a section still holds
       `[PLACEHOLDER` or `[CONFIRM`. Its one-sentence summary was written for structure; replace

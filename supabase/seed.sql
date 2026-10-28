@@ -87,7 +87,7 @@ on conflict (ein) do nothing;
 -- Startup Ventura.
 -- EIN from SPEC 6.4; address, NTEE code, ruling year and filing codes from the October 2026 IRS
 -- file. The filing requirement code says it files a 990-N, so revenue is unknown and the band is
--- 'Small organization' (SPEC 7.3). Website: [CONFIRM with Luke].
+-- 'Small organization' (SPEC 7.3). Website confirmed by Luke on October 28, 2026.
 insert into public.organizations (
   ein, slug, name, street, city, state, zip, city_normalized, website,
   ntee_code, cause_areas, subsection, foundation_code, revenue_amount, revenue_band, ruling_year,
@@ -102,7 +102,7 @@ insert into public.organizations (
   'CA',
   '93003',
   'Ventura',
-  null,
+  'https://startupventura.com',
   'S20',
   array['economic_opportunity', 'education', 'community_civic'],
   '03',
