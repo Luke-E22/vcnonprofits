@@ -1,6 +1,6 @@
 # Supabase
 
-The database for vcnonprofits.com: Postgres tables, row level security, query functions, storage
+The database for vcnonprofits.org: Postgres tables, row level security, query functions, storage
 buckets and the seed. Everything here is applied to a Supabase project by hand or with the
 Supabase CLI. Nothing in the app creates tables at runtime.
 
@@ -73,9 +73,9 @@ names the column on a database without it.
 
 Magic link sign-in only. In the dashboard under Authentication:
 
-- URL configuration: set Site URL to the production address (`https://vcnonprofits.com`, or
+- URL configuration: set Site URL to the production address (`https://vcnonprofits.org`, or
   `https://<site-name>.netlify.app` until the domain is live). Under Redirect URLs add
-  `https://vcnonprofits.com/**`, `https://<site-name>.netlify.app/**` and
+  `https://vcnonprofits.org/**`, `https://<site-name>.netlify.app/**` and
   `http://localhost:3300/**`. The magic link returns to `/auth/callback` on the address that asked
   for it. Netlify deploy previews run in preview mode when the Supabase variables have a value
   for the Production deploy context only, and sign nobody in; add the deploy preview pattern

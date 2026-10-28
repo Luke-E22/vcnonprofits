@@ -456,7 +456,7 @@ describe.skipIf(!process.env.RUN_NETWORK_TESTS)('ProPublica live', () => {
   it('lists both founding partners', async () => {
     const limiter = createRateLimiter();
     for (const ein of [NEW_WEST, STARTUP_VENTURA]) {
-      const result = await fetchOrganization(ein, { limiter, userAgent: 'vcnonprofits.com test' });
+      const result = await fetchOrganization(ein, { limiter, userAgent: 'vcnonprofits.org test' });
       expect(result, ein).not.toBeNull();
       expect(result?.url).toBe(propublicaOrganizationUrl(ein));
     }

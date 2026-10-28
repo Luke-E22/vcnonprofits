@@ -255,7 +255,7 @@ describe('build-time values', () => {
 
   it('picks the site address the way src/lib/env/deploy.ts does', () => {
     const urls = {
-      URL: 'https://vcnonprofits.com',
+      URL: 'https://vcnonprofits.org',
       DEPLOY_PRIME_URL: 'https://deploy-preview-12--vcnonprofits.netlify.app',
     };
     for (const context of contexts) {
@@ -269,15 +269,15 @@ describe('build-time values', () => {
   });
 
   it('sets the deploy context, production mode and the site address on a Netlify build only', () => {
-    expect(buildTimeEnv({ CONTEXT: 'production', URL: 'https://vcnonprofits.com' })).toEqual({
+    expect(buildTimeEnv({ CONTEXT: 'production', URL: 'https://vcnonprofits.org' })).toEqual({
       VCN_DEPLOY_CONTEXT: 'production',
       NODE_ENV: 'production',
-      NEXT_PUBLIC_SITE_URL: 'https://vcnonprofits.com',
+      NEXT_PUBLIC_SITE_URL: 'https://vcnonprofits.org',
     });
     expect(
       buildTimeEnv({
         CONTEXT: 'deploy-preview',
-        URL: 'https://vcnonprofits.com',
+        URL: 'https://vcnonprofits.org',
         DEPLOY_PRIME_URL: 'https://deploy-preview-3--vcn.netlify.app',
       }),
     ).toEqual({
@@ -296,7 +296,7 @@ describe('build-time values', () => {
   it('carries every NEXT_PUBLIC_* value the build sees, as next build inlines them, and no secret', () => {
     const values = buildTimeEnv({
       CONTEXT: 'production',
-      URL: 'https://vcnonprofits.com',
+      URL: 'https://vcnonprofits.org',
       NEXT_PUBLIC_SUPABASE_URL: 'https://project.supabase.co',
       NEXT_PUBLIC_SUPABASE_ANON_KEY: 'anon-key',
       NEXT_PUBLIC_PLAUSIBLE_DOMAIN: '  ',
@@ -310,7 +310,7 @@ describe('build-time values', () => {
       NODE_ENV: 'production',
       NEXT_PUBLIC_SUPABASE_ANON_KEY: 'anon-key',
       NEXT_PUBLIC_SUPABASE_URL: 'https://project.supabase.co',
-      NEXT_PUBLIC_SITE_URL: 'https://vcnonprofits.com',
+      NEXT_PUBLIC_SITE_URL: 'https://vcnonprofits.org',
     });
     expect(bundleBanner(values)).not.toMatch(/service-role-key|cron-secret|resend-key|stripe-key/);
   });
@@ -323,7 +323,7 @@ describe('build-time values', () => {
         outDir: dir,
         env: {
           CONTEXT: 'production',
-          URL: 'https://vcnonprofits.com',
+          URL: 'https://vcnonprofits.org',
           NEXT_PUBLIC_SUPABASE_ANON_KEY: 'anon-key',
         },
         log: (line) => lines.push(line),
@@ -336,7 +336,7 @@ describe('build-time values', () => {
       'VCN_DEPLOY_CONTEXT set at build time: production',
       'NODE_ENV set at build time: production',
       'NEXT_PUBLIC_SUPABASE_ANON_KEY set at build time',
-      'NEXT_PUBLIC_SITE_URL set at build time: https://vcnonprofits.com',
+      'NEXT_PUBLIC_SITE_URL set at build time: https://vcnonprofits.org',
     ]);
   }, 60_000);
 
@@ -360,7 +360,7 @@ describe('a bundle built on Netlify', () => {
       outDir: dir,
       env: {
         CONTEXT: 'production',
-        URL: 'https://vcnonprofits.com',
+        URL: 'https://vcnonprofits.org',
         NEXT_PUBLIC_SUPABASE_URL: SUPABASE_URL,
       },
       log: () => undefined,
@@ -416,7 +416,7 @@ describe('a bundle built on Netlify', () => {
        console.log = console.warn = console.error = () => {};
        const { default: handler } = await import(${JSON.stringify(file)});
        const response = await handler(
-         new Request('https://vcnonprofits.com/.netlify/functions/reconcile-background', {
+         new Request('https://vcnonprofits.org/.netlify/functions/reconcile-background', {
            method: 'POST',
            headers: { authorization: 'Bearer cron-secret' },
          }),

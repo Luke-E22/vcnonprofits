@@ -22,7 +22,7 @@ import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 
 export const FETCH_TIMEOUT_MS = 10_000;
 export const FETCH_MAX_BYTES = 2 * 1024 * 1024;
-export const FETCH_USER_AGENT = 'vcnonprofits.com RSS importer (+https://vcnonprofits.com)';
+export const FETCH_USER_AGENT = 'vcnonprofits.org RSS importer (+https://vcnonprofits.org)';
 const ACCEPT =
   'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8';
 const MAX_REDIRECTS = 5;

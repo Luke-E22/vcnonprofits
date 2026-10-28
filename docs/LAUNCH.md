@@ -16,7 +16,7 @@ in step 4.
 
 - [ ] Accounts: GitHub, Supabase, Netlify, Stripe and Resend, plus Plausible if you choose it in
       step 8.
-- [ ] The domain vcnonprofits.com, with access to its DNS settings.
+- [ ] The domain vcnonprofits.org, with access to its DNS settings.
 - [ ] On this Mac: Node 22 (`node --version`), pnpm 12.15.0 (`pnpm --version`; `corepack enable`
       sets it up from the `packageManager` field of `package.json`) and GitHub Desktop.
 - [ ] Run the local checks once from `/Users/lukemac/vcnonprofits`:
@@ -132,9 +132,9 @@ Read this once. The steps below rely on it.
 
 - [ ] **Set the auth URLs.** Under Authentication, URL configuration:
   - Site URL: `https://<site-name>.netlify.app` until the domain is live, then
-    `https://vcnonprofits.com` (step 7). If the Netlify site does not exist yet, come back to this
+    `https://vcnonprofits.org` (step 7). If the Netlify site does not exist yet, come back to this
     after step 4.
-  - Redirect URLs: add `https://vcnonprofits.com/**`, `https://<site-name>.netlify.app/**` and
+  - Redirect URLs: add `https://vcnonprofits.org/**`, `https://<site-name>.netlify.app/**` and
     `http://localhost:3300/**`. Add the deploy preview pattern
     `https://deploy-preview-*--<site-name>.netlify.app/**` only if you give deploy previews their
     own Supabase variables (step 4); with production values only, previews never sign anyone in.
@@ -179,8 +179,8 @@ Read this once. The steps below rely on it.
 
 ## 3. Resend
 
-- [ ] **Verify the sending domain.** In Resend, under Domains, add `vcnonprofits.com`. Add the TXT
-      and MX records Resend lists at the DNS host for vcnonprofits.com, with the names and values
+- [ ] **Verify the sending domain.** In Resend, under Domains, add `vcnonprofits.org`. Add the TXT
+      and MX records Resend lists at the DNS host for vcnonprofits.org, with the names and values
       exactly as Resend shows them. If you will move DNS to Netlify in step 7, add the same
       records in Netlify DNS before you switch nameservers.
 
@@ -190,7 +190,7 @@ Read this once. The steps below rely on it.
       password in step 2.
 
 - [ ] **Choose `EMAIL_FROM`**: an address at the verified domain, written the way `.env.example`
-      shows it, `Ventura County Nonprofits <hello@vcnonprofits.com>`, or with the address you
+      shows it, `Ventura County Nonprofits <hello@vcnonprofits.org>`, or with the address you
       choose. The emails say "reply to this email", so pick an inbox someone reads.
 
   Worked when: the emails in step 10 arrive from that address and appear in Resend's email log.
@@ -362,8 +362,8 @@ has the detail. Do all of it in test mode first.
 
 ## 7. Domain
 
-- [ ] **Add the domain.** In Netlify, under Domain management, add `vcnonprofits.com` and
-      `www.vcnonprofits.com`, and make `vcnonprofits.com` the primary domain.
+- [ ] **Add the domain.** In Netlify, under Domain management, add `vcnonprofits.org` and
+      `www.vcnonprofits.org`, and make `vcnonprofits.org` the primary domain.
 - [ ] **DNS.** Use one of the two ways Netlify offers, with the values Netlify shows:
   - Netlify DNS: at your registrar, replace the nameservers with the NS records Netlify lists.
     Add Resend's TXT and MX records (step 3) in Netlify DNS first.
@@ -376,32 +376,32 @@ has the detail. Do all of it in test mode first.
 - [ ] **HTTPS.** Netlify provisions the certificate once DNS points at it; check it under Domain
       management, HTTPS.
 
-  Worked when: `https://vcnonprofits.com` opens with no browser warning, `http://` goes to
+  Worked when: `https://vcnonprofits.org` opens with no browser warning, `http://` goes to
   `https://`, and `www` goes to the bare domain.
 
 - [ ] **Move every address that used the netlify.app name:**
   - Site address: if `NEXT_PUBLIC_SITE_URL` is unset, trigger a deploy; the log should now show
-    `NEXT_PUBLIC_SITE_URL set at build time: https://vcnonprofits.com`. If you set it to the
-    netlify.app address, change it to `https://vcnonprofits.com` (Production only) and deploy.
-  - Supabase: Site URL to `https://vcnonprofits.com`; keep the netlify.app entry in Redirect URLs.
-  - Stripe: change the webhook endpoint URL to `https://vcnonprofits.com/api/webhooks/stripe`, in
+    `NEXT_PUBLIC_SITE_URL set at build time: https://vcnonprofits.org`. If you set it to the
+    netlify.app address, change it to `https://vcnonprofits.org` (Production only) and deploy.
+  - Supabase: Site URL to `https://vcnonprofits.org`; keep the netlify.app entry in Redirect URLs.
+  - Stripe: change the webhook endpoint URL to `https://vcnonprofits.org/api/webhooks/stripe`, in
     test mode and in live mode if you made it. If you add a new endpoint instead of editing, its
     signing secret replaces `STRIPE_WEBHOOK_SECRET`.
-  - Plausible, if you chose it: the site domain is `vcnonprofits.com`.
+  - Plausible, if you chose it: the site domain is `vcnonprofits.org`.
 
-  Worked when: a sign-in link opens `https://vcnonprofits.com/auth/callback`,
-  `https://vcnonprofits.com/sitemap.xml` lists vcnonprofits.com addresses, and the next Stripe
+  Worked when: a sign-in link opens `https://vcnonprofits.org/auth/callback`,
+  `https://vcnonprofits.org/sitemap.xml` lists vcnonprofits.org addresses, and the next Stripe
   delivery answers 200 at the new address.
 
 ## 8. Analytics
 
 SPEC 12 allows no third-party analytics that set cross-site cookies. Choose one of these.
 
-- [ ] **Plausible.** Add the site in Plausible as `vcnonprofits.com`, set
-      `NEXT_PUBLIC_PLAUSIBLE_DOMAIN=vcnonprofits.com` in Netlify (Production only) and deploy.
+- [ ] **Plausible.** Add the site in Plausible as `vcnonprofits.org`, set
+      `NEXT_PUBLIC_PLAUSIBLE_DOMAIN=vcnonprofits.org` in Netlify (Production only) and deploy.
 
   Worked when: the page source has a script from `https://plausible.io/js/script.js` with
-  `data-domain="vcnonprofits.com"`, and Plausible shows your visit. With the variable unset,
+  `data-domain="vcnonprofits.org"`, and Plausible shows your visit. With the variable unset,
   nothing loads.
 
 - [ ] **Or Netlify Analytics.** Turn it on in Netlify. It counts visits on the server with no

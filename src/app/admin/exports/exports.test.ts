@@ -48,7 +48,7 @@ const PROSPECTS = [
 
 /** A browser download, or with router headers a request from the Next.js client router. */
 function request(headers: Record<string, string> = {}): Request {
-  return new Request('https://vcnonprofits.com/admin/exports/file.csv', { headers });
+  return new Request('https://vcnonprofits.org/admin/exports/file.csv', { headers });
 }
 
 function lines(text: string): string[] {

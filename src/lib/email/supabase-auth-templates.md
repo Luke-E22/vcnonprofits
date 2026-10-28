@@ -73,11 +73,11 @@ Subject: `Reset your password`
   render through `layout.ts`; it is not set up.
 - Sender name: Ventura County Nonprofits. Sender address: the same address as `EMAIL_FROM`.
 - Site URL: the production address, so `{{ .SiteURL }}` and the redirect after sign-in are right:
-  `https://vcnonprofits.com`, or the site's `https://<site-name>.netlify.app` address on Netlify
+  `https://vcnonprofits.org`, or the site's `https://<site-name>.netlify.app` address on Netlify
   until the domain is live.
 - Redirect URLs: the sign-in link returns to `/auth/callback` on the address that asked for it,
   with the page to land on in `?next=`, so add each address with `/**`:
-  `https://vcnonprofits.com/**`, `https://<site-name>.netlify.app/**` and
+  `https://vcnonprofits.org/**`, `https://<site-name>.netlify.app/**` and
   `http://localhost:3300/**`. Netlify deploy previews run in preview mode, with sign-in turned
   off, while the Supabase variables have a value for the Production deploy context only; add
   `https://deploy-preview-*--<site-name>.netlify.app/**` only if previews get Supabase values of

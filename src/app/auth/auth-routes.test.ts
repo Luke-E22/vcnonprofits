@@ -213,7 +213,7 @@ describe('POST /auth/signout', () => {
     const response = await signout(
       new Request('http://internal:3000/auth/signout', {
         method: 'POST',
-        headers: { origin: 'https://vcnonprofits.com', 'x-forwarded-host': 'vcnonprofits.com' },
+        headers: { origin: 'https://vcnonprofits.org', 'x-forwarded-host': 'vcnonprofits.org' },
       }),
     );
     expect(response.status).toBe(303);

@@ -23,8 +23,8 @@ afterEach(() => {
 
 describe('plausibleDomain', () => {
   it('is the trimmed domain when one is set', () => {
-    expect(plausibleDomain('vcnonprofits.com')).toBe('vcnonprofits.com');
-    expect(plausibleDomain('  vcnonprofits.com ')).toBe('vcnonprofits.com');
+    expect(plausibleDomain('vcnonprofits.org')).toBe('vcnonprofits.org');
+    expect(plausibleDomain('  vcnonprofits.org ')).toBe('vcnonprofits.org');
   });
 
   it('is null when analytics is off', () => {
@@ -34,8 +34,8 @@ describe('plausibleDomain', () => {
   });
 
   it('reads NEXT_PUBLIC_PLAUSIBLE_DOMAIN by default', () => {
-    vi.stubEnv('NEXT_PUBLIC_PLAUSIBLE_DOMAIN', 'vcnonprofits.com');
-    expect(plausibleDomain()).toBe('vcnonprofits.com');
+    vi.stubEnv('NEXT_PUBLIC_PLAUSIBLE_DOMAIN', 'vcnonprofits.org');
+    expect(plausibleDomain()).toBe('vcnonprofits.org');
     vi.stubEnv('NEXT_PUBLIC_PLAUSIBLE_DOMAIN', '');
     expect(plausibleDomain()).toBeNull();
   });
@@ -43,11 +43,11 @@ describe('plausibleDomain', () => {
 
 describe('PlausibleAnalytics', () => {
   it("loads Plausible's script after the page is interactive when the domain is set", () => {
-    vi.stubEnv('NEXT_PUBLIC_PLAUSIBLE_DOMAIN', 'vcnonprofits.com');
+    vi.stubEnv('NEXT_PUBLIC_PLAUSIBLE_DOMAIN', 'vcnonprofits.org');
     const { getByTestId } = render(<PlausibleAnalytics />);
     const script = getByTestId('next-script');
     expect(script).toHaveAttribute('src', PLAUSIBLE_SCRIPT_SRC);
-    expect(script).toHaveAttribute('data-domain', 'vcnonprofits.com');
+    expect(script).toHaveAttribute('data-domain', 'vcnonprofits.org');
     expect(script).toHaveAttribute('data-strategy', 'afterInteractive');
     expect(PLAUSIBLE_SCRIPT_SRC).toBe('https://plausible.io/js/script.js');
   });
@@ -65,7 +65,7 @@ describe('PlausibleAnalytics', () => {
     const { getByTestId } = render(<PlausibleAnalytics domain="example.org" />);
     expect(getByTestId('next-script')).toHaveAttribute('data-domain', 'example.org');
     cleanup();
-    vi.stubEnv('NEXT_PUBLIC_PLAUSIBLE_DOMAIN', 'vcnonprofits.com');
+    vi.stubEnv('NEXT_PUBLIC_PLAUSIBLE_DOMAIN', 'vcnonprofits.org');
     expect(render(<PlausibleAnalytics domain={null} />).container).toBeEmptyDOMElement();
   });
 });

@@ -1,4 +1,4 @@
-# vcnonprofits.com
+# vcnonprofits.org
 
 The site of Ventura County Nonprofits, a coalition for the nonprofits of Ventura County,
 California. It has four parts: a Policy Agenda that organizations sign, a Directory of nonprofits

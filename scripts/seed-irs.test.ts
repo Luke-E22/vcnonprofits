@@ -88,7 +88,7 @@ describe('parseDotEnv', () => {
         '',
         'NEXT_PUBLIC_SUPABASE_URL=https://example.supabase.co',
         'export SUPABASE_SERVICE_ROLE_KEY="service role"',
-        "EMAIL_FROM='Ventura County Nonprofits <hello@vcnonprofits.com>'",
+        "EMAIL_FROM='Ventura County Nonprofits <hello@vcnonprofits.org>'",
         'CRON_SECRET=abc # trailing comment',
         'EMPTY=',
         'not a pair',
@@ -97,7 +97,7 @@ describe('parseDotEnv', () => {
     expect(parsed).toEqual({
       NEXT_PUBLIC_SUPABASE_URL: 'https://example.supabase.co',
       SUPABASE_SERVICE_ROLE_KEY: 'service role',
-      EMAIL_FROM: 'Ventura County Nonprofits <hello@vcnonprofits.com>',
+      EMAIL_FROM: 'Ventura County Nonprofits <hello@vcnonprofits.org>',
       CRON_SECRET: 'abc',
       EMPTY: '',
     });
@@ -165,7 +165,7 @@ describe('createNotifier', () => {
     email: 'director@example.org',
     reason: 'revoked',
   };
-  const FROM = 'Ventura County Nonprofits <hello@vcnonprofits.com>';
+  const FROM = 'Ventura County Nonprofits <hello@vcnonprofits.org>';
 
   function fakeTransport(error: string | null = null) {
     const sent: Parameters<NoticeTransport['send']>[0][] = [];

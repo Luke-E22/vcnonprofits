@@ -18,8 +18,8 @@ describe('resolveSiteUrl', () => {
       'https://127.0.0.1:3300',
       'https://app.localhost',
       'https://[::1]:3300',
-      'http://vcnonprofits.com',
-      'vcnonprofits.com',
+      'http://vcnonprofits.org',
+      'vcnonprofits.org',
     ]) {
       expect(
         () => resolveSiteUrl({ NEXT_PUBLIC_SITE_URL: value, VCN_DEPLOY_CONTEXT: 'production' }),
@@ -31,16 +31,16 @@ describe('resolveSiteUrl', () => {
   it('uses the configured origin in production, without a trailing slash', () => {
     expect(
       resolveSiteUrl({
-        NEXT_PUBLIC_SITE_URL: 'https://vcnonprofits.com',
+        NEXT_PUBLIC_SITE_URL: 'https://vcnonprofits.org',
         VCN_DEPLOY_CONTEXT: 'production',
       }),
-    ).toBe('https://vcnonprofits.com');
+    ).toBe('https://vcnonprofits.org');
     expect(
       resolveSiteUrl({
-        NEXT_PUBLIC_SITE_URL: ' https://vcnonprofits.com/ ',
+        NEXT_PUBLIC_SITE_URL: ' https://vcnonprofits.org/ ',
         VCN_DEPLOY_CONTEXT: 'production',
       }),
-    ).toBe('https://vcnonprofits.com');
+    ).toBe('https://vcnonprofits.org');
   });
 
   it("accepts Netlify's own address, which a production build inlines when none is set", () => {

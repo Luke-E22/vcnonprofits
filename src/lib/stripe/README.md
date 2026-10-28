@@ -33,7 +33,7 @@ whether the tiers are posting cadences billed annually or billing frequencies.
 
 ## 3. Webhook endpoint (SPEC 8.2)
 
-- URL: `https://vcnonprofits.com/api/webhooks/stripe`. Until the domain is live, use the Netlify
+- URL: `https://vcnonprofits.org/api/webhooks/stripe`. Until the domain is live, use the Netlify
   production address, `https://<site-name>.netlify.app/api/webhooks/stripe`, and edit the
   endpoint when the domain moves. Netlify deploy previews run in preview mode without Supabase
   and answer 503, so they get no endpoint.

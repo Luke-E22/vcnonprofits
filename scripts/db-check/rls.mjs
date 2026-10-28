@@ -97,7 +97,7 @@ const pid = (n) => `44444444-4444-4444-8444-${String(n).padStart(12, '0')}`;
 
 const U = {
   A: { id: uid(1), email: 'director@oxnardfoodshare.org' },
-  ADMIN: { id: uid(2), email: 'admin@vcnonprofits.com' },
+  ADMIN: { id: uid(2), email: 'admin@vcnonprofits.org' },
   C: { id: uid(3), email: 'coach@simisoccer.org' },
   D: { id: uid(4), email: 'chair@fillmorearts.org' },
   E: { id: uid(5), email: 'lead@moorparkseniors.org' },

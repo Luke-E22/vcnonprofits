@@ -27,7 +27,7 @@ export interface SiteConfig {
 export const LOCAL_SITE_URL = 'http://localhost:3300';
 
 export const SITE_URL_REFUSED_MESSAGE =
-  "The production deploy needs the public https origin of the site: NEXT_PUBLIC_SITE_URL (for example https://vcnonprofits.com), or Netlify's URL when that variable is not set. Without it every sign-in link, Stripe return address, email link, canonical URL and sitemap entry would point at localhost or a plain http address.";
+  "The production deploy needs the public https origin of the site: NEXT_PUBLIC_SITE_URL (for example https://vcnonprofits.org), or Netlify's URL when that variable is not set. Without it every sign-in link, Stripe return address, email link, canonical URL and sitemap entry would point at localhost or a plain http address.";
 
 /** The two variables the site URL decision reads, both inlined at build time by next.config.ts. */
 export interface SiteUrlEnv {

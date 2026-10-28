@@ -24,7 +24,7 @@ export const ENRICHMENT_SKIP_DAYS = 30;
 /** Progress is logged every this many organizations. */
 const PROGRESS_EVERY = 100;
 
-export const DEFAULT_USER_AGENT = 'vcnonprofits.com seed script';
+export const DEFAULT_USER_AGENT = 'vcnonprofits.org seed script';
 
 export function propublicaApiUrl(ein: string): string {
   return `${PROPUBLICA_API_BASE}/organizations/${ein}.json`;

@@ -29,7 +29,7 @@ export function getStripe(env: StripeEnv = process.env as StripeEnv): Stripe | n
   const client = new Stripe(key, {
     apiVersion: STRIPE_API_VERSION,
     typescript: true,
-    appInfo: { name: 'vcnonprofits.com' },
+    appInfo: { name: 'vcnonprofits.org' },
   });
   cached = { key, client };
   return client;

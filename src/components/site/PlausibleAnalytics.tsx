@@ -1,7 +1,7 @@
 // Page visit counts (SPEC 12: no third-party analytics that set cross-site cookies; Vercel
 // Analytics or Plausible). The site is hosted on Netlify, so it uses Plausible, which sets no
 // cookies. The script loads only when NEXT_PUBLIC_PLAUSIBLE_DOMAIN names the site, for example
-// vcnonprofits.com; with it unset nothing loads and no request leaves the page. Netlify Analytics,
+// vcnonprofits.org; with it unset nothing loads and no request leaves the page. Netlify Analytics,
 // which counts visits on the server with no script, is the alternative.
 
 import Script from 'next/script';

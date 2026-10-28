@@ -215,23 +215,23 @@ describe('next.config.ts deploy context', () => {
       expect(
         buildEnv({
           CONTEXT,
-          NEXT_PUBLIC_SITE_URL: 'https://vcnonprofits.com',
+          NEXT_PUBLIC_SITE_URL: 'https://vcnonprofits.org',
           URL: 'https://vcnonprofits.netlify.app',
           DEPLOY_PRIME_URL: 'https://deploy-preview-7--vcnonprofits.netlify.app',
         }).NEXT_PUBLIC_SITE_URL,
         String(CONTEXT),
-      ).toBe('https://vcnonprofits.com');
+      ).toBe('https://vcnonprofits.org');
     }
   });
 
   it("falls back to Netlify's URL in production and DEPLOY_PRIME_URL on a preview", () => {
     const netlify = {
-      URL: 'https://vcnonprofits.com',
+      URL: 'https://vcnonprofits.org',
       DEPLOY_PRIME_URL: 'https://deploy-preview-7--vcnonprofits.netlify.app',
     };
     expect(buildEnv({ ...netlify, CONTEXT: 'production' })).toEqual({
       VCN_DEPLOY_CONTEXT: 'production',
-      NEXT_PUBLIC_SITE_URL: 'https://vcnonprofits.com',
+      NEXT_PUBLIC_SITE_URL: 'https://vcnonprofits.org',
     });
     expect(buildEnv({ ...netlify, CONTEXT: 'deploy-preview' })).toEqual({
       VCN_DEPLOY_CONTEXT: 'preview',
@@ -247,7 +247,7 @@ describe('next.config.ts deploy context', () => {
 
   it('inlines no site address on a laptop, where src/config/site.ts uses localhost', () => {
     expect(buildEnv({})).toEqual({ VCN_DEPLOY_CONTEXT: 'development' });
-    expect(buildEnv({ CONTEXT: 'dev', URL: 'https://vcnonprofits.com' })).toEqual({
+    expect(buildEnv({ CONTEXT: 'dev', URL: 'https://vcnonprofits.org' })).toEqual({
       VCN_DEPLOY_CONTEXT: 'development',
     });
   });

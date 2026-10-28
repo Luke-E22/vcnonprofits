@@ -26,6 +26,7 @@ One line per shipped change. Newest first within a phase.
 
 - Donor Match city penalty: when an organization has not listed the cities it serves (every IRS-seeded profile), the city it is registered in counts as served, so a donor who picks a city still sees that city's organizations without the penalty (src/lib/match/score.ts servesCity).
 - Join: Member monthly carries the Recommended Tag and the page's only primary button (SPEC 5.7 asks for one recommended plan without naming it).
+- The live domain is vcnonprofits.org (set on Netlify), not the vcnonprofits.com SPEC.md names. Code, docs, email defaults and user agents use vcnonprofits.org; the only remaining .com string is the internal namespace src/lib/irs/run-import.ts hashes into preview fixture ids, kept so those ids stay stable.
 
 ## Phase 0: Scaffold and design
 
@@ -606,6 +607,7 @@ One line per shipped change. Newest first within a phase.
 - Add the GitHub Actions workflow (.github/workflows/ci.yml): typecheck, lint, unit tests, pnpm db:check, the Netlify function bundles, the production build and the browser tests on every pull request and push to main, with no secrets needed.
 - Add README.md and docs/LAUNCH.md, the ordered launch checklist for GitHub, Supabase, Resend, Netlify, the first data import, Stripe, the domain, analytics, the content still owed and the go-live checks.
 - Remove @vercel/analytics; keep generated function bundles and Playwright output out of lint and formatting checks.
+- Switch the site domain to vcnonprofits.org in the email default, the feed and ProPublica user agents, the Stripe app name, the docs and the tests.
 
 ## Open questions for Luke
 

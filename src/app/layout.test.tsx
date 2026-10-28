@@ -35,10 +35,10 @@ function renderLayout(): string {
 
 describe('the root layout', () => {
   it('loads Plausible with the configured domain when NEXT_PUBLIC_PLAUSIBLE_DOMAIN is set', () => {
-    vi.stubEnv('NEXT_PUBLIC_PLAUSIBLE_DOMAIN', 'vcnonprofits.com');
+    vi.stubEnv('NEXT_PUBLIC_PLAUSIBLE_DOMAIN', 'vcnonprofits.org');
     const html = renderLayout();
     expect(html).toContain('src="https://plausible.io/js/script.js"');
-    expect(html).toContain('data-domain="vcnonprofits.com"');
+    expect(html).toContain('data-domain="vcnonprofits.org"');
     expect(html).toContain('data-strategy="afterInteractive"');
     expect(html).toContain('<p>Page</p>');
   });

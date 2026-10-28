@@ -82,7 +82,7 @@ describe('deployContext and isProductionDeploy', () => {
 
 describe('siteUrlForBuild', () => {
   const netlify = {
-    URL: 'https://vcnonprofits.com',
+    URL: 'https://vcnonprofits.org',
     DEPLOY_PRIME_URL: 'https://deploy-preview-12--vcnonprofits.netlify.app',
   };
 
@@ -96,9 +96,9 @@ describe('siteUrlForBuild', () => {
   });
 
   it("uses Netlify's URL on a production build without one", () => {
-    expect(siteUrlForBuild({ ...netlify, CONTEXT: 'production' })).toBe('https://vcnonprofits.com');
+    expect(siteUrlForBuild({ ...netlify, CONTEXT: 'production' })).toBe('https://vcnonprofits.org');
     expect(siteUrlForBuild({ ...netlify, CONTEXT: 'production', NEXT_PUBLIC_SITE_URL: '  ' })).toBe(
-      'https://vcnonprofits.com',
+      'https://vcnonprofits.org',
     );
   });
 

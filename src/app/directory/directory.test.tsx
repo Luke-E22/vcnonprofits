@@ -738,9 +738,9 @@ describe('profile helpers', () => {
 
   it('leaves the url out of the JSON-LD when there is no website', async () => {
     const row = await data.getOrganizationBySlug('ojai-youth-choir-ojai');
-    const jsonLd = organizationJsonLd(row as Organization, 'https://vcnonprofits.com');
+    const jsonLd = organizationJsonLd(row as Organization, 'https://vcnonprofits.org');
     expect(jsonLd.url).toBeUndefined();
-    expect(jsonLd.identifier).toBe('https://vcnonprofits.com/directory/ojai-youth-choir-ojai');
+    expect(jsonLd.identifier).toBe('https://vcnonprofits.org/directory/ojai-youth-choir-ojai');
   });
 
   it('trims a long mission for the description and reads a tax period', async () => {

@@ -87,7 +87,7 @@ describe('isPrivateHost', () => {
 
   it.each([
     'example.org',
-    'feeds.vcnonprofits.com',
+    'feeds.vcnonprofits.org',
     '8.8.8.8',
     '172.32.0.1',
     '172.15.0.1',
@@ -224,7 +224,7 @@ describe('fetchFeed', () => {
     expect(headers['if-none-match']).toBe('"old"');
     expect(headers['if-modified-since']).toBe('Sun, 05 Sep 2021 12:00:00 GMT');
     expect(headers['user-agent']).toBe(FETCH_USER_AGENT);
-    expect(headers['user-agent']).toContain('vcnonprofits.com');
+    expect(headers['user-agent']).toContain('vcnonprofits.org');
     expect(init.redirect).toBe('manual');
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });

@@ -88,11 +88,11 @@ describe('renderXml', () => {
 describe('rssDocument', () => {
   const channel = {
     title: 'Ventura County Nonprofits News',
-    link: 'https://vcnonprofits.com/news',
+    link: 'https://vcnonprofits.org/news',
     description: "What members publish and the coalition's own announcements, in one feed.",
     language: 'en-us',
     lastBuildDate: new Date('2026-10-16T18:30:00Z'),
-    selfUrl: 'https://vcnonprofits.com/news/feed.xml',
+    selfUrl: 'https://vcnonprofits.org/news/feed.xml',
   };
 
   it('writes a valid RSS 2.0 document whose text round-trips through a parser', () => {
@@ -108,7 +108,7 @@ describe('rssDocument', () => {
       },
       {
         title: 'No extras',
-        link: 'https://vcnonprofits.com/news/no-extras',
+        link: 'https://vcnonprofits.org/news/no-extras',
         guid: '22222222-2222-4222-8222-222222222222',
         pubDate: null,
         description: null,
@@ -121,7 +121,7 @@ describe('rssDocument', () => {
     expect(xml).toContain('<guid isPermaLink="false">11111111-1111-4111-8111-111111111111</guid>');
     expect(xml).toContain('<pubDate>Fri, 16 Oct 2026 18:30:00 GMT</pubDate>');
     expect(xml).toContain(
-      '<atom:link href="https://vcnonprofits.com/news/feed.xml" rel="self" type="application/rss+xml"/>',
+      '<atom:link href="https://vcnonprofits.org/news/feed.xml" rel="self" type="application/rss+xml"/>',
     );
 
     const parsed = new XMLParser({ ignoreAttributes: false }).parse(xml);
