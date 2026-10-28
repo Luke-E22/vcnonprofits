@@ -26,6 +26,8 @@ vi.mock('@/lib/data', () => ({
 }));
 
 import { site } from '@/config/site';
+import { extraStatsRow } from '@/lib/admin/extra-stats-store';
+import { statsFromSettings } from '@/lib/data/stats';
 
 import AboutPage, { metadata } from './page';
 
@@ -257,6 +259,26 @@ describe('About page', () => {
     for (const stat of stats) {
       expect(stat.querySelector('.vcn-stat-source')?.textContent?.trim()).toBeTruthy();
     }
+  });
+
+  it('shows a number published on /admin/stats with its value, label and source', async () => {
+    // The row the Sector numbers admin upserts, read back the way getStats reads settings.
+    const published = {
+      label: 'Example published number',
+      value: '$2.1B',
+      source: 'Source: Example dataset, October 2026.',
+    };
+    const row = extraStatsRow([published]);
+    holder.stats = statsOf({ extra: statsFromSettings({ [row.key]: row.value }).extra });
+    await renderAbout();
+    const section = region('Sector numbers');
+    const stat = within(section).getByText(published.label).closest('.vcn-stat');
+    expect(stat?.querySelector('.vcn-stat-value')).toHaveTextContent(published.value);
+    expect(stat?.querySelector('.vcn-stat-source')).toHaveTextContent(published.source);
+    // After the home page numbers, in the order the admin set.
+    const labels = Array.from(section.querySelectorAll('.vcn-stat-label'), (el) => el.textContent);
+    expect(labels.at(-1)).toBe(published.label);
+    expect(labels).toHaveLength(4);
   });
 
   it('never shows a Stat without a source', async () => {

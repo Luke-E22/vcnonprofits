@@ -8,5 +8,5 @@ export type { LatestNewsProps } from './LatestNews';
 export { PolicyTeaser, POLICY_TEASER_HEADING_ID } from './PolicyTeaser';
 export type { PolicyTeaserProps } from './PolicyTeaser';
 export { MemberStrip, MEMBER_STRIP_HEADING_ID } from './MemberStrip';
-export { allSectorStats, sectorStats } from './stats';
+export { allSectorStats, HOME_STAT_LABELS, SECTOR_STAT_LABELS, sectorStats } from './stats';
 export type { SourcedStat } from './stats';

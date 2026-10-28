@@ -28,13 +28,6 @@ import { profileVisibility } from '../_lib/visibility';
 
 const RSS_PATH = '/dashboard/rss';
 const PREVIEW_ITEMS = 3;
-/**
- * The rss_feeds column that keeps the feed server's Last-Modified for the hourly import
- * (src/app/api/cron/rss/import-feeds.ts). The feed is read with every column, so the row carries
- * it once the migration that adds it has run; before then it is neither read nor written.
- */
-const LAST_MODIFIED_COLUMN = 'last_modified';
-
 type FeedUrlResult = { ok: true; url: string } | { ok: false; state: ActionState };
 
 /** The typed address, normalized and checked: http or https, and not a private or local host. */
@@ -103,10 +96,7 @@ export async function saveFeed(_previous: ActionState, formData: FormData): Prom
     // belong to the old feed's server; the same address keeps them, and dedupe on rss_guid keeps
     // stored items from coming in twice.
     const reset = { error_count: 0, last_status: null, last_fetched_at: null };
-    const validators = {
-      etag: null,
-      ...(LAST_MODIFIED_COLUMN in existing ? { [LAST_MODIFIED_COLUMN]: null } : {}),
-    };
+    const validators = { etag: null, last_modified: null };
     const update = existing.url === url ? reset : { ...reset, url, ...validators };
     const { error } = await supabase
       .from('rss_feeds')

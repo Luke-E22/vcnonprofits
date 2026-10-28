@@ -8,6 +8,7 @@ export const ADMIN_TABS = [
   { label: 'News', href: '/admin/news' },
   { label: 'Policy', href: '/admin/policy' },
   { label: 'Donor Match', href: '/admin/match' },
+  { label: 'Sector numbers', href: '/admin/stats' },
   { label: 'Exports', href: '/admin/exports' },
   { label: 'Data', href: '/admin/data' },
 ] as const;

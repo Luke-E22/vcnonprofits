@@ -67,7 +67,6 @@ describe('saveFeed', () => {
     );
     expect(state.status).toBe('success');
     const read = supabase.find('rss_feeds', 'select');
-    // Every column, so the row shows whether rss_feeds has last_modified yet.
     expect(read?.columns).toBe('*');
     expect(read?.filters).toEqual([['eq', 'org_id', ORG_ID]]);
     expect(supabase.find('rss_feeds', 'insert')?.values).toEqual({
@@ -89,6 +88,7 @@ describe('saveFeed', () => {
     expect(update?.values).toEqual({
       url: 'https://foodshare.example.org/feed',
       etag: null,
+      last_modified: null,
       last_fetched_at: null,
       last_status: null,
       error_count: 0,
@@ -100,7 +100,7 @@ describe('saveFeed', () => {
     expect(supabase.find('rss_feeds', 'insert')).toBeUndefined();
   });
 
-  it('drops the stored Last-Modified with the ETag for a new address once the column exists', async () => {
+  it('drops the stored Last-Modified with the ETag for a new address', async () => {
     const supabase = setup({
       responses: {
         'rss_feeds.select': {

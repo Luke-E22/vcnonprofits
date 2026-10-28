@@ -3,7 +3,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 
 import tokens from '@/design/tokens.json';
 
-import { ADMIN_TAB_HOVER, AdminTabList } from './AdminTabList';
+import { ADMIN_TAB_HOVER, ADMIN_TABS, AdminTabList } from './AdminTabList';
 
 type Theme = 'light' | 'dark';
 
@@ -59,7 +59,8 @@ describe('AdminTabList hover grounds', () => {
   it('keeps every tab label at 4.5:1 or more on its hover ground in both themes', () => {
     render(<AdminTabList current="/admin/match" />);
     const links = screen.getAllByRole('link');
-    expect(links).toHaveLength(7);
+    expect(links).toHaveLength(ADMIN_TABS.length);
+    expect(ADMIN_TABS).toHaveLength(8);
     for (const link of links) {
       const text = tokenFor(link, 'text-');
       const ground = tokenFor(link, 'hover:bg-');

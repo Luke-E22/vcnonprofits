@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { StatsData } from '@/lib/data/types';
 
-import { allSectorStats, sectorStats } from './stats';
+import { allSectorStats, HOME_STAT_LABELS, SECTOR_STAT_LABELS, sectorStats } from './stats';
 
 const SOURCE = 'Source: IRS Exempt Organizations Business Master File, October 2026';
 
@@ -25,6 +25,15 @@ function statsOf(overrides: Partial<StatsData> = {}): StatsData {
 }
 
 describe('sectorStats', () => {
+  it('labels its figures from HOME_STAT_LABELS, the labels the Sector numbers admin reserves', () => {
+    expect(sectorStats(statsOf()).map((stat) => stat.label)).toEqual([...HOME_STAT_LABELS]);
+    expect(HOME_STAT_LABELS).toEqual([
+      SECTOR_STAT_LABELS.organizations,
+      SECTOR_STAT_LABELS.cities,
+      SECTOR_STAT_LABELS.revenue,
+    ]);
+  });
+
   it('formats the three seed figures in order with their sources', () => {
     expect(sectorStats(statsOf())).toEqual([
       { value: '3,855', label: 'Nonprofits drawn from IRS records', source: SOURCE },

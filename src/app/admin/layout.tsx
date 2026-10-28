@@ -13,7 +13,7 @@ export const metadata: Metadata = {
     default: 'Admin',
   },
   description:
-    'The coalition admin for organizations, claims, News, the Policy Agenda and Donor Match.',
+    'The coalition admin for organizations, claims, News, the Policy Agenda, Donor Match and the sector numbers on About.',
   robots: { index: false, follow: false },
 };
 
@@ -22,7 +22,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     <>
       <PageHeader
         title="Admin"
-        lead="Organizations, claims, News, the Policy Agenda, Donor Match settings, exports and the IRS data."
+        lead="Organizations, claims, News, the Policy Agenda, Donor Match settings, sector numbers, exports and the IRS data."
       />
       <div className="vcn-container pb-space-8 md:pb-space-9">
         <AdminTabs />

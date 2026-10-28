@@ -40,6 +40,7 @@ import AdminOrganizationPage, { metadata as organizationMetadata } from './organ
 import AdminOrganizationsPage, { metadata as organizationsMetadata } from './organizations/page';
 import AdminPolicyPositionPage, { metadata as positionMetadata } from './policy/[id]/page';
 import AdminPolicyPage, { metadata as policyMetadata } from './policy/page';
+import AdminStatsPage, { metadata as statsMetadata } from './stats/page';
 
 const NOTICE = 'Admin needs a Supabase project. This preview has none.';
 const ID = '11111111-1111-4111-8111-111111111111';
@@ -55,6 +56,7 @@ const PAGES: Array<[string, () => Promise<ReactElement>, string]> = [
   ['/admin/policy', () => AdminPolicyPage(noSearch), 'Policy Agenda'],
   ['/admin/policy/[id]', () => AdminPolicyPositionPage(withId), 'Edit position'],
   ['/admin/match', () => AdminMatchPage(noSearch), 'Donor Match'],
+  ['/admin/stats', () => AdminStatsPage(), 'Sector numbers'],
   ['/admin/exports', () => AdminExportsPage(), 'Exports'],
   ['/admin/data', () => AdminDataPage(noSearch), 'IRS data'],
 ];
@@ -100,6 +102,7 @@ describe('admin pages in preview mode', () => {
       policyMetadata,
       positionMetadata,
       matchMetadata,
+      statsMetadata,
       exportsMetadata,
       dataMetadata,
     ]) {
@@ -111,7 +114,7 @@ describe('admin pages in preview mode', () => {
 });
 
 describe('the admin layout and tabs', () => {
-  it('has the one h1 and the seven tabs, with the current one marked', () => {
+  it('has the one h1 and the eight tabs, with the current one marked', () => {
     mocks.usePathname.mockReturnValue('/admin/news');
     render(
       <AdminLayout>
@@ -128,6 +131,7 @@ describe('the admin layout and tabs', () => {
       'News',
       'Policy',
       'Donor Match',
+      'Sector numbers',
       'Exports',
       'Data',
     ]);
@@ -144,5 +148,13 @@ describe('the admin layout and tabs', () => {
       'aria-current',
       'page',
     );
+  });
+
+  it('puts Sector numbers after Donor Match and marks it on /admin/stats', () => {
+    render(<AdminTabList current="/admin/stats" />);
+    const tab = screen.getByRole('link', { name: 'Sector numbers' });
+    expect(tab).toHaveAttribute('href', '/admin/stats');
+    expect(tab).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('link', { name: 'Donor Match' })).not.toHaveAttribute('aria-current');
   });
 });

@@ -9,6 +9,19 @@ import { formatCount, formatMoney } from '@/lib/data/format';
 /** A Stat that is safe to render: value, label and source are all present. */
 export type SourcedStat = Required<StatProps>;
 
+/**
+ * The labels of the seed's figures. About keys each Stat by its label, so the Sector numbers admin
+ * refuses an extra Stat that reuses one of these (src/app/admin/stats/actions.ts).
+ */
+export const SECTOR_STAT_LABELS = {
+  organizations: 'Nonprofits drawn from IRS records',
+  cities: 'Incorporated cities',
+  revenue: 'Reported revenue of listed organizations',
+} as const;
+
+/** Every label sectorStats can show, whether or not its figure is there today. */
+export const HOME_STAT_LABELS: readonly string[] = Object.values(SECTOR_STAT_LABELS);
+
 function sourced(value: string | null, label: string, source: string | null): SourcedStat | null {
   if (!value || !source) return null;
   return { value, label, source };
@@ -26,17 +39,17 @@ export function sectorStats(stats: StatsData): SourcedStat[] {
     // admin hides or merges later, which the Directory leaves out. So the label names the source.
     sourced(
       stats.organizationsCount === null ? null : formatCount(stats.organizationsCount),
-      'Nonprofits drawn from IRS records',
+      SECTOR_STAT_LABELS.organizations,
       stats.sources.organizationsCount,
     ),
     sourced(
       stats.citiesCount === null ? null : formatCount(stats.citiesCount),
-      'Incorporated cities',
+      SECTOR_STAT_LABELS.cities,
       stats.sources.citiesCount,
     ),
     sourced(
       stats.revenueSum === null ? null : formatMoney(stats.revenueSum),
-      'Reported revenue of listed organizations',
+      SECTOR_STAT_LABELS.revenue,
       stats.sources.revenueSum,
     ),
   ];

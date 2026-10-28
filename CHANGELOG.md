@@ -22,6 +22,10 @@ One line per shipped change. Newest first within a phase.
 - Data layer: pages read through one DataSource chosen per process. With no Supabase variables the site runs in preview mode on data/fixtures (refused when VERCEL_ENV is production). The preview search approximates Postgres websearch plus trigram similarity. Both backends show active organizations only; drafts are returned only with includeDrafts in preview. Preview quiz results live in .cache/quiz-results. Admin-published stats are one settings row, stats.extra, as a list of { label, value, source }. Dates format in America/Los_Angeles. A page past the end returns an empty page with total 0.
 - Stripe: one subscription per organization (checkout refuses with membership_exists; events for another subscription are ignored). Stripe statuses map to the schema as active, trialing, canceled (canceled, incomplete, incomplete_expired) and past_due (past_due, unpaid, paused, unknown). The Featured add-on is a subscription item on the existing subscription, invoiced now with payment_behavior error_if_incomplete after an in-dashboard confirmation, not a second Checkout. The per-cause cap applies to every cause the buyer lists. Event idempotency rows live in settings under stripe.event.* and are pruned nightly by the reconcile cron. Emails link to /dashboard. Payment methods are cards only.
 - Place names: Santa Rosa Valley and Point Mugu count as unincorporated county for Donor Match. Organizations with a blank, unrecognized or Z NTEE code carry no cause area in the Directory.
+- Sector numbers admin: the admin reads stats.extra with the same reader as About, so a hand-written entry missing a label, number or source is counted in a notice and left out of the next save. A label may appear once on the list and may not repeat a home page Stat label (HOME_STAT_LABELS), even one whose figure is missing today, since About shows those first and keys each Stat by its label. The date rule accepts any four digit year from 1990 to next year anywhere in the source and does not require the Source: prefix or a month; the hint shows the BRAND form.
+
+- Donor Match city penalty: when an organization has not listed the cities it serves (every IRS-seeded profile), the city it is registered in counts as served, so a donor who picks a city still sees that city's organizations without the penalty (src/lib/match/score.ts servesCity).
+- Join: Member monthly carries the Recommended Tag and the page's only primary button (SPEC 5.7 asks for one recommended plan without naming it).
 
 ## Phase 0: Scaffold and design
 
@@ -562,6 +566,15 @@ One line per shipped change. Newest first within a phase.
 - Tell screen readers that the title of an imported story on the News tab opens in a new tab, as NewsItem and Markdown do. The space before the hidden text sits outside it, as on the profile's website link (src/app/dashboard/news/page.tsx).
 - Add dashboard tests for the Test fetch limit (the sixth refused before any fetch, keyed by the profile's org and not the form, open again after the minute, refused addresses and signed-out visitors not counted, failed fetches counted) and for the new tab cue on imported stories only (217 tests in the unit).
 
+## Admin: Sector numbers
+
+- Add the Sector numbers admin at /admin/stats, a tab after Donor Match: the extra Stats About shows after the home page numbers, in order, each drawn with the Stat component as About draws it, with Edit, Remove, Move up and Move down, a count against the cap and a form to add one. Preview mode shows the not-configured notice with status 200 (src/app/admin/stats, src/components/admin/ExtraStatForm.tsx, src/components/admin/AdminTabList.tsx).
+- Validate a number with zod in the server actions: label, number and source required and trimmed, at most 60, 24 and 160 characters, a source that names a year from 1990 to next year, no em dash in any field, each label used once and never one of the three home page Stat labels, and at most 8 extra numbers (src/lib/admin/extra-stats.ts, src/components/home/stats.ts HOME_STAT_LABELS).
+- Write every change as one upsert of the settings row stats.extra holding the whole list as a bare JSON array, through the service role client after requireAdmin, then revalidate /about, / and /admin/stats. Edit, Remove and the moves carry the version of the list the page showed and are refused when the stored list has changed since (src/app/admin/stats/actions.ts, src/lib/admin/extra-stats-store.ts).
+- Add tests for each schema rule, every action against a recording fake client with the exact upsert, the cap of 8, moves at both ends, stale pages, the page listed, empty, full and in preview mode, the reserved home page labels on add and edit, the new tab, and an About round trip from the saved row to the rendered Stat and its source (64 tests).
+- Keep the IRS cache, preview quiz answers and the reference spreadsheet out of every server trace, and the 5.8 MB preview fixtures out of production deployments, where preview mode is refused (next.config.ts tracingExcludes, repo-config.test.ts).
+- Write rss_feeds.last_modified directly when a member saves a new feed address now that the column exists, and drop the runtime column check (src/app/dashboard/rss/actions.ts).
+
 ## Open questions for Luke
 
 Beyond SPEC.md section 14, which still stands in full:
@@ -585,3 +598,13 @@ Beyond SPEC.md section 14, which still stands in full:
 - Featured quality: at featured_min_score 0.30 Startup Ventura took the top slot for an Oxnard food and housing donor with no shared cause area (giving and size overlap alone clear 0.30). Raise the threshold or require a cause overlap.
 - Sign-ons: can_sign_on checks verified and role only; decide whether a hidden or inactive organization may sign, and whether counts include only public profiles.
 - Hidden-profile email: an admin hide of a claimed organization sends no email; the IRS revocation does (SPEC 12).
+
+- Paying for an organization you do not manage: any signed-in person can start a membership or Featured checkout for any active organization (SPEC 5.7 lets a payer pay before their claim is approved). A stranger can therefore put the Featured tag and the "coalition members that support" disclosure on an organization that never joined. Decide whether checkout should require an approved or pending claim by the payer.
+- Disputed claims and billing: when an admin approves a dispute, the membership and its Stripe customer stay with the organization, so the new claimant's Manage billing opens the previous claimant's Customer Portal (card brand and last four, invoices). Decide whether a dispute approval should detach the Stripe customer, cancel the old subscription or require a new checkout, and whether the displaced claimant is emailed.
+- Recommended plan: Member monthly is marked Recommended on /join. Choose the plan you want recommended.
+- First policy position summary: the seeded one-sentence summary was written in the coalition's voice for structure; it is not marked [CONFIRM] and the publish guard does not check it. Replace it when you draft the position.
+- Cities Stat source: the caption reads "Source: incorporated cities of Ventura County, October 2026", which names no publisher. Name one (for example the County of Ventura) or drop the date.
+- Headline and tagline: "One voice for every nonprofit in Ventura County." is SPEC 5.1 and BRAND wording, while About no longer calls the coalition every nonprofit. Confirm the headline stays.
+- Vercel plan: the hourly RSS cron in vercel.json needs a paid Vercel plan; Hobby allows cron jobs at most once a day and rejects the deployment otherwise.
+- Featured cap per cause (once set): the cap is checked against the cause areas the organization lists at purchase, which a member can clear first and restore after. Decide whether the cap should use a cause fixed at purchase.
+- Admin hide of a claimed profile sends no email; the IRS revocation does (SPEC 12). Decide whether a manual hide should notify the member.

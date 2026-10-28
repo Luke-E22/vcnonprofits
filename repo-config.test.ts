@@ -5,6 +5,8 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import nextConfig, { tracingExcludes } from './next.config';
+
 const ROOT = __dirname;
 const read = (name: string) => readFileSync(join(ROOT, name), 'utf8');
 
@@ -123,5 +125,25 @@ describe('public/', () => {
   it('holds only the fonts and logos SPEC 10 copies in', () => {
     const entries = readdirSync(join(ROOT, 'public')).filter((name) => name !== '.DS_Store');
     expect(entries.sort()).toEqual(['fonts', 'logos']);
+  });
+});
+
+describe('next.config.ts server traces', () => {
+  it('never carries the IRS cache, preview quiz answers or the reference spreadsheet', () => {
+    for (const env of [undefined, 'preview', 'production']) {
+      const excludes = tracingExcludes(env);
+      expect(excludes, String(env)).toContain('./.cache/**/*');
+      expect(excludes, String(env)).toContain('./data/reference/**/*');
+    }
+  });
+
+  it('leaves the preview fixtures out of production only, where preview mode is refused', () => {
+    expect(tracingExcludes('production')).toContain('./data/fixtures/**/*');
+    expect(tracingExcludes('preview')).not.toContain('./data/fixtures/**/*');
+    expect(tracingExcludes('development')).not.toContain('./data/fixtures/**/*');
+  });
+
+  it('applies the list to every route', () => {
+    expect(Object.keys(nextConfig.outputFileTracingExcludes ?? {})).toEqual(['/**/*']);
   });
 });

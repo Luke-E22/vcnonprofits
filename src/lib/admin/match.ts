@@ -24,8 +24,8 @@ export async function readAdminSettings(admin: AdminSupabaseClient): Promise<Adm
 /**
  * Every organization Donor Match scores, read exactly as /api/match reads them
  * (readMatchCandidates): match_candidates in pages by id, past PostgREST's max rows (1000 on a
- * hosted project, against 3,291 candidates in the October 2026 file), with the verified flag that
- * breaks ties read beside it through the service role client. The preview and the Featured score
+ * hosted project, against 3,291 candidates in the October 2026 file), each row carrying the
+ * verified flag that breaks ties (20261028000400_followups). The preview and the Featured score
  * distribution therefore rank the same set, in the same order, that donors get.
  */
 export async function readCandidates(admin: AdminSupabaseClient): Promise<OrgCandidate[]> {
