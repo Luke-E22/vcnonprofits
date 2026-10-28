@@ -5,12 +5,14 @@
   "scripts": {
     "dev": "next dev --port 3300",
     "build": "next build",
+    "build:functions": "node scripts/build-functions.mjs",
     "start": "next start --port 3300",
     "lint": "eslint . && prettier --check .",
     "lint:fix": "eslint . --fix && prettier --write .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:e2e": "playwright test",
     "db:types": "supabase gen types typescript --project-id \"$SUPABASE_PROJECT_ID\" --schema public > src/lib/supabase/database.types.ts",
     "seed:irs": "tsx scripts/seed-irs.ts",
     "seed:propublica": "tsx scripts/enrich-propublica.ts",
@@ -20,7 +22,6 @@
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.118.0",
-    "@vercel/analytics": "^2.0.1",
     "csv-parse": "^7.0.3",
     "fast-xml-parser": "^5.11.2",
     "lucide-react": "^1.61.0",

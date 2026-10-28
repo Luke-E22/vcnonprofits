@@ -15,6 +15,11 @@ const eslintConfig = defineConfig([
     '.cache/**',
     'design/**',
     'data/**',
+    // Generated: the function bundles scripts/build-functions.mjs writes, and Playwright output.
+    'netlify/functions/**',
+    '.netlify/**',
+    'test-results/**',
+    'playwright-report/**',
   ]),
 ]);
 

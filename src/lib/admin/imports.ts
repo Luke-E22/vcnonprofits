@@ -1,27 +1,29 @@
 // The Data screen (SPEC 5.12, 7.4): the import log, the rows waiting in import_review, and the
-// manual IRS refresh, which runs what the monthly cron runs (src/app/api/cron/irs-refresh) with the
-// same options and the same SPEC 12 notice to the member of every profile it hides.
+// manual IRS refresh. On a Netlify deploy the refresh does not fit the 60 second limit of the
+// server action, so Run the IRS refresh now starts the irs-refresh-background function, which runs
+// the monthly job (src/lib/jobs/irs-refresh.ts) with 15 minutes; its counts reach the import log
+// when it finishes. Before it starts the function, the action claims the run with an unfinished
+// import_logs row (claimIrsRefresh in src/lib/jobs/irs-refresh.ts), so the log shows the run while
+// it goes and a second click is refused instead of starting a second refresh. In local development
+// the action runs the refresh inline with the same options and the same SPEC 12 notice to the
+// member of every profile it hides.
 
 import 'server-only';
 
-import os from 'node:os';
-import path from 'node:path';
-
-import { notifyHiddenProfile } from '@/lib/irs/notify';
+import { deployContext } from '@/lib/env/deploy';
+import { runImport, type ImportCounts, type RunImportResult } from '@/lib/irs/run-import';
 import {
-  runImport,
-  SupabaseImportStore,
-  type ImportCounts,
-  type RunImportResult,
-} from '@/lib/irs/run-import';
+  claimIrsRefresh,
+  irsRefreshImportOptions,
+  releaseIrsRefresh,
+  type IrsRefreshClaim,
+} from '@/lib/jobs/irs-refresh';
+import { errorMessage } from '@/lib/jobs/types';
 import type { AdminSupabaseClient } from '@/lib/supabase/admin';
 import type { ImportLog, ImportReview } from '@/lib/supabase/types';
 
 export const IMPORT_LOG_LIMIT = 10;
 export const REVIEW_PAGE_SIZE = 100;
-
-/** The only writable place on Vercel, as in the cron route. */
-const CACHE_DIR = path.join(os.tmpdir(), 'vcn-irs');
 
 export async function listImportLogs(admin: AdminSupabaseClient): Promise<ImportLog[]> {
   const { data, error } = await admin
@@ -72,17 +74,107 @@ export function countLines(counts: unknown): string[] {
   );
 }
 
-/** The monthly refresh, run now: the same options the cron route passes to runImport. */
+/** The monthly refresh, run now and inline: the same options the job passes to runImport. */
 export async function runIrsRefresh(admin: AdminSupabaseClient): Promise<RunImportResult> {
-  return runImport({
-    mode: 'refresh',
-    dryRun: false,
-    fresh: true,
-    cacheDir: CACHE_DIR,
-    fixturesDir: path.join(CACHE_DIR, 'fixtures'),
-    store: new SupabaseImportStore(admin),
-    log: (line) => console.log(`[admin irs-refresh] ${line}`),
-    now: new Date(),
-    notify: notifyHiddenProfile,
-  });
+  return runImport(
+    irsRefreshImportOptions(admin, {
+      now: new Date(),
+      log: (line) => console.log(`[admin irs-refresh] ${line}`),
+    }),
+  );
+}
+
+/** Where the background refresh is started, on the site that serves the Data screen. */
+export const IRS_REFRESH_FUNCTION_PATH = '/.netlify/functions/irs-refresh-background';
+
+/** How long the start may take; Netlify answers a background invocation at once. */
+export const IRS_REFRESH_START_TIMEOUT_MS = 10_000;
+
+/**
+ * True on a Netlify deploy, production or preview, where Run the IRS refresh now starts the
+ * background function; false in local development, where it runs the refresh inline.
+ */
+export function irsRefreshRunsInBackground(): boolean {
+  return deployContext() !== 'development';
+}
+
+export type IrsRefreshStart =
+  | { status: 'started' }
+  | { status: 'running'; startedAt: string }
+  /** No answer in time: the run may have started, and its row stays. */
+  | { status: 'unconfirmed' }
+  | { status: 'failed'; reason: string };
+
+export interface IrsRefreshStartOptions {
+  /** The service role client, for the run row in import_logs. */
+  admin: AdminSupabaseClient;
+  /** The site origin; the background function lives on the same deploy as the site. */
+  siteUrl: string;
+  /** The bearer secret the function checks; CRON_SECRET by default. */
+  secret?: string;
+  fetchImpl?: typeof fetch;
+  /** The clock for the run row; new Date() by default. */
+  now?: Date;
+}
+
+/**
+ * Start the irs-refresh-background function with the CRON_SECRET bearer header. First the run is
+ * claimed with an unfinished import_logs row, and 'running' comes back while another refresh
+ * holds one. The row's id goes in the body, so the function runs under that claim and removes the
+ * row when it ends; when the start fails, the row is removed here. Netlify answers 202 at once and
+ * the refresh runs for up to 15 minutes; a 2xx answer is a start. The secret goes only to the
+ * configured site address, and a redirect is reported rather than followed.
+ */
+export async function startIrsRefreshInBackground(
+  options: IrsRefreshStartOptions,
+): Promise<IrsRefreshStart> {
+  const secret = options.secret ?? process.env.CRON_SECRET;
+  if (!secret) {
+    return {
+      status: 'failed',
+      reason: 'CRON_SECRET is not set, so the background refresh cannot be started.',
+    };
+  }
+
+  let claim: IrsRefreshClaim;
+  try {
+    claim = await claimIrsRefresh(options.admin, options.now ?? new Date());
+  } catch (error) {
+    return { status: 'failed', reason: errorMessage(error) };
+  }
+  if (claim.status === 'running') return claim;
+  const { runId } = claim;
+
+  const notStarted = async (reason: string): Promise<IrsRefreshStart> => {
+    try {
+      await releaseIrsRefresh(options.admin, runId);
+    } catch (error) {
+      console.error(`[admin irs-refresh] ${errorMessage(error)}`);
+    }
+    return { status: 'failed', reason };
+  };
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  let response: Response;
+  try {
+    response = await fetchImpl(new URL(IRS_REFRESH_FUNCTION_PATH, options.siteUrl), {
+      method: 'POST',
+      headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ runId }),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(IRS_REFRESH_START_TIMEOUT_MS),
+    });
+  } catch (error) {
+    // No answer in time is not a refusal: Netlify may have started the run, so its row stays and
+    // keeps a second start away until the run ends or the window passes.
+    if ((error as { name?: unknown } | null)?.name === 'TimeoutError') {
+      return { status: 'unconfirmed' };
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    return notStarted(`The background function could not be reached: ${message}`);
+  }
+  if (response.status < 200 || response.status > 299) {
+    return notStarted(`The background function answered ${response.status}.`);
+  }
+  return { status: 'started' };
 }

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
-import { Analytics } from '@vercel/analytics/next';
 import { Footer, Header, SkipLink } from '@/components/site';
+import { PlausibleAnalytics } from '@/components/site/PlausibleAnalytics';
 import { THEME_INIT_SCRIPT } from '@/components/site/theme';
 import { site } from '@/config/site';
 import { newsreader, publicSans } from './fonts';
@@ -33,7 +33,7 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
           {children}
         </main>
         <Footer />
-        <Analytics />
+        <PlausibleAnalytics />
       </body>
     </html>
   );

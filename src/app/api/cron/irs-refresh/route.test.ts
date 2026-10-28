@@ -16,11 +16,24 @@ vi.mock('@/lib/email', async (importOriginal) => ({
   sendEmail: sendEmailMock,
 }));
 
+// The service role client is the real one only when the two variables are missing (null); with
+// them it is a fake whose import_logs holds the run row, so no request leaves the test.
+const adminMocks = vi.hoisted(() => ({ client: null as unknown }));
+vi.mock('@/lib/supabase/admin', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/supabase/admin')>();
+  return {
+    ...actual,
+    createAdminClient: () => (actual.isServiceRoleConfigured() ? adminMocks.client : null),
+  };
+});
+
+import { fakeSupabase } from '@/lib/admin/test-helpers';
+import { importLogTable } from '@/lib/jobs/test-helpers';
 import { notifyHiddenProfile } from '@/lib/irs/notify';
 import { SupabaseImportStore, type HiddenOrganization } from '@/lib/irs/run-import';
 import * as route from './route';
 
-const { GET, maxDuration } = route;
+const { GET, maxDuration, runtime } = route;
 
 const ENV_KEYS = ['CRON_SECRET', 'NEXT_PUBLIC_SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'] as const;
 const original = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
@@ -50,18 +63,23 @@ const COUNTS = {
 };
 
 describe('GET /api/cron/irs-refresh', () => {
+  let table = importLogTable();
+
   beforeEach(() => {
     runImportMock.mockReset();
     sendEmailMock.mockReset();
     setEnv({ CRON_SECRET: 's3cret' });
+    table = importLogTable();
+    adminMocks.client = fakeSupabase((call) => table.respond(call)).client;
   });
 
   afterEach(() => {
     setEnv(original);
   });
 
-  it('allows five minutes', () => {
-    expect(maxDuration).toBe(300);
+  it('runs on Node.js and names the 60 second limit of a synchronous Netlify function', () => {
+    expect(runtime).toBe('nodejs');
+    expect(maxDuration).toBe(60);
   });
 
   it('returns 401 without the cron header', async () => {
@@ -79,7 +97,9 @@ describe('GET /api/cron/irs-refresh', () => {
     const response = await GET(request('Bearer s3cret'));
     expect(response.status).toBe(503);
     const body = (await response.json()) as { error: string };
-    expect(body.error).toMatch(/NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY/);
+    expect(body.error).toBe(
+      'Supabase is not configured. Set NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY before the IRS refresh can run.',
+    );
     expect(runImportMock).not.toHaveBeenCalled();
   });
 
@@ -119,10 +139,26 @@ describe('GET /api/cron/irs-refresh', () => {
     expect(options.fresh).toBe(true);
     expect(options.store).toBeInstanceOf(SupabaseImportStore);
     expect(options.notify).toBe(notifyHiddenProfile);
+    // The run row was written before the import and removed after it.
+    expect(table.rows).toEqual([]);
   });
 
-  it('exports only route fields, with the notice in src/lib/irs/notify.ts', () => {
-    expect(Object.keys(route).sort()).toEqual(['GET', 'maxDuration']);
+  it('returns 409 without running while another refresh is running', async () => {
+    setEnv({
+      CRON_SECRET: 's3cret',
+      NEXT_PUBLIC_SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'service-role',
+    });
+    table = importLogTable([{ started_at: new Date().toISOString() }]);
+    adminMocks.client = fakeSupabase((call) => table.respond(call)).client;
+    const response = await GET(request('Bearer s3cret'));
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as { ok: boolean }).ok).toBe(false);
+    expect(runImportMock).not.toHaveBeenCalled();
+  });
+
+  it('exports only route fields, with the work in src/lib/jobs and the notice in src/lib/irs/notify.ts', () => {
+    expect(Object.keys(route).sort()).toEqual(['GET', 'maxDuration', 'runtime']);
   });
 
   it('returns 500 with the message when the run fails', async () => {

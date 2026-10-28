@@ -9,3 +9,7 @@ data/fixtures
 CHANGELOG.md
 CLAUDE.md
 SPEC.md
+netlify/functions
+.netlify
+test-results
+playwright-report

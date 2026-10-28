@@ -9,6 +9,7 @@ import { getAdminContext } from '@/lib/admin/guard';
 import {
   countLines,
   IMPORT_LOG_LIMIT,
+  irsRefreshRunsInBackground,
   listImportLogs,
   listPendingReviews,
   REVIEW_PAGE_SIZE,
@@ -16,9 +17,6 @@ import {
 import type { SearchParamsRecord } from '@/lib/admin/organizations';
 import { pageParam, queryString, totalPages } from '@/lib/admin/rows';
 import { resolveReview, runIrsRefreshNow } from './actions';
-
-// The refresh streams the 35 MB IRS file and writes a few thousand rows, as the cron route does.
-export const maxDuration = 300;
 
 export const metadata: Metadata = {
   title: 'Data',
@@ -67,6 +65,9 @@ export default async function AdminDataPage({
     listPendingReviews(context.admin, page),
   ]);
   const pages = totalPages(reviews.total, REVIEW_PAGE_SIZE);
+  // On a Netlify deploy the button starts the irs-refresh-background function; locally it runs
+  // the refresh in the action and reports when it is done (./actions.ts).
+  const inBackground = irsRefreshRunsInBackground();
 
   return (
     <div className="flex flex-col gap-space-7">
@@ -84,10 +85,14 @@ export default async function AdminDataPage({
           aria-label="Run the IRS refresh"
         >
           <p className="t-body-sm text-ink-muted">
-            The run downloads the file and can take a few minutes. Keep this page open until it
-            reports.
+            {inBackground
+              ? 'The run downloads the file in the background and takes a few minutes, one run at a time. While it runs, the import log below shows it as not finished; reload the page to see its counts when it is done.'
+              : 'The run downloads the file and can take a few minutes. Keep this page open until it reports.'}
           </p>
-          <SubmitButton variant="secondary" pendingLabel="Running the refresh">
+          <SubmitButton
+            variant="secondary"
+            pendingLabel={inBackground ? 'Starting the refresh' : 'Running the refresh'}
+          >
             Run the IRS refresh now
           </SubmitButton>
         </AdminActionForm>

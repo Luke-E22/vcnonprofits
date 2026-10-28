@@ -1,7 +1,4 @@
 // @vitest-environment node
-import { existsSync, readFileSync } from 'node:fs';
-import path from 'node:path';
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -16,7 +13,6 @@ import { GET, runtime } from './route';
 
 const ORIGINAL_SECRET = process.env.CRON_SECRET;
 const ADMIN = { tag: 'service role client' };
-const ROOT = path.resolve(__dirname, '../../../../..');
 
 function get(authorization?: string) {
   const headers = new Headers();
@@ -59,7 +55,12 @@ describe('GET /api/cron/admin-digest', () => {
     mocks.createAdminClient.mockReturnValue(null);
     const response = await GET(get('Bearer s3cret'));
     expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: 'Supabase is not configured' });
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: expect.stringMatching(
+        /^Supabase is not configured\. .+ before the admin digest can run\.$/,
+      ),
+    });
     expect(mocks.sendAdminDigest).not.toHaveBeenCalled();
   });
 
@@ -134,23 +135,5 @@ describe('GET /api/cron/admin-digest', () => {
       status: 'failed',
       error: "Could not read the week's claims: connection reset",
     });
-  });
-});
-
-describe('vercel.json', () => {
-  const config = JSON.parse(readFileSync(path.join(ROOT, 'vercel.json'), 'utf8')) as {
-    crons: Array<{ path: string; schedule: string }>;
-  };
-
-  it('schedules the admin digest weekly, on Monday at 15:00 UTC', () => {
-    expect(config.crons.filter((cron) => cron.path === '/api/cron/admin-digest')).toEqual([
-      { path: '/api/cron/admin-digest', schedule: '0 15 * * 1' },
-    ]);
-  });
-
-  it('points every cron entry at a route that exists', () => {
-    for (const cron of config.crons) {
-      expect(existsSync(path.join(ROOT, 'src/app', cron.path, 'route.ts')), cron.path).toBe(true);
-    }
   });
 });

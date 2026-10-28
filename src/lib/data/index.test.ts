@@ -58,20 +58,51 @@ describe('the data source choice', () => {
   });
 
   it('refuses preview mode on the production site and allows it everywhere else', () => {
-    expect(isPreviewModeAllowed({ VERCEL_ENV: 'production' })).toBe(false);
-    expect(isPreviewModeAllowed({ VERCEL_ENV: 'preview' })).toBe(true);
+    expect(isPreviewModeAllowed({ VCN_DEPLOY_CONTEXT: 'production' })).toBe(false);
+    expect(isPreviewModeAllowed({ VCN_DEPLOY_CONTEXT: 'preview' })).toBe(true);
+    expect(isPreviewModeAllowed({ VCN_DEPLOY_CONTEXT: 'development' })).toBe(true);
     expect(isPreviewModeAllowed({})).toBe(true);
-    expect(() => createDataSource(false, { VERCEL_ENV: 'production' })).toThrow(
+    expect(() => createDataSource(false, { VCN_DEPLOY_CONTEXT: 'production' })).toThrow(
       PREVIEW_MODE_REFUSED_MESSAGE,
     );
-    expect(createDataSource(false, { VERCEL_ENV: 'preview' })).toBeInstanceOf(FixtureDataSource);
-    expect(createDataSource(true, { VERCEL_ENV: 'production' })).toBeInstanceOf(SupabaseDataSource);
+    expect(createDataSource(false, { VCN_DEPLOY_CONTEXT: 'preview' })).toBeInstanceOf(
+      FixtureDataSource,
+    );
+    expect(createDataSource(true, { VCN_DEPLOY_CONTEXT: 'production' })).toBeInstanceOf(
+      SupabaseDataSource,
+    );
+  });
+
+  it('reads the inlined deploy context when no env is passed', () => {
+    vi.stubEnv('VCN_DEPLOY_CONTEXT', 'production');
+    try {
+      expect(isPreviewModeAllowed()).toBe(false);
+      expect(() => createDataSource(false)).toThrow(PREVIEW_MODE_REFUSED_MESSAGE);
+      expect(createDataSource(true)).toBeInstanceOf(SupabaseDataSource);
+      vi.stubEnv('VCN_DEPLOY_CONTEXT', 'preview');
+      expect(isPreviewModeAllowed()).toBe(true);
+      expect(createDataSource(false)).toBeInstanceOf(FixtureDataSource);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("ignores Netlify's CONTEXT at runtime, which next.config.ts has already mapped", () => {
+    vi.stubEnv('VCN_DEPLOY_CONTEXT', '');
+    vi.stubEnv('CONTEXT', 'production');
+    try {
+      expect(isPreviewModeAllowed()).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('names the preview mode messages the pages and logs share', () => {
     expect(PREVIEW_MODE_MESSAGE).toMatch(/^Preview mode: reading data\/fixtures/);
     expect(PREVIEW_MODE_MESSAGE).toMatch(/not live data/);
     expect(PREVIEW_MODE_REFUSED_MESSAGE).toMatch(/production/);
+    expect(PREVIEW_MODE_REFUSED_MESSAGE).toMatch(/NEXT_PUBLIC_SUPABASE_URL/);
+    expect(PREVIEW_MODE_REFUSED_MESSAGE).not.toMatch(/vercel/i);
   });
 
   it('both backends implement every DataSource method', () => {

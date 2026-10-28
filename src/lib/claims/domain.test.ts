@@ -6,6 +6,7 @@ import {
   hostName,
   isInstitutionalHost,
   registrableDomain,
+  SHARED_DOMAINS,
   websiteDomain,
 } from './domain';
 
@@ -64,6 +65,16 @@ describe('websiteDomain', () => {
     expect(websiteDomain('sites.google.com/view/our-nonprofit')).toBeNull();
     expect(websiteDomain('https://myshopify.com')).toBeNull();
     expect(registrableDomain('venturafoodbank.wixsite.com')).toBe('wixsite.com');
+  });
+
+  it('is null for a site on a hosting platform subdomain, netlify.app beside vercel.app', () => {
+    expect(SHARED_DOMAINS.has('netlify.app')).toBe(true);
+    expect(SHARED_DOMAINS.has('vercel.app')).toBe(true);
+    expect(registrableDomain('venturafoodbank.netlify.app')).toBe('netlify.app');
+    expect(websiteDomain('https://venturafoodbank.netlify.app')).toBeNull();
+    expect(websiteDomain('https://deploy-preview-3--venturafoodbank.netlify.app/about')).toBeNull();
+    expect(websiteDomain('https://netlify.app')).toBeNull();
+    expect(websiteDomain('https://venturafoodbank.vercel.app')).toBeNull();
   });
 });
 
@@ -141,6 +152,18 @@ describe('domainsMatch', () => {
     expect(domainsMatch('jane@venturafoodbank.org', '')).toBe(false);
     expect(domainsMatch('someone@gmail.com', 'https://gmail.com')).toBe(false);
     expect(domainsMatch('someone@facebook.com', 'https://facebook.com/ourgroup')).toBe(false);
+  });
+
+  it('never auto-approves a claim for a nonprofit whose site is on a netlify.app subdomain', () => {
+    // Anyone can publish a netlify.app site, so neither side of the match proves anything.
+    expect(domainsMatch('jane@netlify.app', 'https://venturafoodbank.netlify.app')).toBe(false);
+    expect(domainsMatch('jane@venturafoodbank.netlify.app', 'venturafoodbank.netlify.app')).toBe(
+      false,
+    );
+    expect(domainsMatch('jane@venturafoodbank.org', 'https://venturafoodbank.netlify.app')).toBe(
+      false,
+    );
+    expect(domainsMatch('jane@netlify.app', 'https://netlify.app')).toBe(false);
   });
 });
 

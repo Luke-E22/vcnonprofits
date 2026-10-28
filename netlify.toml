@@ -1,0 +1,14 @@
+# Netlify deploys the site with its OpenNext adapter for Next.js, with no plugin entry here. The
+# build first bundles the scheduled and background functions from netlify/functions-src into
+# netlify/functions (scripts/build-functions.mjs), then builds the site. pnpm comes from the
+# packageManager field of package.json through Corepack.
+
+[build]
+  command = "pnpm build:functions && pnpm build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[functions]
+  directory = "netlify/functions"

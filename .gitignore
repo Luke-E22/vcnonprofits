@@ -37,6 +37,10 @@ yarn-error.log*
 # vercel
 .vercel
 
+# netlify: the CLI's local state, and the function bundles scripts/build-functions.mjs writes
+.netlify/
+/netlify/functions/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts
@@ -46,3 +50,9 @@ next-env.d.ts
 .env.local
 .env*.local
 data/irs/
+
+# playwright: test output, the HTML report CI writes, and the browser cache
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/

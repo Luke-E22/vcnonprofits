@@ -1,0 +1,77 @@
+# Checks every pull request and every push to main: types, lint, unit tests, the migrations and
+# row level security on PGlite, the Netlify function bundles, the production build, then axe and
+# the keyboard quiz in Chromium (SPEC 10, SPEC 13 Phase 9). No secrets are needed: with no
+# Supabase, Stripe or Resend variables the build and the browser tests run in preview mode on
+# data/fixtures.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Check, build and browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      # No version input: the action reads packageManager (pnpm@12.15.0) from package.json.
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type check
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Unit tests
+        run: pnpm test
+
+      - name: Migrations and row level security on PGlite
+        run: pnpm db:check
+
+      # The same order netlify.toml builds in.
+      - name: Bundle the Netlify functions
+        run: pnpm build:functions
+
+      - name: Build
+        run: pnpm build
+
+      - name: Install Chromium for Playwright
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Browser tests (axe and the keyboard quiz)
+        run: pnpm test:e2e
+
+      - name: Upload the Playwright report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
+          if-no-files-found: ignore

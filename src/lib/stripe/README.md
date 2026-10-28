@@ -1,9 +1,14 @@
 # Stripe setup checklist
 
-What has to exist in the Stripe Dashboard, in Vercel and in Supabase before Phase 5 can be
+What has to exist in the Stripe Dashboard, in Netlify and in Supabase before Phase 5 can be
 accepted (SPEC 13: a test-mode purchase of each tier and the add-on updates `memberships` and
 `organizations.featured`, and cancellation removes Featured). The code reads everything from the
-environment and never holds a price, so each step is a Dashboard or env task.
+environment and never holds a price, so each step is a Dashboard or env task. `docs/LAUNCH.md`
+step 6 has the same steps in launch order.
+
+Every Stripe variable is set in Netlify under Site configuration, Environment variables, with All
+scopes left on (the server reads them at runtime, which needs the Functions scope) and a value for
+the Production deploy context. Deploy again after changing one.
 
 ## 1. Products and Prices (SPEC 8.1, SPEC 14 item 1)
 
@@ -28,13 +33,17 @@ whether the tiers are posting cadences billed annually or billing frequencies.
 
 ## 3. Webhook endpoint (SPEC 8.2)
 
-- URL: `https://vcnonprofits.com/api/webhooks/stripe` (and the preview URL for staging).
+- URL: `https://vcnonprofits.com/api/webhooks/stripe`. Until the domain is live, use the Netlify
+  production address, `https://<site-name>.netlify.app/api/webhooks/stripe`, and edit the
+  endpoint when the domain moves. Netlify deploy previews run in preview mode without Supabase
+  and answer 503, so they get no endpoint.
 - Events to send: `checkout.session.completed`, `customer.subscription.created`,
   `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed`.
   Any other event is acknowledged and ignored.
 - Responses: 200 handled or already handled, 409 while another delivery of the same event is in
   flight (Stripe retries), 500 when a handler failed (Stripe retries), 400 bad signature, 503 not
   configured.
+- The route runs in a Netlify synchronous function, which has 60 seconds per request.
 
 ## 4. Customer Portal (SPEC 8.2)
 
@@ -46,9 +55,16 @@ price is shown and confirmed.
 
 ## 5. Nightly reconcile (SPEC 8.2)
 
-`GET /api/cron/reconcile` with `Authorization: Bearer CRON_SECRET` runs `reconcile_featured()`
-and prunes processed event ids older than seven days. Schedule it once, nightly, either as a
-Vercel Cron entry in `vercel.json` or with pg_cron as `supabase/README.md` describes. Not both.
+The nightly job runs `reconcile_featured()` and prunes processed event ids older than seven days
+(`runReconcileJob` in `src/lib/jobs/reconcile.ts`). On Netlify it is already scheduled: the
+scheduled function `netlify/functions-src/cron-reconcile.ts` runs at 10:15 UTC every day on the
+published production deploy and starts the background function `reconcile-background`, which
+runs the job. Scheduled functions do not run on deploy previews. To run it by hand, use Run now on
+`cron-reconcile` in the Netlify function logs, or call
+`GET /api/cron/reconcile` with `Authorization: Bearer <CRON_SECRET>`.
+
+Do not also schedule `reconcile_featured()` with pg_cron (`supabase/README.md`): one nightly run
+is enough, and only the Netlify job prunes the event ids.
 
 ## 6. Featured cap (SPEC 8.1, SPEC 14 item 2)
 
@@ -56,3 +72,12 @@ Vercel Cron entry in `vercel.json` or with pg_cron as `supabase/README.md` descr
 number. With a cap, `featuredCausesFull` reports the cause areas that are full and checkout
 refuses with `featured_cap_reached`; the join page collects the waitlist email into
 `featured_waitlist` itself.
+
+## 7. Live mode (SPEC 13 Phase 9)
+
+Only after the test-mode purchases pass. Test mode objects stay in test mode, so in live mode
+create the same four Products and Prices, a live webhook endpoint with the same five events (it
+has its own signing secret) and the live Customer Portal configuration. Then replace
+`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and the four `STRIPE_PRICE_*` values in Netlify with
+the live ones and deploy again. The first live purchase should show a 200 delivery under the live
+endpoint.

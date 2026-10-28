@@ -41,7 +41,10 @@ County rows, and writes three files.
 
 The site's preview mode reads these files when Supabase is not configured, so pages render with
 real county data on a machine without a database. They are committed on purpose;
-`organizations.json` is a few megabytes.
+`organizations.json` is a few megabytes. A Netlify deploy preview or branch deploy whose
+Supabase variables have no value for its deploy context runs on them too. The production deploy
+refuses preview mode, so a production build leaves `data/fixtures` out of its server functions
+(`tracingExcludes` in `next.config.ts`).
 
 To regenerate against the current IRS file, run the command above with `--fresh`. Never edit
 the generated files directly: the next dry run would overwrite the change, and a hand-typed

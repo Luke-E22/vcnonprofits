@@ -31,7 +31,9 @@ import type { AdminSupabaseClient } from '@/lib/supabase/admin';
 import {
   FEEDS_PER_RUN,
   FEED_PAGE_SIZE,
+  RSS_BACKGROUND_TIME_BUDGET_MS,
   RSS_CONFLICT_COLUMNS,
+  RSS_ROUTE_TIME_BUDGET_MS,
   firstFeedPerOrganization,
   hasPublicProfile,
   ifModifiedSince,
@@ -39,7 +41,7 @@ import {
   runRssImport,
   toMemberFeed,
   type MemberFeed,
-} from './import-feeds';
+} from '@/lib/jobs/rss-import';
 import { GET, maxDuration, runtime } from './route';
 
 // ---------------------------------------------------------------------------
@@ -486,9 +488,11 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('GET /api/cron/rss', () => {
-  it('runs on Node.js with five minutes', () => {
+  it('runs on Node.js inside the 60 second limit of a synchronous Netlify function', () => {
     expect(runtime).toBe('nodejs');
-    expect(maxDuration).toBe(300);
+    expect(maxDuration).toBe(60);
+    expect(RSS_ROUTE_TIME_BUDGET_MS).toBe(50_000);
+    expect(RSS_BACKGROUND_TIME_BUDGET_MS).toBe(14 * 60_000);
     expect(FEEDS_PER_RUN).toBe(60);
     expect(FEED_PAGE_SIZE).toBe(1000);
   });
@@ -505,7 +509,11 @@ describe('GET /api/cron/rss', () => {
     mocks.createAdminClient.mockReturnValue(null);
     const response = await GET(cronRequest());
     expect(response.status).toBe(503);
-    expect((await response.json()).error).toMatch(/Supabase is not configured/);
+    const body = await response.json();
+    expect(body.ok).toBe(false);
+    expect(body.error).toMatch(
+      /^Supabase is not configured\. Set .+ before the RSS import can run\.$/,
+    );
   });
 
   it('answers 500 with the reason when the feed list cannot be read', async () => {
@@ -1391,7 +1399,12 @@ describe('runRssImport', () => {
       timeBudgetMs: 150_000,
       fetchOptions: { fetch: fetchMock as unknown as typeof fetch, lookup },
     });
-    expect(result).toMatchObject({ feeds: 1, notModified: 1, deferred: 3 });
+    expect(result).toMatchObject({
+      feeds: 1,
+      notModified: 1,
+      deferred: 3,
+      deferredByTimeBudget: 3,
+    });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(log).toHaveBeenCalledWith('time budget reached; 3 feeds left for the next run');
   });

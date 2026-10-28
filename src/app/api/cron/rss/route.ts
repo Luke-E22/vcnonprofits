@@ -1,34 +1,20 @@
-// GET /api/cron/rss: the hourly import of member RSS feeds (SPEC 3, 9). Vercel Cron calls it with
-// the CRON_SECRET bearer header (vercel.json). The work is in import-feeds.ts; this handler checks
-// the secret, needs the service role client, and turns every outcome into a JSON response.
+// GET /api/cron/rss: the hourly import of member RSS feeds (SPEC 3, 9), run by hand with the
+// CRON_SECRET bearer header or in local development. On Netlify the schedule is the cron-rss
+// function, which starts the rss-import-background function with 14 minutes. This route runs in a
+// synchronous function bound by Netlify's 60 second limit, so the job keeps its default budget
+// here: no feed is started after 50 seconds, and the rest are left for the next run and counted.
+// The work is runRssJob in src/lib/jobs/rss.ts.
 
 import { cronUnauthorized, isCronAuthorized } from '@/lib/cron/auth';
+import { runRssJob } from '@/lib/jobs/rss';
+import { jobResponse } from '@/lib/jobs/types';
 import { createAdminClient } from '@/lib/supabase/admin';
 
-import { runRssImport } from './import-feeds';
-
 export const runtime = 'nodejs';
-export const maxDuration = 300;
+/** Netlify's limit for a synchronous function; the job's budget leaves room inside it. */
+export const maxDuration = 60;
 
 export async function GET(request: Request): Promise<Response> {
   if (!isCronAuthorized(request)) return cronUnauthorized();
-
-  try {
-    const admin = createAdminClient();
-    if (!admin) {
-      return Response.json(
-        {
-          error:
-            'Supabase is not configured. Set NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY before the RSS import can run.',
-        },
-        { status: 503 },
-      );
-    }
-    const result = await runRssImport({ admin });
-    return Response.json({ ok: true, ...result, ranAt: new Date().toISOString() });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(`[cron/rss] failed: ${message}`);
-    return Response.json({ ok: false, error: message }, { status: 500 });
-  }
+  return jobResponse(await runRssJob({ admin: createAdminClient() }));
 }

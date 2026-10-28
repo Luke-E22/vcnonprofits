@@ -65,16 +65,27 @@ partners are matched by EIN, and the policy position is matched by slug.
 Run the seed before `pnpm seed:irs`. The IRS import upserts by EIN and must never clear
 `founding_partner`, `featured`, `verified`, `countywide`, `website` or `match_vector`.
 
+Apply every migration before the first Netlify deploy that uses the project. The hourly RSS
+import reads `rss_feeds.last_modified` (`20261028000400_followups.sql`) and fails with a 500 that
+names the column on a database without it.
+
 ## Auth
 
 Magic link sign-in only. In the dashboard under Authentication:
 
-- URL configuration: set Site URL to the production domain and add `http://localhost:3300/**`
-  and the Vercel preview pattern to Redirect URLs.
+- URL configuration: set Site URL to the production address (`https://vcnonprofits.com`, or
+  `https://<site-name>.netlify.app` until the domain is live). Under Redirect URLs add
+  `https://vcnonprofits.com/**`, `https://<site-name>.netlify.app/**` and
+  `http://localhost:3300/**`. The magic link returns to `/auth/callback` on the address that asked
+  for it. Netlify deploy previews run in preview mode when the Supabase variables have a value
+  for the Production deploy context only, and sign nobody in; add the deploy preview pattern
+  `https://deploy-preview-*--<site-name>.netlify.app/**` only if previews get Supabase values of
+  their own. `docs/LAUNCH.md` step 2 walks through this.
 - Email templates: Supabase sends the magic link itself, so its text is set under Authentication,
-  Email templates, Magic link, not in app code. Write it in the voice from `design/BRAND.md`:
-  plain, sentence case, no exclamation mark, signed by Ventura County Nonprofits. The other
-  transactional emails (claims, membership, quiz results) go out through Resend from the app.
+  Email templates, not in app code. Paste the templates from
+  `src/lib/email/supabase-auth-templates.md`, which also lists the custom SMTP settings that send
+  them through Resend. The other transactional emails (claims, membership, quiz results) go out
+  through Resend from the app.
 - Providers: Email with "Confirm email" off and "Secure email change" on. No social providers.
 
 A trigger on `auth.users` creates the `profiles` row with role `donor` and the sign-in email.
@@ -100,8 +111,9 @@ labels Email domain.
 
 `SUPABASE_SERVICE_ROLE_KEY` bypasses row level security. It is read only by
 `src/lib/supabase/admin.ts` (which imports `server-only`), by route handlers for webhooks and
-cron, and by the scripts in `scripts/`. It never reaches a client component, the browser bundle or
-a log line. Anything a page can do with the anon key and the signed-in session should use
+cron, by the Netlify background functions in `netlify/functions-src` (through the same
+`admin.ts`), and by the scripts in `scripts/`. On Netlify it needs the Functions scope. It never
+reaches a client component, the browser bundle or a log line. Anything a page can do with the anon key and the signed-in session should use
 `src/lib/supabase/server.ts` instead.
 
 Writes to `memberships` come from the Stripe webhook through the service role and from admins
@@ -203,19 +215,30 @@ membership with the Featured add-on that is active, trialing, comped, or past du
 14 days. The Stripe webhook sets it immediately; `reconcile_featured()` corrects drift every night
 and returns the number of rows it changed.
 
-Schedule it with pg_cron from the SQL editor (enable the `pg_cron` extension under Database,
-Extensions first):
+The schedule lives in the repo, not in the database. On Netlify the scheduled function
+`netlify/functions-src/cron-reconcile.ts` runs every day at 10:15 UTC (`15 10 * * *`) on the
+published production deploy and starts the background function `reconcile-background`, which
+runs `runReconcileJob` (`src/lib/jobs/reconcile.ts`): `reconcile_featured()` through the service
+role client, a count of past due memberships inside and past the grace, and a prune of processed
+Stripe event ids older than seven days. `GET /api/cron/reconcile` with
+`Authorization: Bearer <CRON_SECRET>` runs the same job by hand. Nothing needs to be set up in
+Supabase for it.
+
+pg_cron is the alternative only if the Netlify schedule is ever removed. Do not run both: the
+Netlify job already calls `reconcile_featured()` every night, and a pg_cron job would only repeat
+that call without the Stripe event prune. If it is ever needed, enable the `pg_cron` extension
+under Database, Extensions, then run this in the SQL editor:
 
 ```sql
 select cron.schedule(
   'reconcile-featured-nightly',
-  '15 10 * * *',            -- 10:15 UTC; any quiet hour works, change it as needed
+  '15 10 * * *',            -- 10:15 UTC, the same time as cron-reconcile
   $$ select public.reconcile_featured(); $$
 );
 ```
 
-If pg_cron is not available on the plan, call the function from a Vercel cron route with the
-service role client instead: `supabase.rpc('reconcile_featured')`.
+The other scheduled jobs (the hourly RSS import, the monthly IRS refresh and the weekly admin
+digest) are Netlify functions in the same folder; `docs/LAUNCH.md` lists their schedules.
 
 ## Storage
 

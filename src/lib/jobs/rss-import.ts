@@ -1,7 +1,9 @@
-// The hourly RSS import behind /api/cron/rss (SPEC 9). Reads member feeds through the service role
-// client, fetches each with conditional headers, plans rows with the pure planner in src/lib/rss
-// and writes them, one feed at a time. A feed's own failure is recorded on its row and counted;
-// it never stops the run. Only an error reading the feed list is thrown, for the route to report.
+// The hourly RSS import (SPEC 9), run by runRssJob in ./rss.ts: on Netlify from the
+// rss-import-background function, and by hand through /api/cron/rss. Reads member feeds through
+// the service role client, fetches each with conditional headers, plans rows with the pure planner
+// in src/lib/rss and writes them, one feed at a time. A feed's own failure is recorded on its row
+// and counted; it never stops the run. Only an error reading the feed list is thrown, for the job
+// to report.
 //
 // Who is fetched: feeds of organizations whose membership is in good standing (SPEC 9: when a
 // membership lapses its items stay visible and new imports stop) and whose profile is public: the
@@ -15,8 +17,10 @@
 // Every feed the run takes has its turn written to last_fetched_at, also when one of our own
 // database writes fails partway through its import, so a feed that keeps failing on our side moves
 // back in the queue like any other and never holds its organization's place hour after hour.
-// At most FEEDS_PER_RUN feeds a run, and no new feed is started once RUN_TIME_BUDGET_MS has passed,
-// so a run of slow feeds ends inside the route's five minutes and the rest go first next hour.
+// At most FEEDS_PER_RUN feeds a run, and no new feed is started once the run's time budget has
+// passed (timeBudgetMs: RSS_ROUTE_TIME_BUDGET_MS by default, RSS_BACKGROUND_TIME_BUDGET_MS in the
+// Netlify background function), so a run of slow feeds ends inside the limit of whatever runs it
+// and the rest go first next hour.
 //
 // Conditional requests (SPEC 9) send back the validators the feed server gave on the last import
 // that read the whole feed: its ETag as If-None-Match and its Last-Modified, exactly as written and
@@ -27,7 +31,7 @@
 // database is kept working without it. 20261028000400_followups.sql adds it, and supabase/README.md
 // lists that file among the migrations to run in filename order, by hand or with the Supabase CLI.
 // Nothing ties that step to a deployment, so this code can reach a database from before it. Such a
-// database fails the feed list read with an error that names the column: the route answers 500
+// database fails the feed list read with an error that names the column: the job answers 500
 // before any feed is fetched or written, and every hourly run does the same until the migration is
 // applied. That loud stop is chosen over importing quietly without If-Modified-Since, so apply
 // 20261028000400 before this code is deployed.
@@ -54,8 +58,17 @@ import type { AdminSupabaseClient } from '@/lib/supabase/admin';
 
 /** The most feeds one invocation fetches. */
 export const FEEDS_PER_RUN = 60;
-/** No feed is started after this much of the run has passed; the route may take 300 seconds. */
-export const RUN_TIME_BUDGET_MS = 240_000;
+/**
+ * The time budget of a run inside a synchronous function, the Next route on Netlify: no feed is
+ * started after 50 seconds, so the feed in flight (fetchFeed gives up after 10) and its writes
+ * end near the 60 second limit.
+ */
+export const RSS_ROUTE_TIME_BUDGET_MS = 50_000;
+/**
+ * The time budget of a run inside the rss-import-background function, which Netlify stops after
+ * 15 minutes: no feed is started after 14.
+ */
+export const RSS_BACKGROUND_TIME_BUDGET_MS = 14 * 60_000;
 /** Organization ids per memberships query, so the request URL stays short. */
 const MEMBERSHIP_ID_CHUNK = 100;
 /** The unique constraint an imported row is checked against (news_items_org_rss_guid_key). */
@@ -126,6 +139,8 @@ export interface RssCronCounts {
   extraFeeds: number;
   /** Feeds left for the next run by the per-run cap or the time budget. */
   deferred: number;
+  /** The part of deferred left because the time budget ran out before they could start. */
+  deferredByTimeBudget: number;
 }
 
 export interface RssCronResult extends RssCronCounts {
@@ -141,6 +156,7 @@ export interface RssCronOptions {
   send?: typeof sendEmail;
   log?: (line: string) => void;
   feedsPerRun?: number;
+  /** No feed is started once this much of the run has passed; RSS_ROUTE_TIME_BUDGET_MS by default. */
   timeBudgetMs?: number;
 }
 
@@ -419,9 +435,9 @@ export async function runRssImport(options: RssCronOptions): Promise<RssCronResu
   const store = new RssStore(options.admin);
   const now = options.now ?? (() => new Date());
   const send = options.send ?? sendEmail;
-  const log = options.log ?? ((line: string) => console.log(`[cron/rss] ${line}`));
+  const log = options.log ?? ((line: string) => console.log(`[rss-import] ${line}`));
   const cap = options.feedsPerRun ?? FEEDS_PER_RUN;
-  const budget = options.timeBudgetMs ?? RUN_TIME_BUDGET_MS;
+  const budget = options.timeBudgetMs ?? RSS_ROUTE_TIME_BUDGET_MS;
   const startedAt = now().getTime();
 
   const result: RssCronResult = {
@@ -434,6 +450,7 @@ export async function runRssImport(options: RssCronOptions): Promise<RssCronResu
     skipped: 0,
     extraFeeds: 0,
     deferred: 0,
+    deferredByTimeBudget: 0,
     errors: [],
   };
 
@@ -538,6 +555,7 @@ export async function runRssImport(options: RssCronOptions): Promise<RssCronResu
   for (let index = 0; index < batch.length; index++) {
     if (now().getTime() - startedAt >= budget) {
       result.deferred += batch.length - index;
+      result.deferredByTimeBudget = batch.length - index;
       log(`time budget reached; ${batch.length - index} feeds left for the next run`);
       break;
     }

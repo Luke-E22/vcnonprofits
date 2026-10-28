@@ -5,7 +5,9 @@ const createAdminClientMock = vi.hoisted(() => vi.fn());
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: createAdminClientMock }));
 
-import { EVENT_RETENTION_DAYS, GET, runtime } from './route';
+import { EVENT_RETENTION_DAYS } from '@/lib/jobs/reconcile';
+
+import { GET, runtime } from './route';
 
 const ORIGINAL_SECRET = process.env.CRON_SECRET;
 const DAY = 24 * 60 * 60 * 1000;
@@ -60,6 +62,12 @@ describe('GET /api/cron/reconcile', () => {
     createAdminClientMock.mockReturnValue(null);
     const response = await GET(get('Bearer s3cret'));
     expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(
+        /^Supabase is not configured\. .+ before the Featured reconcile can run\.$/,
+      ),
+    });
   });
 
   it('runs reconcile_featured and reports counts', async () => {
@@ -124,7 +132,7 @@ describe('GET /api/cron/reconcile', () => {
     createAdminClientMock.mockReturnValue(failing.admin);
     const first = await GET(get('Bearer s3cret'));
     expect(first.status).toBe(500);
-    expect(await first.json()).toEqual({ error: 'reconcile_featured failed: boom' });
+    expect(await first.json()).toEqual({ ok: false, error: 'reconcile_featured failed: boom' });
 
     const countFailing = fakeAdmin({ pastDue: { data: null, error: { message: 'no table' } } });
     createAdminClientMock.mockReturnValue(countFailing.admin);
@@ -135,6 +143,7 @@ describe('GET /api/cron/reconcile', () => {
     const third = await GET(get('Bearer s3cret'));
     expect(third.status).toBe(500);
     expect(await third.json()).toEqual({
+      ok: false,
       error: 'Could not prune processed Stripe events: denied',
     });
   });
