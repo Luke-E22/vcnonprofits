@@ -128,6 +128,41 @@ export type MemberEditableOrganizationColumn =
   (typeof MEMBER_EDITABLE_ORGANIZATION_COLUMNS)[number];
 
 /**
+ * The Donor Match keys a member cannot set in organizations.match_vector (SPEC 6.4). On every member
+ * write to match_vector, organizations_guard_member_update (20261028000300) sets giving.money to 1
+ * and copies the size keys from the stored vector, or, when it has none, seeds them from
+ * revenue_amount, as vectorFromSliders does in the dashboard.
+ */
+export const MEMBER_PINNED_VECTOR_KEYS = [
+  'giving.money',
+  'size.small',
+  'size.established',
+] as const;
+
+/**
+ * The only news_items columns a member changes once a story is written: status (publish, hide,
+ * unhide, back to draft) and published_at. news_items_guard_member_columns (20261028000300)
+ * refuses any other member change, and on insert holds a member story to one of the ten cause area
+ * labels, no link out (external false, url and rss_guid null) and an excerpt drawn from its body.
+ */
+export const MEMBER_NEWS_UPDATE_COLUMNS = [
+  'status',
+  'published_at',
+] as const satisfies readonly (keyof NewsItem)[];
+
+/**
+ * The write that starts a member's RSS feed over (Save and Resume on the dashboard), the only change
+ * to the fetch columns rss_feeds_guard_member_write (20261028000300) lets a member make. A new
+ * address may also clear etag. A member keeps one feed per organization: a second insert fails with
+ * UNIQUE_VIOLATION.
+ */
+export const RSS_FEED_MEMBER_RESET = {
+  error_count: 0,
+  last_status: null,
+  last_fetched_at: null,
+} as const satisfies Partial<RssFeed>;
+
+/**
  * The organization columns only an admin or the service role may change: a hide sets admin_hidden,
  * a merge sets admin_hidden and merged_into on the source. Enforced by the
  * organizations_guard_admin_columns trigger. Neither touches irs_status, and the IRS refresh never

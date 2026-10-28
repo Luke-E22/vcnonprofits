@@ -4,20 +4,24 @@
 // organization the public cannot see (an IRS status that is not active, or an admin hide or
 // merge). Each is a 404 like a missing slug. A story is credited to the coalition only when it is
 // the coalition's own (src/components/news/source.ts), so a member story that comes back with no
-// organization is a 404 too, never shown under the coalition's name.
+// organization is a 404 too, never shown under the coalition's name. readStory (./story.ts) holds
+// that rule for the page and for its Open Graph image (./opengraph-image.tsx), which draws the
+// headline; the openGraph object below leaves images unset so Next attaches that image.
 
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { cache } from 'react';
 import { Markdown } from '@/components/content';
-import { NewsList, newsSourceName } from '@/components/news';
+import { NewsList } from '@/components/news';
 import { Container, Section } from '@/components/site';
 import { Button, Tag } from '@/components/ui';
 import { site } from '@/config/site';
 import { data } from '@/lib/data';
 import { formatDateLong } from '@/lib/data/format';
 import type { NewsItemWithOrg } from '@/lib/data/types';
+
+import { readStory, type Story } from './story';
 
 /** How many other stories the "More from" list shows. */
 const MORE_LIMIT = 5;
@@ -26,23 +30,8 @@ interface StoryPageProps {
   params: Promise<{ slug: string }>;
 }
 
-interface Story {
-  item: NewsItemWithOrg;
-  /** Who the story goes out under: the coalition for its own announcements, else the organization. */
-  sourceName: string;
-  /** The profile the source line links to. Null for a coalition announcement. */
-  profileSlug: string | null;
-}
-
 /** One read per request, shared by generateMetadata and the page. */
-const getStory = cache(async (slug: string): Promise<Story | null> => {
-  const item = await data.getNewsBySlug(slug);
-  if (!item) return null;
-  const sourceName = newsSourceName(item);
-  if (!sourceName) return null;
-  const profileSlug = item.source === 'coalition' ? null : (item.organization?.slug ?? null);
-  return { item, sourceName, profileSlug };
-});
+const getStory = cache(readStory);
 
 /** Up to five other published stories from the same organization, or from the coalition. */
 async function moreStories(item: NewsItemWithOrg): Promise<NewsItemWithOrg[]> {

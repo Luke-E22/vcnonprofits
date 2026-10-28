@@ -66,7 +66,12 @@ const TARGET: OrgFixture = {
 type World = {
   source?: OrgFixture | null;
   target?: Partial<OrgFixture> | null;
-  memberships?: Array<{ id: string; org_id: string }>;
+  memberships?: Array<{
+    id: string;
+    org_id: string;
+    status?: string;
+    stripe_subscription_id?: string | null;
+  }>;
   failOn?: (call: RecordedQuery) => boolean;
   /** Answers a call differently from the default world; undefined falls through to it. */
   override?: (call: RecordedQuery) => FakeResponse | undefined;
@@ -251,12 +256,12 @@ describe('mergeOrganizations', () => {
     );
   });
 
-  it('keeps the source membership when the target already has one, and says so', async () => {
+  it('keeps the source membership when the target already has a live one, and names the extra subscription', async () => {
     const fake = fakeSupabase(
       responder({
         memberships: [
-          { id: 'm1', org_id: SOURCE_ID },
-          { id: 'm2', org_id: TARGET_ID },
+          { id: 'm1', org_id: SOURCE_ID, status: 'active', stripe_subscription_id: 'sub_dup' },
+          { id: 'm2', org_id: TARGET_ID, status: 'past_due', stripe_subscription_id: 'sub_t' },
         ],
       }),
     );
@@ -264,9 +269,100 @@ describe('mergeOrganizations', () => {
       sourceId: SOURCE_ID,
       targetEin: '770000002',
     });
+    const read = queries(fake.calls).find((call) => call.table === 'memberships');
+    expect(read?.columns).toBe('id, org_id, status, stripe_subscription_id');
     expect(fake.writes()).not.toContain('update memberships');
+    expect(fake.writes()).not.toContain('delete memberships');
     expect(outcome.membership).toBe('kept');
-    expect(outcome.notes.join(' ')).toMatch(/cancel the duplicate subscription in Stripe/);
+    expect(outcome.notes.join(' ')).toMatch(
+      /Food Share keeps its own; cancel Food Share \(duplicate\)'s subscription sub_dup in the Stripe Dashboard/,
+    );
+  });
+
+  it("moves the source's live membership over a canceled one the target holds", async () => {
+    // The target lapsed long ago; the duplicate holds the paid membership with Featured.
+    const fake = fakeSupabase(
+      responder({
+        memberships: [
+          { id: 'm1', org_id: SOURCE_ID, status: 'active', stripe_subscription_id: 'sub_live' },
+          { id: 'm2', org_id: TARGET_ID, status: 'canceled', stripe_subscription_id: 'sub_old' },
+        ],
+      }),
+    );
+    const outcome = await mergeOrganizations(fake.client, {
+      sourceId: SOURCE_ID,
+      targetEin: '770000002',
+    });
+    const writes = fake.writes();
+    expect(writes.indexOf('delete memberships')).toBeGreaterThan(-1);
+    expect(writes.indexOf('delete memberships')).toBeLessThan(writes.indexOf('update memberships'));
+    // Featured is derived again after the move, then the source is hidden.
+    expect(writes.indexOf('update memberships')).toBeLessThan(
+      writes.indexOf('rpc reconcile_featured'),
+    );
+    const removed = queries(fake.calls).find(
+      (call) => call.table === 'memberships' && call.action === 'delete',
+    );
+    expect(removed?.filters).toEqual([
+      { method: 'eq', args: ['id', 'm2'] },
+      { method: 'eq', args: ['status', 'canceled'] },
+    ]);
+    const moved = queries(fake.calls).find(
+      (call) => call.table === 'memberships' && call.action === 'update',
+    );
+    expect(moved?.values).toEqual({ org_id: TARGET_ID });
+    expect(eqValue(moved as RecordedQuery, 'id')).toBe('m1');
+    expect(outcome).toMatchObject({ membership: 'moved', membershipReplaced: true });
+    expect(outcome.notes.join(' ')).not.toMatch(/Stripe/);
+    expect(mergeSummary(outcome)).toContain(
+      "Membership moved, replacing the target's canceled one",
+    );
+  });
+
+  it('leaves a canceled source membership with the source and asks nothing of the admin', async () => {
+    const fake = fakeSupabase(
+      responder({
+        memberships: [
+          { id: 'm1', org_id: SOURCE_ID, status: 'canceled', stripe_subscription_id: 'sub_old' },
+          { id: 'm2', org_id: TARGET_ID, status: 'active', stripe_subscription_id: 'sub_t' },
+        ],
+      }),
+    );
+    const outcome = await mergeOrganizations(fake.client, {
+      sourceId: SOURCE_ID,
+      targetEin: '770000002',
+    });
+    expect(fake.writes().filter((write) => write.endsWith(' memberships'))).toEqual([]);
+    expect(outcome.membership).toBe('kept');
+    expect(outcome.notes.join(' ')).not.toMatch(/membership/);
+  });
+
+  it("keeps the target's own RSS feed and leaves the source's with the source", async () => {
+    const fake = fakeSupabase(
+      responder({
+        override: (call) => {
+          if (call.table !== 'rss_feeds' || call.action !== 'select') return undefined;
+          return eqValue(call, 'org_id') === TARGET_ID
+            ? { data: [{ id: 'f-target' }] }
+            : { data: [{ id: 'f1', url: 'https://foodshare.example.org/feed' }] };
+        },
+      }),
+    );
+    const outcome = await mergeOrganizations(fake.client, {
+      sourceId: SOURCE_ID,
+      targetEin: '770000002',
+    });
+    expect(fake.writes()).not.toContain('update rss_feeds');
+    expect(outcome).toMatchObject({ rssFeedsMoved: 0, rssFeedsKept: 1 });
+    expect(outcome.notes.join(' ')).toContain(
+      "Food Share already has an RSS feed, so Food Share (duplicate)'s (https://foodshare.example.org/feed) stayed with it",
+    );
+    expect(mergeSummary(outcome)).toContain('RSS feeds left with the merged organization: 1');
+    // Everything else still moves and the source is still hidden last.
+    expect(organizationUpdates(fake.calls).at(-1)?.values).toMatchObject({
+      admin_hidden: true,
+      merged_into: TARGET_ID,
+    });
   });
 
   it('moves no claim and no profiles when the source is unclaimed', async () => {

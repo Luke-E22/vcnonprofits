@@ -154,8 +154,10 @@ create policy organizations_public_select on public.organizations
   for select to anon, authenticated
   using (irs_status = 'active' and not admin_hidden);
 
--- The public sees a published story that is due and that no admin has moderated. A member still
--- reads their own stories, moderated ones included, through news_items_member_select.
+-- The public sees a published story that is due, that no admin has moderated and whose
+-- organization the public can see (SPEC 12: a hidden profile takes its stories with it). Coalition
+-- announcements carry no organization. A member still reads their own stories, moderated ones and
+-- those of a hidden profile included, through news_items_member_select.
 drop policy news_items_public_select on public.news_items;
 
 create policy news_items_public_select on public.news_items
@@ -164,6 +166,16 @@ create policy news_items_public_select on public.news_items
     status = 'published'
     and not moderated
     and (published_at is null or published_at <= now())
+    and (
+      org_id is null
+      or exists (
+        select 1
+        from public.organizations o
+        where o.id = news_items.org_id
+          and o.irs_status = 'active'
+          and not o.admin_hidden
+      )
+    )
   );
 
 -- A member edits, hides and unhides their own story only while no admin has moderated it;

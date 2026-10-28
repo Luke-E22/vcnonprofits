@@ -42,6 +42,8 @@ export async function generateMetadata({ params }: ProfilePageProps): Promise<Me
   if (!org) notFound();
   const description = profileDescription(org);
   const path = `/directory/${org.slug}`;
+  // No images key: Next then attaches this segment's opengraph-image.tsx (the name on navy) and
+  // twitter:image follows it. An images key here, even an empty one, would drop that image.
   return {
     title: org.name,
     description,
@@ -65,7 +67,9 @@ export default async function OrganizationPage({ params }: ProfilePageProps) {
   const description = (org.description ?? '').trim();
   const website = safeExternalUrl(org.website);
   const donateUrl = safeExternalUrl(org.donate_url);
-  const logo = logoUrl(org.logo_path);
+  // Versioned by updated_at, as the dashboard does: a replaced logo of the same type keeps its
+  // storage path and is served with an hour's cache, so the bare URL would show the old one.
+  const logo = logoUrl(org.logo_path, { version: org.updated_at });
   // Claimed means a claim was approved (claimed_by), the rule the claims flow keys on. A founding
   // partner is verified by the seed with no claimant, so its profile still offers the claim panel.
   const claimed = Boolean(org.claimed_by);
@@ -182,14 +186,17 @@ export default async function OrganizationPage({ params }: ProfilePageProps) {
             </p>
           ) : null
         ) : (
+          // vcn-prose marks running text only. On the panel it would put .vcn-prose a (the link
+          // color and underline) on the Claim this profile button, pacific on navy, so the panel
+          // takes the prose width and the paragraph takes vcn-prose.
           <section
             aria-labelledby="claim-heading"
-            className="vcn-prose flex flex-col items-start gap-space-3 rounded-lg bg-surface-sunken p-space-6"
+            className="flex max-w-(--prose-max) flex-col items-start gap-space-3 rounded-lg bg-surface-sunken p-space-6"
           >
             <h2 id="claim-heading" className="t-heading-2">
               Is this your organization?
             </h2>
-            <p className="t-body">
+            <p className="t-body vcn-prose">
               Claim this profile to update it, post news and join the coalition.
             </p>
             <Button href={`/claim/${org.slug}`}>Claim this profile</Button>

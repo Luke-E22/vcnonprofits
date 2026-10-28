@@ -198,11 +198,18 @@ describe('rowToOrganization', () => {
     expect(org.donor_match_eligible).toBe(false);
   });
 
-  it('maps a non-active status to revoked and turns donor_match_eligible off', () => {
+  it('maps a non-active status to revoked and leaves donor_match_eligible to the codes', () => {
+    // Donor Match leaves out every organization that is not active (SPEC 6.6), so the flag does
+    // not repeat the status: when a later file lists the organization as active again, it is back
+    // in Donor Match without an admin.
     const trust: BmfRow = { ...NEW_WEST_SYMPHONY, STATUS: '12' };
     const org = rowToOrganization(trust, classifyRow(trust), FILE_DATE);
     expect(org.irs_status).toBe('revoked');
-    expect(org.donor_match_eligible).toBe(false);
+    expect(org.donor_match_eligible).toBe(true);
+    const blank: BmfRow = { ...NEW_WEST_SYMPHONY, STATUS: '' };
+    const unknown = rowToOrganization(blank, classifyRow(blank), FILE_DATE);
+    expect(unknown.irs_status).toBe('unknown');
+    expect(unknown.donor_match_eligible).toBe(true);
   });
 
   it('rejects an unreadable file date', () => {
@@ -252,19 +259,15 @@ describe('refresh contract', () => {
 });
 
 describe('isDonorMatchEligible', () => {
-  it('needs a charity, no private foundation code, no grantmaking NTEE and an active status', () => {
-    const base = {
-      subsection: '03',
-      foundation_code: '15',
-      ntee_code: 'B20',
-      irs_status: 'active' as const,
-    };
+  it('needs a charity, no private foundation code and no grantmaking NTEE, whatever the status', () => {
+    const base = { subsection: '03', foundation_code: '15', ntee_code: 'B20' };
     expect(isDonorMatchEligible(base)).toBe(true);
     expect(isDonorMatchEligible({ ...base, subsection: '06' })).toBe(false);
     expect(isDonorMatchEligible({ ...base, foundation_code: '02' })).toBe(false);
     expect(isDonorMatchEligible({ ...base, ntee_code: 'T20' })).toBe(false);
-    expect(isDonorMatchEligible({ ...base, irs_status: 'unknown' })).toBe(false);
-    expect(isDonorMatchEligible({ ...base, irs_status: 'revoked' })).toBe(false);
     expect(isDonorMatchEligible({ ...base, ntee_code: null })).toBe(true);
+    // The status is not an input: an object that carries one is judged on its codes alone.
+    const revoked = { ...base, irs_status: 'revoked' };
+    expect(isDonorMatchEligible(revoked)).toBe(true);
   });
 });

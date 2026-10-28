@@ -69,6 +69,55 @@ describe('describeMembership', () => {
     });
   });
 
+  it('shows a founding comp an admin ended as ended, not Featured, and offers to join', () => {
+    // End the comp sets status canceled and keeps tier founding and featured_addon.
+    const ended = row({
+      tier: 'founding',
+      status: 'canceled',
+      posts_per_year: null,
+      featured_addon: true,
+      stripe_customer_id: null,
+      stripe_subscription_id: null,
+      current_period_end: null,
+    });
+    expect(describeMembership(ended, NOW)).toEqual({
+      kind: 'ended',
+      planName: 'Founding partner',
+      postsLine: 'Unlimited posts',
+      statusLabel: 'Ended',
+      renewalDate: null,
+      grace: null,
+      // deriveFeatured and reconcile_featured: the add-on of a canceled row never counts.
+      featuredOn: false,
+      featuredNote: null,
+      showManageBilling: false,
+      showFeaturedUpsell: false,
+      showJoin: true,
+    });
+  });
+
+  it('keeps Featured on an ended founding comp only through the founding partner flag', () => {
+    const ended = row({
+      tier: 'founding',
+      status: 'canceled',
+      posts_per_year: null,
+      featured_addon: true,
+      stripe_customer_id: null,
+      stripe_subscription_id: null,
+    });
+    const view = describeMembership(ended, NOW, { featured_comped: false, founding_partner: true });
+    expect(view).toMatchObject({
+      kind: 'ended',
+      planName: 'Founding partner',
+      statusLabel: 'Ended',
+      featuredOn: true,
+      featuredNote:
+        'Featured placement comes with founding partner status, so there is nothing to add.',
+      showFeaturedUpsell: false,
+      showJoin: true,
+    });
+  });
+
   it('shows a comped membership as complimentary with no billing buttons', () => {
     const view = describeMembership(
       row({ tier: 'weekly', status: 'comped', stripe_customer_id: 'cus_old', posts_per_year: 52 }),

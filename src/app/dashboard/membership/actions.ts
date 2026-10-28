@@ -119,9 +119,13 @@ export async function addFeatured(
     .maybeSingle();
   if (error) return actionError(SAVE_FAILED_MESSAGE);
   if (membership?.featured_addon) return actionSuccess('Featured is already on your membership.');
-  // A founding membership includes Featured (SPEC 8.1), as the tab itself shows it. It is comped,
-  // with no subscription to add to, so it is answered here before the active check below.
-  if (membership?.tier === 'founding') return actionSuccess(FEATURED_ALREADY_GRANTED_MESSAGE);
+  // A founding membership includes Featured (SPEC 8.1) while it is comped, as the tab itself shows
+  // it. It has no subscription to add to, so it is answered here before the active check below. A
+  // founding comp an admin ended (status canceled) has ended like any other membership and gets
+  // the active check.
+  if (membership?.tier === 'founding' && membership.status === 'comped') {
+    return actionSuccess(FEATURED_ALREADY_GRANTED_MESSAGE);
+  }
   if (membership?.status !== 'active' && membership?.status !== 'trialing') {
     return actionError('The Featured add-on needs an active membership.');
   }

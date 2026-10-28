@@ -18,6 +18,10 @@ supabase/
     20261027000700_verified_at.sql  organizations.verified_at and one open claim per person
     20261028000100_integration.sql  admin hide and merge, News moderation, shown_count, the rss_guid
                                     constraint, the waitlist key, search_organizations with cities
+    20261028000200_search_cause_labels.sql  cause_areas(), cause_area_labels() and search_tsv over
+                                    the cause area labels as well as the keys
+    20261028000300_member_write_guards.sql  own-organization answers from the standing and quota
+                                    helpers, match_vector, claim, RSS feed and member story guards
   seed.sql                          settings, the two founding partners, the first policy position
   migrations.test.ts                static checks on the SQL (RLS everywhere, timestamps, no em dash)
 ```
@@ -37,6 +41,8 @@ order:
 6. `20261027000600_revenue_source.sql`
 7. `20261027000700_verified_at.sql`
 8. `20261028000100_integration.sql`
+9. `20261028000200_search_cause_labels.sql`
+10. `20261028000300_member_write_guards.sql`
 
 Then paste and run `seed.sql`.
 
@@ -70,10 +76,22 @@ Magic link sign-in only. In the dashboard under Authentication:
 
 A trigger on `auth.users` creates the `profiles` row with role `donor` and the sign-in email.
 Roles move to `member` or `admin` only through an approved claim or an admin, never from the
-client: a trigger rejects any client change to `role`, `org_id` or `email`. `profiles.email`
+client: a trigger rejects any client change to `role`, `org_id` or `email`. A member may take
+their organization out of Donor Match (`donor_match_eligible` to false) but only an admin puts
+one in, since false is also how private foundations and 501(c)(4) and (c)(6) organizations are
+kept out. On a member write to `match_vector` the same trigger keeps `giving.money` at 1 and
+`size.small` and `size.established` as stored, or seeds them from `revenue_amount` when the stored
+vector has none (SPEC 6.4), which is what the dashboard sends anyway. `profiles.email`
 mirrors the sign-in email through a trigger on `auth.users`, so the email-domain claim path
 (SPEC 5.10) must read the domain from the verified auth user (`getUser()` in
 `src/lib/auth/session.ts`), never from the profile row.
+
+A person writes only their own pending claim. A document claim must point at their own upload for
+that organization (`<user id>/<org id>/<file>`). An email domain claim carries no document and
+needs `claim_email_domain_matches(org_id)`: the confirmed sign-in email in `auth.users` is at the
+organization's website host or a subdomain of it. Every claim the claim page's own domain match
+accepts passes that test; an address at any other domain cannot write a row the admin queue
+labels Email domain.
 
 ## The service role rule
 
@@ -96,7 +114,31 @@ Member news posts are gated in the database as well as in the dashboard. The `ne
 policies require a membership in good standing (`membership_in_good_standing()`: active, trialing,
 comped, or past due for fewer than 14 days), and the `news_items_guard_member_quota` trigger
 enforces `posts_per_year` when a story is published. Drafts never count, and RSS and coalition
-items come through the service role.
+items come through the service role. A member story is dated now or later when it is published
+(a missing or past `published_at` becomes now), a story already out of draft keeps its date, and
+a story scheduled past the end of the membership year counts in the year it was posted, so no
+date can step around the count.
+
+Two more triggers hold member writes to what the dashboard writes. `news_items_guard_member_columns`
+takes a member story only under one of the ten cause area labels (`cause_areas()`, never
+Coalition), with `external` false, no `url` or `rss_guid`, and an excerpt of 240 characters or
+fewer whose characters, whitespace and one closing ellipsis aside, appear in the body in order, as
+every excerpt `excerptFromMarkdown` makes does. After that a member changes only `status` and
+`published_at`. `rss_feeds_guard_member_write` keeps one feed per organization (a second member
+insert fails with `23505`) and leaves `last_fetched_at`, `last_status`, `etag` and `error_count` to
+the hourly import, except for the dashboard's start-over: `error_count` to 0, `last_status` and
+`last_fetched_at` cleared, and `etag` cleared beside a new address. An admin merge moves feeds
+through the service role and may leave an organization with two.
+
+Supabase grants execute on every new function in `public` to `anon`, `authenticated` and
+`service_role` by name, so `revoke ... from public` alone leaves those grants in place. The
+migrations also revoke by name: `reconcile_featured()`, `match_candidates()` and
+`featured_membership_active()` run for the service role only, and `membership_in_good_standing()`,
+`news_quota_used()` and `claim_email_domain_matches()` for signed-in callers and the service role.
+A signed-in caller gets an answer from `membership_in_good_standing()` and `news_quota_used()`
+only about their own organization (false and 0 for any other), so membership standing stays
+"own org; admin all" (SPEC 4); the `news_items` policies and the dashboard only ever ask about
+their own.
 
 `settings_get()` is callable with the anon key but returns only the `match.*`, `stats.*` and
 `featured.*` keys, which hold tunables and the generated home page stats. Every other key is admin
@@ -115,7 +157,8 @@ rides on a column the IRS refresh or a member writes:
   (`published` and `hidden`), and only while `moderated` is false.
 
 The public sees an organization only while `irs_status = 'active' and not admin_hidden`, and a
-story only while it is published, due and not moderated. `search_organizations`,
+story only while it is published, due, not moderated and from an organization the public sees
+(coalition announcements have none). `search_organizations`,
 `organization_by_slug` and `match_candidates` leave hidden organizations out for every caller.
 Two guard triggers, `organizations_guard_admin_columns` and `news_items_guard_moderation`, refuse
 a change to any of the three columns from anyone but an admin, the service role or a direct
@@ -172,7 +215,9 @@ service role client instead: `supabase.rpc('reconcile_featured')`.
   JPEG or WebP. SVG is not accepted: a public SVG can carry script, and the profile only needs a
   rendered image.
 - `claim-evidence` is private. A claimant uploads to `claim-evidence/<user_id>/<file>` and can read
-  their own files; admins read everything. 10 MB limit, PDF, PNG or JPEG.
+  their own files; admins read everything. A document claim's `evidence_path` must be under the
+  claimant's own user id and the claimed organization's id, so a claim never points at someone
+  else's upload or at one made for another organization. 10 MB limit, PDF, PNG or JPEG.
 
 The size and type limits are starting values, set in `20261027000500_storage.sql`, and can be
 changed in the dashboard without a migration.

@@ -30,9 +30,31 @@ describe('Markdown', () => {
     expect(internal).toHaveAttribute('href', '/directory');
     expect(internal).not.toHaveAttribute('target');
     expect(internal).not.toHaveAttribute('rel');
-    const external = screen.getByRole('link', { name: 'IRS' });
+    const external = screen.getByRole('link', { name: /^IRS/ });
     expect(external).toHaveAttribute('target', '_blank');
     expect(external).toHaveAttribute('rel', 'noopener noreferrer');
+    // The separating space sits inside the hidden text, so no underlined gap shows after the link.
+    // jsdom's name computation drops it; a browser reads "IRS (opens in a new tab)".
+    expect(external).toHaveTextContent('IRS (opens in a new tab)');
+    expect(external).toHaveAccessibleName(/^IRS ?\(opens in a new tab\)$/);
+    expect(screen.getByText('(opens in a new tab)')).toHaveClass('sr-only');
+  });
+
+  it('says only the external link opens in a new tab', () => {
+    render(
+      <Markdown>
+        {
+          'See the [Directory](/directory), [contact us](mailto:hello@example.org) or [the IRS](//apps.irs.gov/).'
+        }
+      </Markdown>,
+    );
+    expect(screen.getByRole('link', { name: 'Directory' })).toHaveAccessibleName('Directory');
+    expect(screen.getByRole('link', { name: 'contact us' })).not.toHaveAttribute('target');
+    expect(screen.getByRole('link', { name: /^the IRS ?\(opens in a new tab\)$/ })).toHaveAttribute(
+      'target',
+      '_blank',
+    );
+    expect(screen.getAllByText('(opens in a new tab)')).toHaveLength(1);
   });
 
   it('does not render raw HTML as HTML', () => {

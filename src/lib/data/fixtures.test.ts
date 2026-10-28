@@ -1303,3 +1303,14 @@ describe('the committed fixtures in data/fixtures', () => {
     });
   });
 });
+
+describe('file tracing', () => {
+  it('keeps the quiz results cache out of traced bundles and leaves data/fixtures in', async () => {
+    const source = await readFile(path.join(process.cwd(), 'src/lib/data/fixtures.ts'), 'utf8');
+    expect(source).toMatch(
+      /path\.join\(\/\*turbopackIgnore: true\*\/ process\.cwd\(\), QUIZ_RESULTS_CACHE_DIR\)/,
+    );
+    // A Vercel preview deployment reads data/fixtures, so the bundler must still see it.
+    expect(source).toMatch(/path\.join\(process\.cwd\(\), FIXTURES_DIR\)/);
+  });
+});

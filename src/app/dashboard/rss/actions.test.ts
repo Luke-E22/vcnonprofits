@@ -57,7 +57,8 @@ describe('saveFeed', () => {
     );
     expect(state.status).toBe('success');
     const read = supabase.find('rss_feeds', 'select');
-    expect(read?.columns).toBe('id, url');
+    // Every column, so the row shows whether rss_feeds has last_modified yet.
+    expect(read?.columns).toBe('*');
     expect(read?.filters).toEqual([['eq', 'org_id', ORG_ID]]);
     expect(supabase.find('rss_feeds', 'insert')?.values).toEqual({
       org_id: ORG_ID,
@@ -87,6 +88,55 @@ describe('saveFeed', () => {
       ['eq', 'org_id', ORG_ID],
     ]);
     expect(supabase.find('rss_feeds', 'insert')).toBeUndefined();
+  });
+
+  it('drops the stored Last-Modified with the ETag for a new address once the column exists', async () => {
+    const supabase = setup({
+      responses: {
+        'rss_feeds.select': {
+          data: [
+            {
+              id: FEED_ID,
+              url: 'https://old.example.org/rss',
+              etag: '"v1"',
+              last_modified: 'Tue, 27 Oct 2026 09:41:12 GMT',
+            },
+          ],
+        },
+      },
+    });
+    await saveFeed(IDLE_STATE, formDataOf({ url: 'https://foodshare.example.org/feed' }));
+    expect(supabase.find('rss_feeds', 'update')?.values).toEqual({
+      url: 'https://foodshare.example.org/feed',
+      etag: null,
+      last_modified: null,
+      last_fetched_at: null,
+      last_status: null,
+      error_count: 0,
+    });
+  });
+
+  it('keeps the ETag and Last-Modified of the same address', async () => {
+    const supabase = setup({
+      responses: {
+        'rss_feeds.select': {
+          data: [
+            {
+              id: FEED_ID,
+              url: 'https://foodshare.example.org/feed',
+              etag: '"v1"',
+              last_modified: 'Tue, 27 Oct 2026 09:41:12 GMT',
+            },
+          ],
+        },
+      },
+    });
+    await saveFeed(IDLE_STATE, formDataOf({ url: 'https://foodshare.example.org/feed' }));
+    expect(supabase.find('rss_feeds', 'update')?.values).toEqual({
+      error_count: 0,
+      last_status: null,
+      last_fetched_at: null,
+    });
   });
 
   it('starts the same address over too, keeping its ETag, so a paused feed resumes', async () => {

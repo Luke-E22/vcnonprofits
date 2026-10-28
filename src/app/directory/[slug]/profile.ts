@@ -35,6 +35,18 @@ export function displayUrl(url: string): string {
   return url.replace(/^https?:\/\//i, '').replace(/\/$/, '');
 }
 
+export interface LogoUrlOptions {
+  /**
+   * The organization's updated_at, added as ?v= so the address changes when the profile is saved.
+   * A replacement logo of the same type is uploaded to the same path with an hour's cache
+   * (src/components/dashboard/logo-upload.ts), so without it browsers and the storage CDN could
+   * show the old logo for up to an hour. The dashboard versions its preview the same way.
+   */
+  version?: string | null;
+  /** The Supabase project URL. Defaults to NEXT_PUBLIC_SUPABASE_URL. */
+  supabaseUrl?: string | null;
+}
+
 /**
  * The public URL of an uploaded logo in the logos bucket, or null when there is no logo or no
  * Supabase project to serve it from (preview mode). logo_path is the object's path inside the
@@ -42,7 +54,7 @@ export function displayUrl(url: string): string {
  */
 export function logoUrl(
   logoPath: string | null | undefined,
-  supabaseUrl: string | null | undefined = process.env.NEXT_PUBLIC_SUPABASE_URL,
+  { version, supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL }: LogoUrlOptions = {},
 ): string | null {
   const base = (supabaseUrl ?? '').trim().replace(/\/+$/, '');
   const objectPath = (logoPath ?? '')
@@ -55,7 +67,9 @@ export function logoUrl(
     .filter(Boolean)
     .map((segment) => encodeURIComponent(segment))
     .join('/');
-  return `${base}/storage/v1/object/public/${LOGOS_BUCKET}/${encoded}`;
+  const url = `${base}/storage/v1/object/public/${LOGOS_BUCKET}/${encoded}`;
+  const stamp = (version ?? '').trim();
+  return stamp ? `${url}?v=${encodeURIComponent(stamp)}` : url;
 }
 
 /**

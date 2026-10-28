@@ -12,6 +12,11 @@
 // never-fetched feeds before all others, at most FEEDS_PER_RUN a run, and no new feed is started
 // once RUN_TIME_BUDGET_MS has passed, so a run of slow feeds ends inside the route's five minutes
 // and the rest go first next hour.
+//
+// Conditional requests (SPEC 9) send back the validators the feed server gave on the last import
+// that read the whole feed: its ETag as If-None-Match and its Last-Modified, exactly as written,
+// as If-Modified-Since. A date from this site's own clock is never sent, since a server compares
+// the header with its own Last-Modified.
 
 import 'server-only';
 
@@ -44,8 +49,17 @@ export const RSS_CONFLICT_COLUMNS = 'org_id,rss_guid';
 /** last_status values a successful run writes (planImport and planNotModified). */
 const SUCCESS_STATUSES = new Set(['ok', 'not-modified']);
 
-const FEED_SELECT =
-  'id, org_id, url, last_fetched_at, last_status, etag, error_count, organizations(name, cause_areas, claimed_by, irs_status, admin_hidden)';
+/**
+ * The rss_feeds column that keeps the feed server's Last-Modified. The feed list reads every column
+ * (*), so a row carries it once the migration that adds it has run; a row without the key means
+ * the column is not there yet, and the import then neither sends If-Modified-Since nor writes it.
+ */
+export const LAST_MODIFIED_COLUMN = 'last_modified';
+
+/** A stored Last-Modified sent as a header: printable ASCII, no line breaks, of a sane length. */
+const HEADER_VALUE = /^[\x20-\x7e]{1,100}$/;
+
+const FEED_SELECT = '*, organizations(name, cause_areas, claimed_by, irs_status, admin_hidden)';
 
 export interface FeedOrganization {
   name: string;
@@ -57,7 +71,18 @@ export interface FeedOrganization {
 }
 
 /** An rss_feeds row with the organization it imports for. */
-export type MemberFeed = FeedRecord & { id: string; organization: FeedOrganization | null };
+export type MemberFeed = FeedRecord & {
+  id: string;
+  organization: FeedOrganization | null;
+  /**
+   * The feed server's Last-Modified from the last import that read the whole feed, as the server
+   * wrote it, or null when it sent none. Undefined while rss_feeds has no last_modified column.
+   */
+  last_modified?: string | null;
+};
+
+/** The rss_feeds update a run writes: the planner's columns plus the stored Last-Modified. */
+export type MemberFeedUpdate = FeedUpdate & { last_modified?: string | null };
 
 export interface RssCronCounts {
   /** Feeds this run tried to fetch. */
@@ -138,6 +163,7 @@ export function toMemberFeed(raw: unknown): MemberFeed | null {
     etag: text(raw.etag),
     error_count: typeof raw.error_count === 'number' ? raw.error_count : 0,
     organization: toFeedOrganization(raw.organizations),
+    ...(LAST_MODIFIED_COLUMN in raw ? { last_modified: text(raw[LAST_MODIFIED_COLUMN]) } : {}),
   };
 }
 
@@ -158,26 +184,33 @@ export function primaryCategory(causeAreas: readonly string[]): NewsCategory | n
   return key ? (causeLabel(key) as NewsCategory) : null;
 }
 
-/** If-Modified-Since wants an HTTP date; the stored value is an ISO timestamp. */
-export function httpDate(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? null : date.toUTCString();
+/**
+ * The If-Modified-Since value for a feed: the Last-Modified the feed server sent with the last
+ * import that read the whole feed, sent back exactly as the server wrote it (SPEC 9). Never a time
+ * from this site's clock or last_fetched_at: a server compares the header with its own
+ * Last-Modified, so our time could get a 304 for an item the server stamped a moment earlier on a
+ * slower clock, and a server that wants an exact match would never answer 304 to it. A 304 and a
+ * failed run keep the stored value, as they keep the ETag, so it is sent after a failure too: it
+ * still names the last version this site read in full. Null, and no header, when nothing is stored,
+ * the column does not exist yet, or the value could not be a header.
+ */
+export function ifModifiedSince(feed: Pick<MemberFeed, 'last_modified'>): string | null {
+  const value = feed.last_modified?.trim();
+  return value && HEADER_VALUE.test(value) ? value : null;
 }
 
 /**
- * The If-Modified-Since value for a feed: the time of its last successful fetch, as an HTTP date.
- * planFailure also writes last_fetched_at, so after a failed run that column holds the failure
- * time, and asking "modified since the failure" could get a 304 for items published between the
- * last import and the failure. After a failure the header is left out and the full feed is read;
- * dedupe keeps the items already stored from coming in twice. If-None-Match is unaffected, since
- * a failure keeps the ETag of the last successful fetch.
+ * The last_modified write for a run that read the whole feed: the server's Last-Modified, or null
+ * when it sent none, so an old date is never sent back. Nothing while rss_feeds has no
+ * last_modified column (the row came back without the key), so the update still succeeds before
+ * the migration that adds it has run. A 304 or a failure writes nothing here and keeps the value.
  */
-export function ifModifiedSince(
-  feed: Pick<FeedRecord, 'last_fetched_at' | 'last_status'>,
-): string | null {
-  if (!SUCCESS_STATUSES.has(feed.last_status ?? '')) return null;
-  return httpDate(feed.last_fetched_at);
+export function lastModifiedUpdate(
+  feed: Pick<MemberFeed, 'last_modified'>,
+  lastModified: string | null | undefined,
+): Pick<MemberFeedUpdate, 'last_modified'> {
+  if (feed.last_modified === undefined) return {};
+  return { last_modified: lastModified?.trim() || null };
 }
 
 /**
@@ -282,8 +315,13 @@ class RssStore {
     return (data ?? []).length;
   }
 
-  async updateFeed(feedId: string, update: FeedUpdate): Promise<void> {
-    const { error } = await this.admin.from('rss_feeds').update(update).eq('id', feedId);
+  async updateFeed(feedId: string, update: MemberFeedUpdate): Promise<void> {
+    // Typed as the planner's FeedUpdate: last_modified is written only when the row read showed
+    // the column (lastModifiedUpdate), which src/lib/supabase/database.types.ts may not list yet.
+    const { error } = await this.admin
+      .from('rss_feeds')
+      .update(update as FeedUpdate)
+      .eq('id', feedId);
     if (error) throw new Error(`Could not update the feed: ${error.message}`);
   }
 
@@ -410,7 +448,10 @@ export async function runRssImport(options: RssCronOptions): Promise<RssCronResu
     });
     const rows: ImportRow[] = plan.inserts.map((row) => ({ ...row, category }));
     result.inserted += await store.insertItems(rows);
-    await store.updateFeed(feed.id, plan.feedUpdate);
+    await store.updateFeed(feed.id, {
+      ...plan.feedUpdate,
+      ...lastModifiedUpdate(feed, fetched.lastModified),
+    });
     result.fetched += 1;
   }
 

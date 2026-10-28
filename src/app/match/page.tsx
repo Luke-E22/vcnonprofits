@@ -9,7 +9,8 @@ export const metadata: Metadata = {
 };
 
 // The quiz is one 560px column on surface-sunken (BRAND.md, Spacing and layout). The page's one
-// h1 names the pillar above the questions; each question is an h2 in heading-1 type.
+// h1 names the pillar above the questions; each question is an h2 in heading-1 type. Quiz draws
+// its own surface-raised container, so its pacific Back button never sits on the sunken band.
 export default function MatchPage() {
   return (
     <div className="bg-surface-sunken">

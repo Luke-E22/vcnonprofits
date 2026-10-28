@@ -64,7 +64,18 @@ export interface SupabaseDataSourceOptions {
   /** The service role client for quiz results and match candidates. Defaults to admin.ts. */
   getAdminClient?: () => AdminSupabaseClient | null;
   now?: () => Date;
+  /** How long one read of the Donor Match candidates is reused. Defaults to MATCH_CANDIDATES_TTL_MS. */
+  candidatesTtlMs?: number;
 }
+
+/**
+ * How long one read of the Donor Match candidates serves later quizzes in the same server
+ * instance. A full read is about 2.6 MB in six sequential requests (four pages of match_candidates
+ * and two of verified ids), and every quiz needs the same list, so it is read at most once a
+ * minute per instance. A Featured change, an admin hide or a member's vector edit reaches Donor
+ * Match within this time.
+ */
+export const MATCH_CANDIDATES_TTL_MS = 60_000;
 
 /** The embedded organization columns the feed and the sign-on list need. */
 const NEWS_SELECT = '*, organizations(name, slug, city_normalized)' as const;
@@ -75,7 +86,7 @@ const NEWS_SELECT = '*, organizations(name, slug, city_normalized)' as const;
  * count, never credited to the coalition.
  */
 const PUBLIC_SOURCE_FILTER = 'source.eq.coalition,organizations.not.is.null';
-const SIGN_ON_SELECT = 'signed_at, organizations(name, slug, city_normalized)' as const;
+const SIGN_ON_SELECT = 'id, signed_at, organizations(name, slug, city_normalized)' as const;
 const ORG_PICK_SELECT = 'id, slug, name, ein, city_normalized, verified, claimed_by' as const;
 /** OrgCard columns plus what the Why this matched line needs (MatchResultOrganization). */
 const RESULT_ORG_SELECT =
@@ -216,11 +227,15 @@ export class SupabaseDataSource implements DataSource {
   private readonly getClient: () => Promise<ServerSupabaseClient | null>;
   private readonly getAdminClient: () => AdminSupabaseClient | null;
   private readonly now: () => Date;
+  private readonly candidatesTtlMs: number;
+  /** The last candidate read and when it started; shared by every request in this instance. */
+  private candidates: { startedAt: number; read: Promise<OrgCandidate[]> } | null = null;
 
   constructor(options: SupabaseDataSourceOptions = {}) {
     this.getClient = options.getClient ?? createClient;
     this.getAdminClient = options.getAdminClient ?? createAdminClient;
     this.now = options.now ?? (() => new Date());
+    this.candidatesTtlMs = options.candidatesTtlMs ?? MATCH_CANDIDATES_TTL_MS;
   }
 
   private async client(): Promise<ServerSupabaseClient> {
@@ -333,9 +348,31 @@ export class SupabaseDataSource implements DataSource {
 
   // Donor Match
 
-  /** Every organization Donor Match may score (readMatchCandidates). */
+  /**
+   * Every organization Donor Match may score (readMatchCandidates), read once per
+   * MATCH_CANDIDATES_TTL_MS and shared by the quizzes in between, concurrent ones included. The
+   * list is the same for everyone: match_candidates and the verified read apply the public rules
+   * themselves. A failed read is not kept, so the next quiz reads again. Callers get their own
+   * copy of the array.
+   */
   async getMatchCandidates(): Promise<OrgCandidate[]> {
-    return readMatchCandidates(this.admin(), () => this.client());
+    const at = this.now().getTime();
+    const cached = this.candidates;
+    if (!cached || at - cached.startedAt >= this.candidatesTtlMs || at < cached.startedAt) {
+      const read = readMatchCandidates(this.admin(), () => this.client());
+      const entry = { startedAt: at, read };
+      this.candidates = entry;
+      read.catch(() => {
+        if (this.candidates === entry) this.candidates = null;
+      });
+      return [...(await read)];
+    }
+    return [...(await cached.read)];
+  }
+
+  /** Forget the cached Donor Match candidates, so the next quiz reads them again. */
+  invalidateMatchCandidates(): void {
+    this.candidates = null;
   }
 
   async saveQuizResult(input: QuizResultInput): Promise<{ id: string }> {
@@ -484,24 +521,35 @@ export class SupabaseDataSource implements DataSource {
   }
 
   /**
-   * Sign-on counts for several positions in one query instead of one sign_on_count call each.
-   * The public sign_ons policy shows every row, so counting them here matches the function.
+   * The sign-on count of each position, counted by Postgres (count exact, no rows sent), so the
+   * number officials read is never cut at PostgREST's max rows the way a fetched list would be.
+   * One head request per position, in parallel; the public sign_ons policy shows every row, so the
+   * count matches sign_on_count.
    */
   private async signOnCounts(
     supabase: ServerSupabaseClient,
     positionIds: readonly string[],
   ): Promise<Map<string, number>> {
     const counts = new Map<string, number>();
-    if (positionIds.length === 0) return counts;
-    const { data, error } = await supabase
-      .from('sign_ons')
-      .select('position_id')
-      .in('position_id', [...positionIds]);
-    if (error) fail('sign_ons counts', error);
-    for (const row of data ?? []) {
-      counts.set(row.position_id, (counts.get(row.position_id) ?? 0) + 1);
-    }
+    await Promise.all(
+      positionIds.map(async (positionId) => {
+        counts.set(positionId, await this.signOnCountFor(supabase, positionId));
+      }),
+    );
     return counts;
+  }
+
+  /** One position's sign-on count from a head request with count exact. */
+  private async signOnCountFor(
+    supabase: ServerSupabaseClient,
+    positionId: string,
+  ): Promise<number> {
+    const { count, error } = await supabase
+      .from('sign_ons')
+      .select('id', { count: 'exact', head: true })
+      .eq('position_id', positionId);
+    if (error) fail('sign_ons count', error);
+    return count ?? 0;
   }
 
   async getPolicyPosition(
@@ -520,28 +568,43 @@ export class SupabaseDataSource implements DataSource {
     if (error) fail('policy_positions by slug', error);
     if (!position) return null;
 
-    // The embedded filters null out an organization the public cannot see without dropping its
-    // row, for a member reading their own hidden organization too.
-    const signed = await supabase
-      .from('sign_ons')
-      .select(SIGN_ON_SELECT)
-      .eq('position_id', position.id)
-      .eq('organizations.irs_status', 'active')
-      .eq('organizations.admin_hidden', false)
-      .order('signed_at', { ascending: true });
-    if (signed.error) fail('sign_ons for position', signed.error);
-
-    // Every sign-on row is public, so the rows are the count. An organization that is not public
-    // (no longer active, or hidden by an admin) comes back null and is left off the list; its
-    // signature still counts.
-    const rows = signed.data ?? [];
+    // Every sign-on row is public, so Postgres counts them all (signOnCountFor): an organization
+    // that is not public still counts, as sign_on_count does. The list is read in pages by id, past
+    // max rows, and put back in signing order. The embedded filters null out an organization the
+    // public cannot see (no longer active, or hidden by an admin) without dropping its row, for a
+    // member reading their own hidden organization too; it is left off the list.
+    const [signOnCount, rows] = await Promise.all([
+      this.signOnCountFor(supabase, position.id),
+      readAllById('sign_ons for position', (afterId, limit) => {
+        const page = supabase
+          .from('sign_ons')
+          .select(SIGN_ON_SELECT)
+          .eq('position_id', position.id)
+          .eq('organizations.irs_status', 'active')
+          .eq('organizations.admin_hidden', false)
+          .order('id', { ascending: true })
+          .limit(limit);
+        return afterId ? page.gt('id', afterId) : page;
+      }),
+    ]);
+    const ordered = [...rows].sort((a, b) =>
+      a.signed_at < b.signed_at
+        ? -1
+        : a.signed_at > b.signed_at
+          ? 1
+          : a.id < b.id
+            ? -1
+            : a.id > b.id
+              ? 1
+              : 0,
+    );
     const signedOrganizations: SignedOrganization[] = [];
-    for (const row of rows) {
+    for (const row of ordered) {
       const ref = toOrganizationRef(row.organizations);
       if (ref)
         signedOrganizations.push({ name: ref.name, city: ref.city_normalized, slug: ref.slug });
     }
-    return { ...position, signOnCount: rows.length, signedOrganizations };
+    return { ...position, signOnCount, signedOrganizations };
   }
 
   async getSignOnCount(positionId: string): Promise<number> {

@@ -165,7 +165,10 @@ describe('GET /news/feed.xml', () => {
     const channel = parser.parse(xml).rss.channel;
     expect(channel.title).toBe('Ventura County Nonprofits News');
     expect(channel.link).toBe(`${BASE}/news`);
-    expect(channel.description).toBe("What the county's nonprofits are publishing, in one feed.");
+    expect(channel.description).toBe(
+      "What members publish and the coalition's own announcements, in one feed.",
+    );
+    expect(channel.description).not.toMatch(/county.s nonprofits|every nonprofit/i);
     expect(channel.language).toBe('en-us');
     expect(channel.lastBuildDate).toBe('Tue, 20 Oct 2026 16:00:00 GMT');
     expect(channel['atom:link']['@_rel']).toBe('self');

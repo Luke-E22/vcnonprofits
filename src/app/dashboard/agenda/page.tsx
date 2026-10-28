@@ -9,6 +9,8 @@ import { data } from '@/lib/data';
 import { formatDateCard, formatDateLong } from '@/lib/data/format';
 
 import { loadMemberPage } from '../_lib/member';
+import { signOnEligibility } from '../_lib/sign-on';
+import { hiddenProfileReason, profileVisibility } from '../_lib/visibility';
 import { signOn, withdrawSignOn } from './actions';
 
 export const metadata: Metadata = {
@@ -23,10 +25,17 @@ type SignOnRow = { id: string; position_id: string; signed_at: string };
 /** SPEC 5.9, word for word: what everyone without a verified organization sees instead of Sign on. */
 const CLAIM_TO_SIGN_MESSAGE = 'Claim your profile to sign on.';
 
+/** In place of Sign on for a verified organization whose profile the public cannot see. */
+const HIDDEN_PROFILE_SIGN_MESSAGE = 'Sign on is closed while your profile is hidden.';
+
 export default async function DashboardAgendaPage() {
   const page = await loadMemberPage('/dashboard/agenda');
   if (page.kind !== 'ready') return <DashboardUnavailable reason={page.kind} />;
   const { supabase, orgId, organization } = page;
+  // Sign on only for a verified organization whose profile is public, the rule the action and the
+  // position page apply: a hidden profile's signature would count without being listed.
+  const eligibility = signOnEligibility(organization);
+  const hiddenReason = hiddenProfileReason(profileVisibility(organization));
 
   const [positions, signOnsResult] = await Promise.all([
     data.listPolicyPositions(),
@@ -45,12 +54,16 @@ export default async function DashboardAgendaPage() {
 
   return (
     <div className="flex flex-col gap-space-9">
-      {!organization.verified ? (
+      {eligibility === 'not_verified' ? (
         <Notice tone="gold" title="Only verified organizations can sign the Policy Agenda.">
           <p>
             Your organization&apos;s claim is not verified yet. Once it is, a Sign on button appears
             on each open position below.
           </p>
+        </Notice>
+      ) : eligibility === 'not_public' ? (
+        <Notice tone="gold" title="Your organization cannot sign while its profile is hidden.">
+          <p>{hiddenReason} Sign on comes back once the profile is public again.</p>
         </Notice>
       ) : null}
 
@@ -141,7 +154,7 @@ export default async function DashboardAgendaPage() {
                     ? '1 organization has signed.'
                     : `${position.signOnCount} organizations have signed.`}
                 </p>
-                {organization.verified ? (
+                {eligibility === 'eligible' ? (
                   <ActionButton
                     action={signOn}
                     fields={{ position_id: position.id }}
@@ -150,6 +163,8 @@ export default async function DashboardAgendaPage() {
                     context={position.title}
                     variant="secondary"
                   />
+                ) : eligibility === 'not_public' ? (
+                  <p className="t-body-strong text-ink">{HIDDEN_PROFILE_SIGN_MESSAGE}</p>
                 ) : (
                   <p className="t-body-strong text-ink">{CLAIM_TO_SIGN_MESSAGE}</p>
                 )}

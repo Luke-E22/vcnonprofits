@@ -29,6 +29,9 @@ export interface RecordedRpc {
   kind: 'rpc';
   fn: string;
   args: unknown;
+  /** Filters and modifiers chained on the call, as on a query (a paged rpc read). */
+  filters?: FakeFilter[];
+  modifiers?: FakeFilter[];
 }
 
 export interface RecordedStorage {
@@ -72,11 +75,34 @@ const FILTER_METHODS = [
 
 const MODIFIER_METHODS = ['order', 'range', 'limit', 'single', 'maybeSingle'] as const;
 
+/**
+ * A keyset page the way PostgREST answers one: for a call ordered by id with a limit, or one
+ * asking for the ids after gt('id', x), an array of rows is sorted by id, cut after x and cut at
+ * the limit. Every other response is returned as the responder gave it, so a responder can answer
+ * each page of readAllById (src/lib/data/supabase.ts) with the whole list.
+ */
+function keysetPage(call: RecordedCall, data: unknown): unknown {
+  if (call.kind === 'storage' || !Array.isArray(data)) return data;
+  const filters = call.filters ?? [];
+  const modifiers = call.modifiers ?? [];
+  const after = filters.find((filter) => filter.method === 'gt' && filter.args[0] === 'id')
+    ?.args[1];
+  const byId = modifiers.some(
+    (modifier) => modifier.method === 'order' && modifier.args[0] === 'id',
+  );
+  const limit = modifiers.find((modifier) => modifier.method === 'limit')?.args[0];
+  if (after === undefined && !(byId && typeof limit === 'number')) return data;
+  const idOf = (row: unknown) => String((row as { id?: unknown } | null)?.id ?? '');
+  const sorted = [...data].sort((a, b) => (idOf(a) < idOf(b) ? -1 : idOf(a) > idOf(b) ? 1 : 0));
+  const kept = typeof after === 'string' ? sorted.filter((row) => idOf(row) > after) : sorted;
+  return typeof limit === 'number' ? kept.slice(0, limit) : kept;
+}
+
 function respond(responder: FakeResponder, call: RecordedCall) {
   const response = responder(call) ?? {};
   const error = response.error ?? null;
   return {
-    data: error ? null : (response.data ?? null),
+    data: error ? null : keysetPage(call, response.data ?? null),
     error,
     count: response.count ?? null,
     status: response.status ?? (error ? 400 : 200),
@@ -184,8 +210,8 @@ export function fakeSupabase(responder: FakeResponder = () => undefined): FakeSu
       return new FakeQuery(table, calls, responder);
     },
     rpc(fn: string, args?: unknown) {
-      const call: RecordedRpc = { kind: 'rpc', fn, args };
-      return {
+      const call: RecordedRpc = { kind: 'rpc', fn, args, filters: [], modifiers: [] };
+      const builder: Record<string, unknown> = {
         then<TResult1, TResult2 = never>(
           onFulfilled?: (value: ReturnType<typeof respond>) => TResult1 | PromiseLike<TResult1>,
           onRejected?: (reason: unknown) => TResult2 | PromiseLike<TResult2>,
@@ -194,6 +220,19 @@ export function fakeSupabase(responder: FakeResponder = () => undefined): FakeSu
           return Promise.resolve(respond(responder, call)).then(onFulfilled, onRejected);
         },
       };
+      for (const method of FILTER_METHODS) {
+        builder[method] = (...methodArgs: unknown[]) => {
+          call.filters?.push({ method, args: methodArgs });
+          return builder;
+        };
+      }
+      for (const method of MODIFIER_METHODS) {
+        builder[method] = (...methodArgs: unknown[]) => {
+          call.modifiers?.push({ method, args: methodArgs });
+          return builder;
+        };
+      }
+      return builder;
     },
     storage: {
       from(bucket: string) {

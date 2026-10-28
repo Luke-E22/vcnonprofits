@@ -130,6 +130,31 @@ describe('MembershipSummary', () => {
     expect(screen.queryByRole('button', { name: 'Manage billing' })).toBeNull();
   });
 
+  it('shows a founding comp an admin ended as ended, with no Featured tag and the join card', () => {
+    const view = describeMembership(
+      membership({
+        tier: 'founding',
+        status: 'canceled',
+        posts_per_year: null,
+        featured_addon: true,
+        stripe_customer_id: null,
+        stripe_subscription_id: null,
+        current_period_end: null,
+      }),
+      NOW,
+    );
+    render(<MembershipSummary view={view} billing={billing} />);
+    expect(screen.getByText('Founding partner')).toBeInTheDocument();
+    expect(screen.getByText('Ended')).toBeInTheDocument();
+    expect(screen.queryByText('Featured')).toBeNull();
+    expect(screen.queryByText(/Founding partners hold every membership benefit/)).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Your membership has ended' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'See membership plans' })).toHaveAttribute(
+      'href',
+      '/join',
+    );
+  });
+
   it('shows an active plan with Featured, its renewal date and Manage billing', () => {
     render(
       <MembershipSummary

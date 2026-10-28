@@ -27,6 +27,12 @@ import { profileVisibility } from '../_lib/visibility';
 
 const RSS_PATH = '/dashboard/rss';
 const PREVIEW_ITEMS = 3;
+/**
+ * The rss_feeds column that keeps the feed server's Last-Modified for the hourly import
+ * (src/app/api/cron/rss/import-feeds.ts). The feed is read with every column, so the row carries
+ * it once the migration that adds it has run; before then it is neither read nor written.
+ */
+const LAST_MODIFIED_COLUMN = 'last_modified';
 
 type FeedUrlResult = { ok: true; url: string } | { ok: false; state: ActionState };
 
@@ -82,7 +88,7 @@ export async function saveFeed(_previous: ActionState, formData: FormData): Prom
 
   const { data: feeds, error: readError } = await supabase
     .from('rss_feeds')
-    .select('id, url')
+    .select('*')
     .eq('org_id', orgId)
     .order('created_at', { ascending: true })
     .limit(1);
@@ -92,11 +98,15 @@ export async function saveFeed(_previous: ActionState, formData: FormData): Prom
   if (existing) {
     // Every save starts the feed over: no failure streak, no last status and never fetched, so a
     // paused feed resumes, the next hourly run takes it first, and the 90 day first-import window
-    // applies (isFirstImport). A new address also drops the old ETag, which belongs to the old
-    // feed; the same address keeps it, and dedupe on rss_guid keeps stored items from coming in
-    // twice.
+    // applies (isFirstImport). A new address also drops the old ETag and Last-Modified, which
+    // belong to the old feed's server; the same address keeps them, and dedupe on rss_guid keeps
+    // stored items from coming in twice.
     const reset = { error_count: 0, last_status: null, last_fetched_at: null };
-    const update = existing.url === url ? reset : { ...reset, url, etag: null };
+    const validators = {
+      etag: null,
+      ...(LAST_MODIFIED_COLUMN in existing ? { [LAST_MODIFIED_COLUMN]: null } : {}),
+    };
+    const update = existing.url === url ? reset : { ...reset, url, ...validators };
     const { error } = await supabase
       .from('rss_feeds')
       .update(update)

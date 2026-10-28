@@ -25,6 +25,7 @@ vi.mock('@/lib/data', () => ({
 import { FixtureDataSource, type NewsFixtureRow } from '@/lib/data/fixtures';
 import { makeOrganization } from '@/lib/data/test-helpers';
 
+import { FEED_DESCRIPTION } from './feed.xml/news-feed';
 import NewsPage, { metadata } from './page';
 
 afterEach(cleanup);
@@ -126,7 +127,15 @@ beforeEach(() => {
 describe('/news', () => {
   it('has the News title and description', () => {
     expect(metadata.title).toBe('News');
-    expect(metadata.description).toBe("What the county's nonprofits are publishing, in one feed.");
+    expect(metadata.description).toBe(
+      "What members publish and the coalition's own announcements, in one feed.",
+    );
+  });
+
+  it('describes the feed as what members and the coalition publish, never every county nonprofit', () => {
+    // Only members in good standing and the coalition post or import stories (SPEC 1, 9).
+    expect(metadata.description).toBe(FEED_DESCRIPTION);
+    expect(metadata.description).not.toMatch(/county.s nonprofits|every nonprofit/i);
   });
 
   it('renders one h1, the lead, the RSS link and every published story newest first', async () => {
@@ -134,7 +143,7 @@ describe('/news', () => {
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
     expect(screen.getByRole('heading', { level: 1, name: 'News' })).toBeInTheDocument();
     expect(
-      screen.getByText("What the county's nonprofits are publishing, in one feed."),
+      screen.getByText("What members publish and the coalition's own announcements, in one feed."),
     ).toBeInTheDocument();
     const rss = screen.getByRole('link', { name: 'Subscribe by RSS' });
     expect(rss).toHaveAttribute('href', '/news/feed.xml');

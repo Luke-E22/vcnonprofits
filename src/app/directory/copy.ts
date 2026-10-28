@@ -1,8 +1,19 @@
-// The Directory's count line and its source caption (SPEC 5.4; BRAND.md: every number names its
-// source). Pure, so the page and its tests share them.
+// The Directory's lead, description, count line and source caption (SPEC 5.4; BRAND.md: every
+// number names its source). Pure, so the page and its tests share them.
 
 import { formatCount } from '@/lib/data/format';
 import { BMF_SOURCE_NAME } from '@/lib/irs/summary';
+
+// Never "every nonprofit in the county": the Directory holds what the IRS import kept (subsections
+// 03, 04 and 06, active organizations only), as home, About and /terms already say.
+
+/** The PageHeader lead on /directory. */
+export const DIRECTORY_LEAD =
+  'Nonprofits across the county, drawn from public IRS records, in one place. Look up an organization by name, city or EIN, or find your own and claim it.';
+
+/** The meta, Open Graph and Twitter description of /directory. */
+export const DIRECTORY_DESCRIPTION =
+  'Nonprofits across Ventura County, drawn from public IRS records, in one place. Search by name, city or EIN and narrow the list by cause area, city, size and verified profiles.';
 
 /** "3,855 organizations" for the whole Directory, "42 organizations match" for a search or filter. */
 export function countLine(total: number, narrowed: boolean): string {

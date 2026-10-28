@@ -2,7 +2,13 @@ import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BMF_FILE_NAME, BMF_META_FILE_NAME, asOfFromDate, ensureBmfFile } from './download';
+import {
+  BMF_FILE_NAME,
+  BMF_META_FILE_NAME,
+  DOWNLOAD_TIMEOUT_MS,
+  asOfFromDate,
+  ensureBmfFile,
+} from './download';
 
 const CSV = 'EIN,NAME,CITY,STATE,ZIP\n392204612,STARTUP VENTURA,VENTURA,CA,93003\n';
 const LAST_MODIFIED = 'Thu, 15 Oct 2026 10:00:00 GMT';
@@ -136,6 +142,45 @@ describe('ensureBmfFile', () => {
       /connection reset/,
     );
     expect(await readdir(cacheDir)).toEqual([]);
+  });
+
+  it('stops a download whose body stalls, removes the temporary file and says why', async () => {
+    // irs.gov answers, sends the header line and then nothing more: without a deadline the run
+    // would wait until the platform killed it, leaving no import_logs row.
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('EIN,NAME,CITY,STATE,ZIP\n'));
+      },
+    });
+    const fetchImpl = vi.fn(
+      async () => new Response(body, { status: 200 }),
+    ) as unknown as typeof fetch;
+    await expect(
+      ensureBmfFile({ cacheDir, fetchImpl, now: () => NOW, timeoutMs: 50 }),
+    ).rejects.toThrow(/took longer than 50 ms and was stopped/);
+    expect(await readdir(cacheDir)).toEqual([]);
+  });
+
+  it('stops a download that never answers, through the signal it hands to fetch', async () => {
+    const fetchImpl = vi.fn(
+      (_url: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        }),
+    ) as unknown as typeof fetch;
+    await expect(
+      ensureBmfFile({ cacheDir, fetchImpl, now: () => NOW, timeoutMs: 50 }),
+    ).rejects.toThrow(/took longer than 50 ms/);
+    expect(await readdir(cacheDir)).toEqual([]);
+  });
+
+  it('gives the download a deadline well inside the 300 second function limit', async () => {
+    expect(DOWNLOAD_TIMEOUT_MS).toBeLessThanOrEqual(150_000);
+    const fetchImpl = fakeFetch();
+    await ensureBmfFile({ cacheDir, fetchImpl, now: () => NOW });
+    const init = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1] as RequestInit;
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(init.signal?.aborted).toBe(false);
   });
 
   it('keeps the previous file when a fresh download fails', async () => {

@@ -5,6 +5,18 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import { CAUSE_AREAS, NEWS_CATEGORIES } from '@/data/cause-areas';
+import { domainsMatch } from '@/lib/claims/domain';
+import { ESTABLISHED_REVENUE_THRESHOLD, sizeFromRevenue } from '@/lib/match/vectors';
+import { ELLIPSIS, EXCERPT_MAX_LENGTH, excerptFromMarkdown } from '@/lib/news/excerpt';
+import {
+  MEMBER_EDITABLE_ORGANIZATION_COLUMNS,
+  MEMBER_NEWS_UPDATE_COLUMNS,
+  MEMBER_PINNED_VECTOR_KEYS,
+  RSS_FEED_MEMBER_RESET,
+  UNIQUE_VIOLATION,
+} from '@/lib/supabase/types';
+
 const SUPABASE_DIR = __dirname;
 const MIGRATIONS_DIR = join(SUPABASE_DIR, 'migrations');
 const TYPES_PATH = join(SUPABASE_DIR, '..', 'src', 'lib', 'supabase', 'database.types.ts');
@@ -85,7 +97,7 @@ function policyDefinition(sql: string, policy: string, table: string): string {
 const PURE_JOIN_TABLES = new Set<string>([]);
 
 describe('migration files', () => {
-  it('are the eight expected files in order', () => {
+  it('are the ten expected files in order', () => {
     expect(migrationFiles).toEqual([
       '20261027000100_extensions.sql',
       '20261027000200_tables.sql',
@@ -95,7 +107,14 @@ describe('migration files', () => {
       '20261027000600_revenue_source.sql',
       '20261027000700_verified_at.sql',
       '20261028000100_integration.sql',
+      '20261028000200_search_cause_labels.sql',
+      '20261028000300_member_write_guards.sql',
     ]);
+  });
+
+  it('are each listed in apply order in supabase/README.md', () => {
+    const listed = [...readme.matchAll(/^\d+\. `(\d{14}_\w+\.sql)`$/gm)].map((m) => m[1]);
+    expect(listed).toEqual(migrationFiles);
   });
 
   it('recreate a policy only after dropping it, so every name is defined once at the end', () => {
@@ -657,6 +676,458 @@ describe('20261028000100_integration.sql', () => {
     // Same signatures, so the 0400 grants carry over; match_candidates stays service role only.
     expect(integration).not.toMatch(/grant execute on function public\.match_candidates/);
     expect(integration).not.toMatch(/grant execute on function public\.organization_by_slug/);
+  });
+});
+
+describe('20261028000200_search_cause_labels.sql', () => {
+  const labels = migrations[8].sql;
+
+  it('lists the ten cause areas with the labels src/data/cause-areas.ts shows, in order', () => {
+    const fn = lastFunctionDefinition(allSql, 'cause_areas');
+    expect(labels).toContain(fn);
+    expect(fn).toMatch(/returns table \(key text, label text\)\nlanguage sql\nimmutable\n/);
+    const pairs = [...fn.matchAll(/\('(\w+)', '([^']+)'\)/g)].map((m) => ({
+      key: m[1],
+      label: m[2],
+    }));
+    expect(pairs).toEqual(CAUSE_AREAS.map(({ key, label }) => ({ key, label })));
+  });
+
+  it('joins the labels of a cause_areas array in order with an immutable function', () => {
+    const fn = lastFunctionDefinition(allSql, 'cause_area_labels');
+    expect(fn).toMatch(/\nimmutable\nstrict\nparallel safe\n/);
+    expect(fn).toMatch(/string_agg\(c\.label, ' ' order by u\.ord\)/);
+    expect(fn).toMatch(/from unnest\(keys\) with ordinality as u \(key, ord\)/);
+    expect(fn).toMatch(/join public\.cause_areas\(\) as c on c\.key = u\.key/);
+  });
+
+  it('rebuilds search_tsv so the cause section indexes the keys and their labels', () => {
+    const drop = labels.indexOf('alter table public.organizations drop column search_tsv;');
+    const add = labels.indexOf('add column search_tsv tsvector generated always as (');
+    const index = labels.indexOf(
+      'create index organizations_search_tsv_idx on public.organizations using gin (search_tsv);',
+    );
+    expect(labels.indexOf('create or replace function public.cause_area_labels')).toBeLessThan(
+      drop,
+    );
+    expect(drop).toBeGreaterThan(0);
+    expect(add).toBeGreaterThan(drop);
+    expect(index).toBeGreaterThan(add);
+    const expression = labels.slice(add, labels.indexOf(') stored;', add));
+    // Name, mission and city keep their weights.
+    expect(expression).toMatch(/setweight\(to_tsvector\('english', coalesce\(name, ''\)\), 'A'\)/);
+    expect(expression).toMatch(
+      /setweight\(to_tsvector\('english', coalesce\(mission, ''\)\), 'B'\)/,
+    );
+    expect(expression).toMatch(
+      /setweight\(to_tsvector\('english', coalesce\(city_normalized, ''\)\), 'C'\)/,
+    );
+    expect(expression).toMatch(
+      /coalesce\(public\.immutable_array_to_string\(cause_areas, ' '\), ''\)\s+\|\| ' '\s+\|\| coalesce\(public\.cause_area_labels\(cause_areas\), ''\)\s+\),\s+'C'/,
+    );
+  });
+
+  it('gives a search for "food", "housing" or "crisis" words only the label carries', () => {
+    const basicNeeds = CAUSE_AREAS.find((c) => c.key === 'basic_needs');
+    for (const word of ['food', 'housing', 'crisis']) {
+      expect(basicNeeds?.label.toLowerCase().split(/\W+/)).toContain(word);
+      expect(basicNeeds?.key).not.toContain(word);
+    }
+  });
+});
+
+describe('20261028000300_member_write_guards.sql', () => {
+  const guards = migrations[9].sql;
+  /** The file without its comments, for assertions about what it runs. */
+  const statements = guards.replace(/--.*$/gm, '');
+
+  it("answers membership standing and the posting count only about the caller's own organization", () => {
+    for (const fn of ['membership_in_good_standing', 'news_quota_used']) {
+      const definition = lastFunctionDefinition(allSql, fn);
+      expect(guards, fn).toContain(definition);
+      expect(definition, fn).toMatch(/\nstable\nsecurity definer\nset search_path = public\n/);
+      expect(definition, fn).toMatch(
+        new RegExp(
+          `auth\\.uid\\(\\) is null\\s+or coalesce\\(${fn}\\.org_id = public\\.my_org_id\\(\\), false\\)\\s+or public\\.is_admin\\(\\)`,
+        ),
+      );
+    }
+    // The rules themselves are unchanged.
+    const standing = lastFunctionDefinition(allSql, 'membership_in_good_standing');
+    expect(standing).toMatch(/m\.status in \('active', 'trialing', 'comped'\)/);
+    expect(standing).toMatch(
+      /m\.status = 'past_due' and m\.status_changed_at >= now\(\) - interval '14 days'/,
+    );
+    const quota = lastFunctionDefinition(allSql, 'news_quota_used');
+    expect(quota).toMatch(
+      /where c\.allowed\s+and n\.org_id = news_quota_used\.org_id\s+and n\.source = 'member'\s+and n\.status <> 'draft'\s+and n\.published_at >= w\.starts_at;/,
+    );
+    // Same signatures, so the authenticated grant the news_items policies need carries over.
+    expect(statements).not.toMatch(
+      /(revoke|grant) execute on function public\.(membership_in_good_standing|news_quota_used)/,
+    );
+  });
+
+  it('runs featured_membership_active for the service role only', () => {
+    const revoke =
+      'revoke execute on function public.featured_membership_active(uuid) from authenticated;';
+    expect(guards).toContain(revoke);
+    expect(allSql.slice(allSql.indexOf(revoke))).not.toMatch(
+      /grant execute on function public\.featured_membership_active/,
+    );
+  });
+
+  it('keeps giving.money at 1 and the size keys as seeded on a member write to match_vector', () => {
+    const guard = lastFunctionDefinition(allSql, 'organizations_guard_member_update');
+    expect(guards).toContain(guard);
+    // The 0300 rules stand: the same editable columns, and Donor Match is an opt-out only.
+    const editable = guard.match(/editable text\[\] := array\[([\s\S]*?)\];/)?.[1] ?? '';
+    expect([...editable.matchAll(/'(\w+)'/g)].map((m) => m[1])).toEqual([
+      ...MEMBER_EDITABLE_ORGANIZATION_COLUMNS,
+      'updated_at',
+      'search_tsv',
+    ]);
+    expect(guard).toMatch(/if auth\.uid\(\) is null or public\.is_admin\(\) then\s+return new;/);
+    expect(guard).toMatch(
+      /if new\.donor_match_eligible and not old\.donor_match_eligible then\s+raise exception 'Only an admin can add an organization to Donor Match'/,
+    );
+    // The three keys, written back on every member change to match_vector.
+    const pinned =
+      guard.match(
+        /new\.match_vector := new\.match_vector \|\| jsonb_build_object\(([\s\S]*?)\);/,
+      )?.[1] ?? '';
+    expect([...pinned.matchAll(/'([\w.]+)',/g)].map((m) => m[1])).toEqual([
+      ...MEMBER_PINNED_VECTOR_KEYS,
+    ]);
+    expect(pinned).toMatch(/'giving\.money', 1,/);
+    expect(guard).toMatch(/if jsonb_typeof\(new\.match_vector\) <> 'object' then/);
+    // The stored size wins, as in vectorFromSliders; without one, sizeFromRevenue's seed rule.
+    expect(guard).toMatch(
+      /if jsonb_typeof\(old\.match_vector -> 'size\.small'\) = 'number'\s+and jsonb_typeof\(old\.match_vector -> 'size\.established'\) = 'number'\s+then\s+v_small := old\.match_vector -> 'size\.small';\s+v_established := old\.match_vector -> 'size\.established';/,
+    );
+    expect(sizeFromRevenue(null)).toEqual({ 'size.small': 0.5, 'size.established': 0.5 });
+    expect(guard).toMatch(
+      /elsif old\.revenue_amount is null then\s+v_small := to_jsonb\(0\.5\);\s+v_established := to_jsonb\(0\.5\);/,
+    );
+    expect(sizeFromRevenue(ESTABLISHED_REVENUE_THRESHOLD - 1)).toEqual({
+      'size.small': 1,
+      'size.established': 0,
+    });
+    expect(guard).toMatch(
+      new RegExp(
+        `elsif old\\.revenue_amount < ${ESTABLISHED_REVENUE_THRESHOLD} then\\s+v_small := to_jsonb\\(1\\);\\s+v_established := to_jsonb\\(0\\);`,
+      ),
+    );
+    expect(sizeFromRevenue(ESTABLISHED_REVENUE_THRESHOLD)).toEqual({
+      'size.small': 0,
+      'size.established': 1,
+    });
+    expect(guard).toMatch(/else\s+v_small := to_jsonb\(0\);\s+v_established := to_jsonb\(1\);/);
+  });
+
+  it('lets an email domain claim in only with the domain and a document claim only with its document', () => {
+    const drop = guards.indexOf('drop policy org_claims_own_insert on public.org_claims;');
+    expect(drop).toBeGreaterThan(0);
+    expect(drop).toBeLessThan(guards.indexOf('create policy org_claims_own_insert'));
+    const policy = policyDefinition(guards, 'org_claims_own_insert', 'org_claims');
+    expect(policy).toMatch(/for insert to authenticated/);
+    expect(policy).toMatch(
+      /user_id = auth\.uid\(\)\s+and status = 'pending'\s+and reviewed_by is null\s+and reviewed_at is null/,
+    );
+    expect(policy).toMatch(
+      /method = 'document'\s+and evidence_path is not null\s+and split_part\(evidence_path, '\/', 1\) = auth\.uid\(\)::text\s+and lower\(split_part\(evidence_path, '\/', 2\)\) = org_id::text/,
+    );
+    expect(policy).toMatch(
+      /method = 'email_domain'\s+and evidence_path is null\s+and public\.claim_email_domain_matches\(org_id\)/,
+    );
+    // The address comes from the confirmed auth user, never from profiles.email or the request.
+    const fn = lastFunctionDefinition(allSql, 'claim_email_domain_matches');
+    expect(fn).toMatch(/\nstable\nsecurity definer\nset search_path = public\n/);
+    expect(fn).toMatch(
+      /from auth\.users u\s+where u\.id = auth\.uid\(\)\s+and u\.email_confirmed_at is not null;/,
+    );
+    expect(fn).not.toMatch(/profiles|request\.jwt/);
+    expect(guards).toMatch(
+      /revoke execute on function public\.claim_email_domain_matches\(uuid\) from anon;/,
+    );
+    expect(guards).toMatch(
+      /grant execute on function public\.claim_email_domain_matches\(uuid\) to authenticated, service_role;/,
+    );
+  });
+
+  it('accepts every address the claim page matches by domain and refuses unrelated ones', () => {
+    // claim_email_domain_matches step for step, so the claim page's own matches (domainsMatch in
+    // src/lib/claims/domain.ts) are checked against the database's test.
+    const sqlRule = (email: string, website: string | null): boolean => {
+      const address = email.trim().toLowerCase();
+      if (!address.includes('@')) return false;
+      const mail = address.replace(/^.*@/, '').replace(/\.+$/, '');
+      let site = (website ?? '').trim().toLowerCase();
+      site = site.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+      site = site.replace(/^[/\\]+/, '');
+      site = site.replace(/[/?#\\].*$/, '');
+      site = site.replace(/^.*@/, '');
+      site = site.replace(/:[0-9]*$/, '');
+      site = site.replace(/\.+$/, '');
+      if (site.startsWith('www.')) site = site.slice('www.'.length);
+      if (!/^[^.]+(\.[^.]+)+$/.test(site)) return false;
+      return mail === site || mail.endsWith(`.${site}`);
+    };
+    const fn = lastFunctionDefinition(allSql, 'claim_email_domain_matches');
+    for (const step of [
+      `regexp_replace(coalesce(v_site, ''), '^[a-z][a-z0-9+.-]*://', '')`,
+      `regexp_replace(v_site, '^[/\\\\]+', '')`,
+      `regexp_replace(v_site, '[/?#\\\\].*$', '')`,
+      `regexp_replace(v_site, '^.*@', '')`,
+      `regexp_replace(v_site, ':[0-9]*$', '')`,
+      `rtrim(v_site, '.')`,
+      `if v_site like 'www.%' then`,
+      `if v_site !~ '^[^.]+(\\.[^.]+)+$' then`,
+      `return v_mail = v_site or right(v_mail, char_length(v_site) + 1) = '.' || v_site;`,
+    ]) {
+      expect(fn).toContain(step);
+    }
+
+    const matched: Array<[string, string]> = [
+      ['jane@venturafoodbank.org', 'https://www.venturafoodbank.org/about'],
+      ['JANE@VENTURAFOODBANK.ORG', 'venturafoodbank.org'],
+      ['jane@staff.venturafoodbank.org', 'http://venturafoodbank.org'],
+      ['jane@venturafoodbank.org', 'https://www.venturafoodbank.org/about/us?x=1#top'],
+      ['jane@venturafoodbank.org', 'http://venturafoodbank.org:8080'],
+      ['jane@venturafoodbank.org', 'www.VenturaFoodBank.ORG'],
+      ['jane@venturafoodbank.org', '  https://venturafoodbank.org.  '],
+      ['jane@foodbank.org.uk', 'https://www.foodbank.org.uk'],
+      ['jane@mail.foodbank.org.uk', 'https://foodbank.org.uk/about'],
+      ['jane@venturafoodbank.us', 'https://www.venturafoodbank.us'],
+      ['"odd@name"@example.org', 'example.org'],
+      ['jane@edu-foundation.org', 'https://www.edu-foundation.org'],
+    ];
+    for (const [email, website] of matched) {
+      expect(domainsMatch(email, website), `${email} ${website}`).toBe(true);
+      expect(sqlRule(email, website), `${email} ${website}`).toBe(true);
+    }
+    const unrelated: Array<[string, string | null]> = [
+      ['jane@gmail.com', 'https://venturafoodbank.org'],
+      ['jane@venturafoodbank.com', 'https://venturafoodbank.org'],
+      ['jane@notventurafoodbank.org', 'venturafoodbank.org'],
+      ['jane@venturafoodbank.org.evil.com', 'venturafoodbank.org'],
+      ['jane@other.org.uk', 'https://foodbank.org.uk'],
+      ['jane@venturafoodbank.org', null],
+      ['jane@venturafoodbank.org', ''],
+      ['jane@venturafoodbank.org', 'localhost'],
+    ];
+    for (const [email, website] of unrelated) {
+      expect(sqlRule(email, website), `${email} ${website}`).toBe(false);
+    }
+  });
+
+  it('keeps one RSS feed per organization for a member and the fetch columns with the import', () => {
+    expect(guards).toMatch(
+      /create trigger rss_feeds_guard_member_write\s+before insert or update on public\.rss_feeds\s+for each row execute function public\.rss_feeds_guard_member_write\(\);/,
+    );
+    const fn = lastFunctionDefinition(allSql, 'rss_feeds_guard_member_write');
+    expect(fn).toMatch(/if auth\.uid\(\) is null or public\.is_admin\(\) then\s+return new;/);
+    expect(fn).toMatch(/if new\.url !~\* '\^https\?:\/\/' then/);
+    // One feed: concurrent saves for one organization take turns, then the count is read.
+    expect(fn).toMatch(
+      /perform pg_advisory_xact_lock\(hashtextextended\('public\.rss_feeds:' \|\| new\.org_id::text, 0\)\);\s+if exists \(select 1 from public\.rss_feeds f where f\.org_id = new\.org_id\) then/,
+    );
+    expect(fn).toContain(`using errcode = '${UNIQUE_VIOLATION}'`);
+    // A new feed arrives unfetched.
+    expect(fn).toMatch(
+      /if new\.last_fetched_at is not null\s+or new\.last_status is not null\s+or new\.etag is not null\s+or new\.error_count <> 0/,
+    );
+    // An update changes only the address and the fetch columns, and those only to the dashboard's
+    // reset (RSS_FEED_MEMBER_RESET), with the ETag cleared only beside a new address.
+    const columns = fn.match(/v_member_columns constant text\[\] := array\[([\s\S]*?)\];/)?.[1];
+    expect([...(columns ?? '').matchAll(/'(\w+)'/g)].map((m) => m[1])).toEqual([
+      'url',
+      ...Object.keys(RSS_FEED_MEMBER_RESET),
+      'etag',
+      'updated_at',
+    ]);
+    for (const [column, value] of Object.entries(RSS_FEED_MEMBER_RESET)) {
+      const changed = `new\\.${column} is distinct from old\\.${column} and new\\.${column}`;
+      expect(fn, column).toMatch(
+        new RegExp(value === null ? `${changed} is not null` : `${changed} <> ${value}`),
+      );
+    }
+    expect(fn).toMatch(
+      /new\.etag is distinct from old\.etag\s+and \(new\.etag is not null or new\.url is not distinct from old\.url\)/,
+    );
+    // No unique constraint: an admin merge moves feeds through the service role and may leave two.
+    expect(statements).not.toMatch(
+      /unique \(org_id\)|create unique index \w+ on public\.rss_feeds/,
+    );
+  });
+
+  it('holds a member story to a cause area label, no link out and an excerpt from its body', () => {
+    expect(guards).toMatch(
+      /create trigger news_items_guard_member_columns\s+before insert or update on public\.news_items\s+for each row execute function public\.news_items_guard_member_columns\(\);/,
+    );
+    // Triggers fire in name order, so this guard runs before the quota and moderation guards.
+    const newsTriggers = [...allSql.matchAll(/create trigger (news_items_guard_\w+)/g)].map(
+      (m) => m[1],
+    );
+    expect([...newsTriggers].sort()[0]).toBe('news_items_guard_member_columns');
+    const fn = lastFunctionDefinition(allSql, 'news_items_guard_member_columns');
+    expect(fn).toMatch(/if auth\.uid\(\) is null or public\.is_admin\(\) then\s+return new;/);
+    // After the insert, a member changes status and published_at only.
+    const columns = fn.match(/v_member_columns constant text\[\] := array\[([^\]]*)\];/)?.[1];
+    expect([...(columns ?? '').matchAll(/'(\w+)'/g)].map((m) => m[1])).toEqual([
+      ...MEMBER_NEWS_UPDATE_COLUMNS,
+      'moderated',
+      'updated_at',
+    ]);
+    expect(fn).toMatch(
+      /if tg_op = 'UPDATE' then\s+if \(to_jsonb\(new\) - v_member_columns\) is distinct from \(to_jsonb\(old\) - v_member_columns\) then/,
+    );
+    expect(fn).toMatch(
+      /if new\.external or new\.url is not null or new\.rss_guid is not null then/,
+    );
+    // The ten labels the compose form offers (MEMBER_NEWS_CATEGORIES), never Coalition.
+    expect(fn).toMatch(
+      /new\.category is null\s+or not exists \(select 1 from public\.cause_areas\(\) c where c\.label = new\.category\)/,
+    );
+    expect(NEWS_CATEGORIES.filter((category) => category !== 'Coalition')).toEqual(
+      CAUSE_AREAS.map((c) => c.label),
+    );
+    expect(fn).toMatch(new RegExp(`char_length\\(new\\.excerpt\\) > ${EXCERPT_MAX_LENGTH}`));
+    expect(fn).toMatch(/v_ellipsis constant text := chr\((\d+)\);/);
+    expect(Number(fn.match(/v_ellipsis constant text := chr\((\d+)\);/)?.[1])).toBe(
+      ELLIPSIS.codePointAt(0),
+    );
+  });
+
+  /** The guard's whitespace class, read from the chr() list in the SQL. */
+  function guardSpaceCodePoints(): Set<number> {
+    const fn = lastFunctionDefinition(allSql, 'news_items_guard_member_columns');
+    const definition = fn.match(/v_space constant text := '\['([\s\S]*?)\|\| '\]';/)?.[1] ?? '';
+    const tokens = [...definition.matchAll(/chr\((\d+)\)|'-'/g)].map((m) =>
+      m[1] === undefined ? '-' : Number(m[1]),
+    );
+    const points = new Set<number>();
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i];
+      if (token === '-') continue;
+      if (tokens[i + 1] === '-' && typeof tokens[i + 2] === 'number') {
+        for (let cp = token; cp <= (tokens[i + 2] as number); cp += 1) points.add(cp);
+        i += 2;
+      } else {
+        points.add(token);
+      }
+    }
+    return points;
+  }
+
+  it("collapses the same whitespace as JavaScript's \\s, which excerptFromMarkdown collapses", () => {
+    const points = guardSpaceCodePoints();
+    expect(points.size).toBeGreaterThan(20);
+    const differ: string[] = [];
+    for (let cp = 0; cp <= 0x10ffff; cp += 1) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      if (points.has(cp) !== /\s/.test(String.fromCodePoint(cp)))
+        differ.push(`U+${cp.toString(16)}`);
+    }
+    expect(differ).toEqual([]);
+  });
+
+  it('accepts every excerpt excerptFromMarkdown makes and refuses text the body does not carry', () => {
+    // The guard's excerpt test step for step, so excerptFromMarkdown, which the News tab uses, is
+    // checked against what the database accepts.
+    const points = guardSpaceCodePoints();
+    const strip = (text: string) =>
+      [...text].filter((ch) => !points.has(ch.codePointAt(0) ?? -1)).join('');
+    const sqlRule = (body: string, excerpt: string | null): boolean => {
+      let drawn = strip(excerpt ?? '');
+      if (drawn === '' || [...(excerpt ?? '')].length > EXCERPT_MAX_LENGTH) return false;
+      if (drawn.endsWith(ELLIPSIS)) drawn = drawn.slice(0, -ELLIPSIS.length);
+      const text = strip(body);
+      let at = 0;
+      for (const ch of drawn) {
+        const found = text.indexOf(ch, at);
+        if (found === -1) return false;
+        at = found + ch.length;
+      }
+      return true;
+    };
+
+    const long = Array.from({ length: 90 }, (_, i) => `word${i}`).join(' ');
+    const bodies = [
+      'Plain first paragraph.\n\nSecond paragraph.',
+      '# Heading\n\nWe opened a **second** warehouse in [Oxnard](https://example.org/oxnard) on `Monday`.',
+      'Title\n=====\n\nAfter a setext heading, the _first_ real paragraph.',
+      '- one item\n- [x] a done task\n\n> quoted text',
+      '![a photo](https://example.org/a.png)\n\nText after an image, with <b>bold</b> HTML and <https://example.org>.',
+      '```\nconst skipped = true;\n```\n\nText after a fenced block, with [a ref][1].\n\n[1]: https://example.org',
+      'Escapes: opens \\*today\\* and keeps \\_this\\_ and un**believ**able.',
+      'Food bank opens today.\r\n\r\nSecond line.',
+      long,
+      `${'x'.repeat(300)} tail`,
+      `${'.'.repeat(300)}`,
+      'Ends with a real ellipsis…',
+      'Café au lait, über and 日本 with an emoji \u{1f600} in the text.',
+      '***\n\n---\n\nAfter two rules.',
+      '1. First step\n2. Second step\n\nAfter the list.',
+    ];
+    let checked = 0;
+    for (const body of bodies) {
+      const excerpt = excerptFromMarkdown(body);
+      if (!excerpt) continue;
+      expect(sqlRule(body, excerpt), JSON.stringify({ body, excerpt })).toBe(true);
+      checked += 1;
+    }
+    expect(checked).toBeGreaterThan(12);
+
+    // The same over generated markdown, from a fixed seed so a failure repeats.
+    const pieces = [
+      'word',
+      'Ventura',
+      '**bold**',
+      '_em_',
+      '*star*',
+      '`code`',
+      '[link](https://example.org/x)',
+      '![img](https://example.org/i.png)',
+      '<i>tag</i>',
+      '\\*',
+      '~~gone~~',
+      '&amp;',
+      ' ',
+      '…',
+      '#',
+      '>',
+      '-',
+      '1.',
+      '\n',
+      '\n\n',
+      '```\nfenced\n```',
+      'café',
+      '...',
+      ',',
+    ];
+    let seed = 20261028;
+    const next = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    for (let run = 0; run < 400; run += 1) {
+      const length = 1 + Math.floor(next() * 120);
+      const body = Array.from(
+        { length },
+        () => pieces[Math.floor(next() * pieces.length)] + (next() < 0.7 ? ' ' : ''),
+      ).join('');
+      const excerpt = excerptFromMarkdown(body);
+      if (!excerpt) continue;
+      expect(sqlRule(body, excerpt), JSON.stringify({ body, excerpt })).toBe(true);
+    }
+
+    // What a member cannot write.
+    expect(sqlRule('Our annual gala is on Friday.', 'The county endorsed us.')).toBe(false);
+    expect(sqlRule('Body.', null)).toBe(false);
+    expect(sqlRule('Body.', '   ')).toBe(false);
+    expect(sqlRule(long, long.slice(0, EXCERPT_MAX_LENGTH + 1))).toBe(false);
+    expect(sqlRule('Short body.', 'Short body. And more.')).toBe(false);
   });
 });
 

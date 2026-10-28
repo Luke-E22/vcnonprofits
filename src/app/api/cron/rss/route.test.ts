@@ -14,6 +14,17 @@ vi.mock('@/lib/email', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/email')>();
   return { ...actual, sendEmail: mocks.sendEmail };
 });
+// fetchFeed's default transport opens its own sockets over node:http and node:https, which the
+// fetch stub below cannot reach. Route it through globalThis.fetch so the stub answers instead;
+// the host lookup above still runs first, so the private-address refusal stays exercised.
+vi.mock('@/lib/rss/fetch', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/rss/fetch')>();
+  return {
+    ...actual,
+    fetchFeed: (url: string, options: Parameters<typeof actual.fetchFeed>[1] = {}) =>
+      actual.fetchFeed(url, { fetch: (input, init) => globalThis.fetch(input, init), ...options }),
+  };
+});
 
 import type { AdminSupabaseClient } from '@/lib/supabase/admin';
 
@@ -22,6 +33,7 @@ import {
   RSS_CONFLICT_COLUMNS,
   hasPublicProfile,
   ifModifiedSince,
+  lastModifiedUpdate,
   runRssImport,
   toMemberFeed,
 } from './import-feeds';
@@ -271,6 +283,7 @@ function membership(orgId: string, status: string, changedDaysAgo = 30): Row {
   };
 }
 
+/** An rss_feeds row as it reads once rss_feeds has its last_modified column. */
 function feed(extra: Row = {}): Row {
   return {
     id: FEED_ID,
@@ -279,6 +292,7 @@ function feed(extra: Row = {}): Row {
     last_fetched_at: null,
     last_status: null,
     etag: null,
+    last_modified: null,
     error_count: 0,
     ...extra,
   };
@@ -401,9 +415,17 @@ describe('GET /api/cron/rss', () => {
 
   it('sends the conditional headers and records a 304 as not modified', async () => {
     const lastFetched = '2026-10-27T10:17:00.000Z';
+    // The feed server's own Last-Modified, earlier than our fetch and not in our clock's format.
+    const serverLastModified = 'Tue, 27 Oct 2026 09:41:12 GMT';
     const fake = createFakeAdmin(
       baseTables(
-        feed({ etag: '"v1"', last_fetched_at: lastFetched, last_status: 'ok', error_count: 0 }),
+        feed({
+          etag: '"v1"',
+          last_modified: serverLastModified,
+          last_fetched_at: lastFetched,
+          last_status: 'ok',
+          error_count: 0,
+        }),
       ),
     );
     const { requests } = stubFetch({ [FEED_URL]: () => new Response(null, { status: 304 }) });
@@ -421,12 +443,15 @@ describe('GET /api/cron/rss', () => {
     });
     expect(requests).toHaveLength(1);
     expect(requests[0].headers['if-none-match']).toBe('"v1"');
-    expect(requests[0].headers['if-modified-since']).toBe('Tue, 27 Oct 2026 10:17:00 GMT');
+    // Sent back verbatim, never our own last_fetched_at.
+    expect(requests[0].headers['if-modified-since']).toBe(serverLastModified);
+    expect(requests[0].headers['if-modified-since']).not.toBe('Tue, 27 Oct 2026 10:17:00 GMT');
 
     const row = fake.tables.rss_feeds[0];
     expect(row.last_status).toBe('not-modified');
     expect(row.error_count).toBe(0);
     expect(row.etag).toBe('"v1"');
+    expect(row.last_modified).toBe(serverLastModified);
     expect(Date.parse(row.last_fetched_at as string)).toBeGreaterThan(Date.parse(lastFetched));
     expect(fake.calls.some((call) => call.op === 'upsert')).toBe(false);
   });
@@ -450,7 +475,14 @@ describe('GET /api/cron/rss', () => {
             { guid: 'two', title: 'Two & more' },
             { guid: 'three', title: 'Three' },
           ]),
-          { status: 200, headers: { etag: '"v2"', 'content-type': 'application/rss+xml' } },
+          {
+            status: 200,
+            headers: {
+              etag: '"v2"',
+              'last-modified': 'Mon, 26 Oct 2026 22:05:00 GMT',
+              'content-type': 'application/rss+xml',
+            },
+          },
         ),
     });
 
@@ -482,7 +514,12 @@ describe('GET /api/cron/rss', () => {
     expect(fake.tables.news_items.filter((row) => row.rss_guid === 'one')).toHaveLength(1);
 
     const row = fake.tables.rss_feeds[0];
-    expect(row).toMatchObject({ last_status: 'ok', etag: '"v2"', error_count: 0 });
+    expect(row).toMatchObject({
+      last_status: 'ok',
+      etag: '"v2"',
+      last_modified: 'Mon, 26 Oct 2026 22:05:00 GMT',
+      error_count: 0,
+    });
   });
 
   it('skips an item another run stored after the keys were read', async () => {
@@ -632,20 +669,22 @@ describe('GET /api/cron/rss', () => {
     });
   });
 
-  it('leaves If-Modified-Since out after a failed run so changes before the failure still import', async () => {
+  it('sends the stored Last-Modified after a failed run, so changes before the failure still import', async () => {
+    // A server that answers by Last-Modified only. The last import stored its Last-Modified; the
+    // feed changed after that import and before the failed run.
+    const storedLastModified = new Date(Date.now() - 2 * DAY).toUTCString();
+    const lastModified = new Date(Date.now() - 0.75 * DAY).toUTCString();
     const fake = createFakeAdmin(
       baseTables(
         feed({
           etag: null,
+          last_modified: storedLastModified,
           last_fetched_at: isoDaysAgo(0.5),
           last_status: 'error: HTTP 500',
           error_count: 1,
         }),
       ),
     );
-    // A server that answers by Last-Modified only; the feed changed after the last import and
-    // before the failed run.
-    const lastModified = new Date(Date.now() - 0.75 * DAY).toUTCString();
     const { requests } = stubFetch({
       [FEED_URL]: (headers) => {
         const since = headers['if-modified-since'];
@@ -659,20 +698,112 @@ describe('GET /api/cron/rss', () => {
     });
 
     const { body } = await run(fake);
-    expect(requests[0].headers['if-modified-since']).toBeUndefined();
+    expect(requests[0].headers['if-modified-since']).toBe(storedLastModified);
     expect(body).toMatchObject({ fetched: 1, notModified: 0, inserted: 1, failed: 0 });
     expect(fake.tables.news_items.map((row) => row.rss_guid)).toEqual(['between']);
-    expect(fake.tables.rss_feeds[0]).toMatchObject({ last_status: 'ok', error_count: 0 });
+    expect(fake.tables.rss_feeds[0]).toMatchObject({
+      last_status: 'ok',
+      error_count: 0,
+      last_modified: lastModified,
+    });
   });
 
-  it('asks If-Modified-Since only from the time of a successful fetch', () => {
-    const at = '2026-10-27T10:17:00.000Z';
-    const http = 'Tue, 27 Oct 2026 10:17:00 GMT';
-    expect(ifModifiedSince({ last_fetched_at: at, last_status: 'ok' })).toBe(http);
-    expect(ifModifiedSince({ last_fetched_at: at, last_status: 'not-modified' })).toBe(http);
-    expect(ifModifiedSince({ last_fetched_at: at, last_status: 'error: HTTP 500' })).toBeNull();
-    expect(ifModifiedSince({ last_fetched_at: at, last_status: null })).toBeNull();
-    expect(ifModifiedSince({ last_fetched_at: null, last_status: 'ok' })).toBeNull();
+  it('imports an item a feed server with a slower clock stamped just after the last fetch', async () => {
+    // The skew case: our run at 12:00 reads the feed, whose server says Last-Modified 11:00. Ten
+    // seconds later the feed gains an item, which the server, 30 seconds behind, stamps 11:59:40.
+    // Asking "modified since 12:00" by our clock would get a 304 and miss it.
+    const base = Date.parse('2026-10-28T12:00:00Z');
+    let serverLastModified = new Date(base - 3600_000).toUTCString();
+    let items: Array<{ guid: string; title: string; daysAgo?: number }> = [
+      { guid: 'a', title: 'A' },
+    ];
+    const fake = createFakeAdmin(baseTables());
+    const sent: Array<string | undefined> = [];
+    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const since = (init?.headers as Record<string, string>)['if-modified-since'];
+      sent.push(since);
+      // Apache style: 304 when the feed is not newer than the date asked about.
+      if (since && Date.parse(serverLastModified) <= Date.parse(since)) {
+        return new Response(null, { status: 304 });
+      }
+      return new Response(rssBody(items), { headers: { 'last-modified': serverLastModified } });
+    });
+    const runAt = (at: number) =>
+      runRssImport({
+        admin: fake.admin as unknown as AdminSupabaseClient,
+        now: () => new Date(at),
+        log: () => undefined,
+        fetchOptions: {
+          fetch: fetchMock as unknown as typeof fetch,
+          lookup: async () => ['93.184.216.34'],
+        },
+      });
+
+    expect(await runAt(base)).toMatchObject({ fetched: 1, inserted: 1 });
+    items = [{ guid: 'b', title: 'B', daysAgo: 0 }, ...items];
+    serverLastModified = new Date(base - 20_000).toUTCString();
+    expect(await runAt(base + 3600_000)).toMatchObject({ fetched: 1, notModified: 0, inserted: 1 });
+    expect(sent).toEqual([undefined, new Date(base - 3600_000).toUTCString()]);
+    expect(fake.tables.news_items.map((row) => row.rss_guid).sort()).toEqual(['a', 'b']);
+    expect(fake.tables.rss_feeds[0].last_modified).toBe(serverLastModified);
+  });
+
+  it('clears the stored Last-Modified when the server stops sending one', async () => {
+    const fake = createFakeAdmin(
+      baseTables(
+        feed({
+          last_modified: 'Mon, 26 Oct 2026 22:05:00 GMT',
+          last_fetched_at: isoDaysAgo(1),
+          last_status: 'ok',
+        }),
+      ),
+    );
+    stubFetch({ [FEED_URL]: () => new Response(rssBody([{ guid: 'one', title: 'One' }])) });
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ fetched: 1, inserted: 1 });
+    expect(fake.tables.rss_feeds[0].last_modified).toBeNull();
+  });
+
+  it('sends no If-Modified-Since and writes no last_modified before the column exists', async () => {
+    // A row read before the migration that adds rss_feeds.last_modified has no such key.
+    const oldRow = feed({ etag: '"v1"', last_fetched_at: isoDaysAgo(1), last_status: 'ok' });
+    delete oldRow.last_modified;
+    const fake = createFakeAdmin(baseTables(oldRow));
+    const { requests } = stubFetch({
+      [FEED_URL]: () =>
+        new Response(rssBody([{ guid: 'one', title: 'One' }]), {
+          headers: { etag: '"v2"', 'last-modified': 'Tue, 27 Oct 2026 09:41:12 GMT' },
+        }),
+    });
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ fetched: 1, inserted: 1, failed: 0 });
+    expect(requests[0].headers['if-none-match']).toBe('"v1"');
+    expect(requests[0].headers['if-modified-since']).toBeUndefined();
+    const update = fake.calls.find((call) => call.table === 'rss_feeds' && call.op === 'update');
+    expect(update?.payload).not.toHaveProperty('last_modified');
+    expect(fake.tables.rss_feeds[0]).toMatchObject({ etag: '"v2"', last_status: 'ok' });
+  });
+
+  it('asks If-Modified-Since only with the Last-Modified the feed server sent, as it sent it', () => {
+    const stored = 'Tue, 27 Oct 2026 09:41:12 GMT';
+    expect(ifModifiedSince({ last_modified: stored })).toBe(stored);
+    expect(ifModifiedSince({ last_modified: '  ' + stored + ' ' })).toBe(stored);
+    // Nothing stored, no column yet, or a value that could not be a header: no header at all.
+    expect(ifModifiedSince({ last_modified: null })).toBeNull();
+    expect(ifModifiedSince({})).toBeNull();
+    expect(ifModifiedSince({ last_modified: '' })).toBeNull();
+    expect(ifModifiedSince({ last_modified: 'Tue\r\nX-Injected: 1' })).toBeNull();
+    expect(ifModifiedSince({ last_modified: 'x'.repeat(101) })).toBeNull();
+    // The row read keeps the column when it exists and leaves the key out when it does not.
+    expect(
+      toMemberFeed({ id: FEED_ID, org_id: ORG_ID, url: FEED_URL, last_modified: stored }),
+    ).toMatchObject({ last_modified: stored });
+    expect(toMemberFeed({ id: FEED_ID, org_id: ORG_ID, url: FEED_URL })).not.toHaveProperty(
+      'last_modified',
+    );
+    expect(lastModifiedUpdate({ last_modified: null }, stored)).toEqual({ last_modified: stored });
+    expect(lastModifiedUpdate({ last_modified: stored }, null)).toEqual({ last_modified: null });
+    expect(lastModifiedUpdate({}, stored)).toEqual({});
   });
 
   it('imports nothing for an organization whose profile is hidden by its IRS status', async () => {
@@ -890,12 +1021,19 @@ describe('runRssImport', () => {
     expect(log).toHaveBeenCalledWith('time budget reached; 3 feeds left for the next run');
   });
 
-  it('asks If-Modified-Since from the last successful fetch through a failure and a recovery', async () => {
+  it("keeps the server's Last-Modified through a failure and takes the new one on recovery", async () => {
     const hour = 3600_000;
     const base = Math.floor(Date.now() / 1000) * 1000;
-    const okAt = new Date(base - 3 * hour);
+    const storedLastModified = new Date(base - 5 * hour).toUTCString();
+    const recoveredLastModified = new Date(base - 90 * 60_000).toUTCString();
     const fake = createFakeAdmin(
-      baseTables(feed({ last_fetched_at: okAt.toISOString(), last_status: 'ok' })),
+      baseTables(
+        feed({
+          last_fetched_at: new Date(base - 3 * hour).toISOString(),
+          last_status: 'ok',
+          last_modified: storedLastModified,
+        }),
+      ),
     );
     const sent: Array<string | undefined> = [];
     let down = true;
@@ -903,7 +1041,9 @@ describe('runRssImport', () => {
       sent.push((init?.headers as Record<string, string>)['if-modified-since']);
       return down
         ? new Response('down', { status: 500 })
-        : new Response(rssBody([{ guid: 'one', title: 'One' }]));
+        : new Response(rssBody([{ guid: 'one', title: 'One' }]), {
+            headers: { 'last-modified': recoveredLastModified },
+          });
     });
     const runAt = (at: Date) =>
       runRssImport({
@@ -913,12 +1053,13 @@ describe('runRssImport', () => {
         fetchOptions: { fetch: fetchMock as unknown as typeof fetch, lookup },
       });
 
-    // The failed run asks from the last success; its own time is never asked from.
+    // The failed run sends the stored value and keeps it; no run ever sends its own time.
     expect(await runAt(new Date(base - 2 * hour))).toMatchObject({ failed: 1 });
+    expect(fake.tables.rss_feeds[0].last_modified).toBe(storedLastModified);
     down = false;
     expect(await runAt(new Date(base - hour))).toMatchObject({ fetched: 1, failed: 0 });
     expect(await runAt(new Date(base))).toMatchObject({ fetched: 1, failed: 0 });
-    expect(sent).toEqual([okAt.toUTCString(), undefined, new Date(base - hour).toUTCString()]);
+    expect(sent).toEqual([storedLastModified, storedLastModified, recoveredLastModified]);
   });
 
   it('counts a failed database write once and leaves error_count alone', async () => {

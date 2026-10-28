@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import { ActionButton } from '@/components/dashboard/ActionButton';
 import { DashboardUnavailable } from '@/components/dashboard/DashboardUnavailable';
 import { FeaturedPanel } from '@/components/dashboard/FeaturedPanel';
+import { MembershipInvoices } from '@/components/dashboard/MembershipInvoices';
 import { MembershipSummary } from '@/components/dashboard/MembershipSummary';
 import { Notice } from '@/components/form';
 import { causeLabel } from '@/data/cause-areas';
@@ -10,6 +11,7 @@ import { featuredCausesFull } from '@/lib/stripe/featured';
 import { getDisplayPrices } from '@/lib/stripe/prices';
 
 import { requestFeaturedCapStore } from '../_lib/featured-cap';
+import { listMembershipInvoices } from '../_lib/invoices';
 import { loadMemberPage } from '../_lib/member';
 import { MEMBERSHIP_COLUMNS, describeMembership, type MembershipRow } from '../_lib/membership';
 import { addFeatured, joinFeaturedWaitlist, openBillingPortal } from './actions';
@@ -41,7 +43,13 @@ export default async function DashboardMembershipPage() {
   }
   // Founding partner status and an admin comp count as Featured too, so an organization that
   // already holds Featured is never offered a charge for it.
-  const view = describeMembership((data ?? null) as MembershipRow | null, new Date(), organization);
+  const row = (data ?? null) as MembershipRow | null;
+  const view = describeMembership(row, new Date(), organization);
+
+  // Invoices (SPEC 5.11) for a membership Stripe bills, read from Stripe while the rest loads.
+  // Founding and comped memberships have none; without a Stripe key the list is left out.
+  const customerId = view.showManageBilling ? (row?.stripe_customer_id ?? null) : null;
+  const invoicesRead = customerId ? listMembershipInvoices(customerId) : null;
 
   // The price is read from Stripe, never typed here (SPEC 5.7); null shows "Pricing to be
   // confirmed". The cap check decides between the upsell and the waitlist (SPEC 8.1).
@@ -57,6 +65,7 @@ export default async function DashboardMembershipPage() {
     featuredPrice = prices.featured?.formatted ?? null;
     capFull = full.map(causeLabel);
   }
+  const invoices = invoicesRead ? await invoicesRead : null;
 
   return (
     <div className="flex flex-col gap-space-8">
@@ -71,6 +80,7 @@ export default async function DashboardMembershipPage() {
           />
         }
       />
+      {invoices ? <MembershipInvoices result={invoices} /> : null}
       {view.showFeaturedUpsell ? (
         <FeaturedPanel
           addAction={addFeatured}

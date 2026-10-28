@@ -5,8 +5,8 @@ import { cx } from '../ui/shared';
 
 /**
  * Markdown written by members and in policy positions. GitHub flavored, no raw HTML. Headings
- * drop one level so the page keeps its one h1, external links open in a new tab, and images are
- * dropped unless the page allows them.
+ * drop one level so the page keeps its one h1, external links open in a new tab and say so to
+ * screen readers, and images are dropped unless the page allows them.
  */
 export interface MarkdownProps {
   children: string;
@@ -41,6 +41,7 @@ function Anchor({ href, children }: WithChildren & { href?: string }) {
     return (
       <a href={href} target="_blank" rel="noopener noreferrer">
         {children}
+        <span className="sr-only"> (opens in a new tab)</span>
       </a>
     );
   }

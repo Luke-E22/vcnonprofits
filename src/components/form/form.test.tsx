@@ -5,6 +5,8 @@ import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useFormStatus } from 'react-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import {
   CheckboxField,
   describedBy,
@@ -29,6 +31,22 @@ vi.mock('react-dom', async (importOriginal) => {
     useFormStatus: vi.fn(() => ({ pending: false, data: null, method: null, action: null })),
   };
 });
+
+const FORM_CSS = readFileSync(path.resolve(__dirname, 'form.css'), 'utf8');
+
+/** The declarations of the first rule whose selector list is exactly this selector. */
+function cssRule(selector: string): Record<string, string> {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, (char) => `\\${char}`);
+  const match = new RegExp(`(?:^|\\n|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(FORM_CSS);
+  if (!match) throw new Error(`No rule for ${selector} in form.css`);
+  const declarations: Record<string, string> = {};
+  for (const line of (match[1] ?? '').split(';')) {
+    const colon = line.indexOf(':');
+    if (colon === -1) continue;
+    declarations[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
+  }
+  return declarations;
+}
 
 function setPending(pending: boolean) {
   vi.mocked(useFormStatus).mockReturnValue(
@@ -196,6 +214,30 @@ describe('CheckboxField', () => {
     expect(box).toBeChecked();
     expect(box).toHaveAccessibleDescription('Check this if your programs reach all ten cities.');
     expect(screen.getByText('We serve the whole county').tagName).toBe('LABEL');
+  });
+
+  it('makes the label the 44px target that fills the row beside the box', () => {
+    const { container } = render(<CheckboxField id="featured" label="Featured comp" />);
+    const row = container.querySelector('.vcn-form-check');
+    const label = screen.getByText('Featured comp');
+    expect(row?.lastElementChild).toBe(label);
+    expect(label).toHaveAttribute('for', 'featured');
+
+    // Vitest loads no CSS, so the rule is read from form.css as text.
+    expect(cssRule('.vcn-form-check')).toMatchObject({
+      display: 'flex',
+      'align-items': 'center',
+      'min-height': '44px',
+    });
+    const rule = cssRule('.vcn-form-check label');
+    // Fills the row, stays a block so inline content flows as text, and one 26px line is 44px tall.
+    expect(rule).toMatchObject({
+      flex: 'auto',
+      display: 'block',
+      'padding-block': 'calc((44px - 26px) / 2)',
+      'line-height': '26px',
+      cursor: 'pointer',
+    });
   });
 });
 

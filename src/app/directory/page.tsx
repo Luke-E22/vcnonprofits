@@ -16,11 +16,8 @@ import { data } from '@/lib/data';
 import { orgToCardProps } from '@/lib/data/format';
 import { DIRECTORY_PAGE_SIZE } from '@/lib/data/types';
 
-import { bmfCaption, countLine } from './copy';
+import { bmfCaption, countLine, DIRECTORY_DESCRIPTION, DIRECTORY_LEAD } from './copy';
 import { searchDirectory } from './search';
-
-const DESCRIPTION =
-  'Every nonprofit in Ventura County, in one place. Search by name, city or EIN and narrow the list by cause area, city, size and verified profiles.';
 
 interface DirectoryPageProps {
   searchParams: Promise<SearchParamsRecord>;
@@ -31,7 +28,7 @@ export async function generateMetadata({ searchParams }: DirectoryPageProps): Pr
   const narrowed = filters.q !== '' || hasActiveFilters(filters);
   return {
     title: filters.q ? `Search: ${filters.q}` : 'Directory',
-    description: DESCRIPTION,
+    description: DIRECTORY_DESCRIPTION,
     // A search or a filter set is a view of the Directory, not a page of its own.
     robots: narrowed ? { index: false, follow: true } : undefined,
   };
@@ -66,10 +63,7 @@ export default async function DirectoryPage({ searchParams }: DirectoryPageProps
 
   return (
     <>
-      <PageHeader
-        title="Directory"
-        lead="Every nonprofit in the county, in one place. Look up an organization by name, city or EIN, or find your own and claim it."
-      />
+      <PageHeader title="Directory" lead={DIRECTORY_LEAD} />
       <Container className="flex flex-col gap-space-6 pb-space-8 md:pb-space-9">
         <div className="flex flex-col gap-space-5">
           <SearchForm />

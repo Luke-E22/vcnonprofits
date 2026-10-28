@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { postingAllowed } from './featured';
+import { canStartNewSubscription, postingAllowed } from './featured';
 import {
   DAY,
   HOUR,
@@ -39,16 +39,20 @@ function reader(...subscriptions: ReturnType<typeof fakeSubscription>[]): Subscr
   return { subscriptions: { retrieve }, retrieve };
 }
 
-/** A Stripe fake whose customers.retrieve answers with the given customer, or throws. */
+/**
+ * A Stripe fake whose customers.retrieve answers with the given customer, or throws, and whose
+ * subscriptions.retrieve answers with the given subscriptions as Stripe holds them now.
+ */
 function customers(
   customer: ReturnType<typeof fakeCustomer> | Error,
+  ...subscriptions: ReturnType<typeof fakeSubscription>[]
 ): SubscriptionReader & { retrieveCustomer: ReturnType<typeof vi.fn> } {
   const retrieveCustomer = vi.fn(async () => {
     if (customer instanceof Error) throw customer;
     return customer;
   });
   return {
-    subscriptions: { retrieve: vi.fn() },
+    subscriptions: reader(...subscriptions).subscriptions,
     customers: { retrieve: retrieveCustomer },
     retrieveCustomer,
   };
@@ -415,11 +419,9 @@ describe('handleSubscriptionUpdated', () => {
       organizations: { org_1: { contact_email: null } },
       memberships: [fakeMembership({ stripe_subscription_id: 'sub_old', status: 'canceled' })],
     });
-    const stripe = customers(fakeCustomer({ email: 'billing@example.org' }));
-    await handleSubscriptionUpdated(
-      fakeSubscription({ id: 'sub_new', metadata: { org_id: 'org_1' } }),
-      context(store, { stripe }),
-    );
+    const created = fakeSubscription({ id: 'sub_new', metadata: { org_id: 'org_1' } });
+    const stripe = customers(fakeCustomer({ email: 'billing@example.org' }), created);
+    await handleSubscriptionUpdated(created, context(store, { stripe }));
     expect(stripe.retrieveCustomer).toHaveBeenCalledWith('cus_1');
     expect(store.emails.map((email) => email.to)).toEqual(['billing@example.org']);
   });
@@ -550,12 +552,11 @@ describe('handleSubscriptionUpdated', () => {
       organizations: { org_1: { contact_email: null } },
       memberships: [fakeMembership()],
     });
-    const stripe = customers(fakeCustomer({ email: 'billing@example.org' }));
-    await handleSubscriptionUpdated(
-      fakeSubscription({ cancelAtPeriodEnd: true, periodEnd: PERIOD_END }),
-      context(store, { stripe }),
-      { cancel_at_period_end: false },
-    );
+    const ending = fakeSubscription({ cancelAtPeriodEnd: true, periodEnd: PERIOD_END });
+    const stripe = customers(fakeCustomer({ email: 'billing@example.org' }), ending);
+    await handleSubscriptionUpdated(ending, context(store, { stripe }), {
+      cancel_at_period_end: false,
+    });
     expect(stripe.retrieveCustomer).toHaveBeenCalledWith('cus_1');
     expect(store.emails.map((email) => email.to)).toEqual(['billing@example.org']);
     expect(store.emails[0].subject).toBe('Your membership ends on October 27, 2027');
@@ -563,33 +564,31 @@ describe('handleSubscriptionUpdated', () => {
 
   it('prefers the claimant and does not look up the customer when there is one', async () => {
     const store = fakeStore({ organizations: { org_1: {} }, memberships: [fakeMembership()] });
-    const stripe = customers(fakeCustomer({ email: 'billing@example.org' }));
-    await handleSubscriptionUpdated(
-      fakeSubscription({ cancelAtPeriodEnd: true }),
-      context(store, { stripe }),
-      { cancel_at_period_end: false },
-    );
+    const ending = fakeSubscription({ cancelAtPeriodEnd: true });
+    const stripe = customers(fakeCustomer({ email: 'billing@example.org' }), ending);
+    await handleSubscriptionUpdated(ending, context(store, { stripe }), {
+      cancel_at_period_end: false,
+    });
     expect(stripe.retrieveCustomer).not.toHaveBeenCalled();
     expect(store.emails.map((email) => email.to)).toEqual(['director@example.org']);
   });
 
   it('still mirrors the subscription when no recipient can be found', async () => {
+    const ending = fakeSubscription({ cancelAtPeriodEnd: true });
     for (const stripe of [
       null,
-      customers(fakeCustomer({ deleted: true })),
-      customers(fakeCustomer({ email: null })),
-      customers(new Error('rate limited')),
+      customers(fakeCustomer({ deleted: true }), ending),
+      customers(fakeCustomer({ email: null }), ending),
+      customers(new Error('rate limited'), ending),
     ]) {
       const store = fakeStore({
         organizations: { org_1: { contact_email: null } },
         memberships: [fakeMembership()],
       });
       const ctx = context(store, { stripe });
-      const result = await handleSubscriptionUpdated(
-        fakeSubscription({ cancelAtPeriodEnd: true }),
-        ctx,
-        { cancel_at_period_end: false },
-      );
+      const result = await handleSubscriptionUpdated(ending, ctx, {
+        cancel_at_period_end: false,
+      });
       expect(result).toMatchObject({ handled: true });
       expect(store.emails).toHaveLength(0);
     }
@@ -741,6 +740,149 @@ describe('handleInvoicePaymentFailed', () => {
     ).toMatchObject({ handled: false });
     expect(store.memberships.get('org_1')?.status).toBe('active');
     expect(store.emails).toHaveLength(0);
+  });
+});
+
+describe('events delivered out of order', () => {
+  function liveStore() {
+    return fakeStore({
+      organizations: { org_1: { featured: true } },
+      memberships: [fakeMembership({ featured_addon: true })],
+    });
+  }
+
+  it('leaves a canceled membership canceled when the last failed payment arrives after the deletion', async () => {
+    // Dunning ends: invoice.payment_failed and customer.subscription.deleted are created
+    // together, and the payment failure is handled second (or retried after a 500).
+    const store = liveStore();
+    const canceled = fakeSubscription({
+      status: 'canceled',
+      priceIds: ['price_quarterly', 'price_featured'],
+    });
+    const ctx = context(store, { stripe: reader(canceled) });
+    await handleEvent(fakeEvent('customer.subscription.deleted', canceled, { id: 'evt_del' }), ctx);
+    const afterDeletion = { ...store.memberships.get('org_1') };
+    expect(afterDeletion.status).toBe('canceled');
+
+    store.clock.now = new Date(T0.getTime() + HOUR);
+    const result = await handleEvent(
+      fakeEvent('invoice.payment_failed', fakeInvoice(), { id: 'evt_fail' }),
+      ctx,
+    );
+    expect(result).toMatchObject({ handled: false });
+    expect(store.memberships.get('org_1')).toEqual(afterDeletion);
+    expect(store.organizations.get('org_1')?.featured).toBe(false);
+    expect(store.emails).toHaveLength(0);
+    // The organization can join again: nothing holds it on a dead subscription.
+    store.clock.now = new Date(T0.getTime() + 20 * DAY);
+    expect(canStartNewSubscription(store.memberships.get('org_1') ?? null)).toBe(true);
+  });
+
+  it('never moves a canceled row back to past_due, even without a Stripe client', async () => {
+    const store = fakeStore({
+      organizations: { org_1: {} },
+      memberships: [fakeMembership({ status: 'canceled' })],
+    });
+    const result = await handleInvoicePaymentFailed(fakeInvoice(), context(store));
+    expect(result).toMatchObject({ handled: false });
+    expect(store.memberships.get('org_1')?.status).toBe('canceled');
+    expect(store.calls.upsert).toBe(0);
+    expect(store.emails).toHaveLength(0);
+  });
+
+  it('keeps a canceled membership canceled when a stale active update arrives after the deletion', async () => {
+    const store = liveStore();
+    const canceled = fakeSubscription({
+      status: 'canceled',
+      priceIds: ['price_quarterly', 'price_featured'],
+    });
+    const ctx = context(store, { stripe: reader(canceled) });
+    await handleSubscriptionDeleted(canceled, ctx);
+    const stale = fakeSubscription({
+      status: 'active',
+      priceIds: ['price_quarterly', 'price_featured'],
+    });
+    await handleSubscriptionUpdated(stale, ctx);
+    expect(store.memberships.get('org_1')?.status).toBe('canceled');
+    expect(store.organizations.get('org_1')?.featured).toBe(false);
+    expect(postingAllowed(store.memberships.get('org_1'), store.clock.now)).toBe(false);
+  });
+
+  it('keeps a recovered membership active when a late failed payment arrives', async () => {
+    const store = liveStore();
+    const active = fakeSubscription({ priceIds: ['price_quarterly', 'price_featured'] });
+    const ctx = context(store, { stripe: reader(active) });
+    await handleSubscriptionUpdated(active, ctx);
+    const result = await handleInvoicePaymentFailed(fakeInvoice(), ctx);
+    expect(result).toMatchObject({ handled: false });
+    expect(store.memberships.get('org_1')?.status).toBe('active');
+    expect(store.emails).toHaveLength(0);
+  });
+
+  it('keeps a paid membership active when a stale incomplete created event arrives last', async () => {
+    const store = fakeStore({
+      organizations: { org_1: {} },
+      memberships: [fakeMembership({ stripe_subscription_id: 'sub_old', status: 'canceled' })],
+    });
+    const active = fakeSubscription({ id: 'sub_new', metadata: { org_id: 'org_1' } });
+    const ctx = context(store, { stripe: reader(active) });
+    await handleSubscriptionUpdated(active, ctx);
+    const staleCreated = fakeSubscription({
+      id: 'sub_new',
+      status: 'incomplete',
+      metadata: { org_id: 'org_1' },
+    });
+    await handleSubscriptionUpdated(staleCreated, ctx);
+    expect(store.memberships.get('org_1')).toMatchObject({
+      stripe_subscription_id: 'sub_new',
+      status: 'active',
+    });
+    expect(postingAllowed(store.memberships.get('org_1'), store.clock.now)).toBe(true);
+  });
+
+  it('sets past_due from a failed payment while the subscription is past due now', async () => {
+    const store = liveStore();
+    const pastDue = fakeSubscription({
+      status: 'past_due',
+      priceIds: ['price_quarterly', 'price_featured'],
+    });
+    const result = await handleInvoicePaymentFailed(
+      fakeInvoice(),
+      context(store, { stripe: reader(pastDue) }),
+    );
+    expect(result).toMatchObject({ handled: true, action: 'invoice.payment_failed' });
+    expect(store.memberships.get('org_1')).toMatchObject({
+      status: 'past_due',
+      featured_addon: true,
+      tier: 'quarterly',
+    });
+    expect(store.emails.map((email) => email.subject)).toEqual([
+      'Your membership payment did not go through',
+    ]);
+  });
+
+  it('sends no ending email when the subscription no longer ends at the period close', async () => {
+    const store = fakeStore({ organizations: { org_1: {} }, memberships: [fakeMembership()] });
+    // The member set the subscription to end and then changed their mind before this delivery.
+    const snapshot = fakeSubscription({ cancelAtPeriodEnd: true });
+    const now = fakeSubscription({ cancelAtPeriodEnd: false });
+    await handleSubscriptionUpdated(snapshot, context(store, { stripe: reader(now) }), {
+      cancel_at_period_end: false,
+    });
+    expect(store.emails).toHaveLength(0);
+  });
+
+  it('releases the event when the current subscription cannot be read, so Stripe retries', async () => {
+    const store = liveStore();
+    const ctx = context(store, { stripe: reader() });
+    const event = fakeEvent(
+      'customer.subscription.updated',
+      fakeSubscription({ status: 'past_due' }),
+      { id: 'evt_unread' },
+    );
+    await expect(handleEvent(event, ctx)).rejects.toThrow('No such subscription: sub_1');
+    expect(store.events.has('evt_unread')).toBe(false);
+    expect(store.calls.upsert).toBe(0);
   });
 });
 

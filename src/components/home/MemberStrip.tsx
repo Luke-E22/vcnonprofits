@@ -3,7 +3,12 @@ import { Button } from '@/components/ui';
 
 export const MEMBER_STRIP_HEADING_ID = 'claim-heading';
 
-/** The member strip at the foot of the home page (SPEC 5.1), in the second person. */
+/**
+ * The member strip at the foot of the home page (SPEC 5.1), in the second person. The band steps
+ * back on surface-sunken and the words sit on a surface-raised feature panel: the secondary
+ * button's pacific label holds 4.5:1 on surface, surface-raised and pacific-soft, and in light it
+ * falls just short of that on surface-sunken.
+ */
 export function MemberStrip() {
   return (
     <Section
@@ -11,17 +16,19 @@ export function MemberStrip() {
       className="border-t border-line bg-surface-sunken"
     >
       <Container>
-        <h2 id={MEMBER_STRIP_HEADING_ID} className="t-heading-1">
-          Claim your profile
-        </h2>
-        <p className="t-body vcn-prose mt-space-3">
-          Claim your organization&apos;s profile to keep its mission, website and cause areas up to
-          date in the Directory.
-        </p>
-        <div className="mt-space-5">
-          <Button href="/claim" variant="secondary" icon="arrow">
-            Find your organization
-          </Button>
+        <div className="rounded-lg border border-line bg-surface-raised p-space-6 md:p-space-7">
+          <h2 id={MEMBER_STRIP_HEADING_ID} className="t-heading-1">
+            Claim your profile
+          </h2>
+          <p className="t-body vcn-prose mt-space-3">
+            Claim your organization&apos;s profile to keep its mission, website and cause areas up
+            to date in the Directory.
+          </p>
+          <div className="mt-space-5">
+            <Button href="/claim" variant="secondary" icon="arrow">
+              Find your organization
+            </Button>
+          </div>
         </div>
       </Container>
     </Section>

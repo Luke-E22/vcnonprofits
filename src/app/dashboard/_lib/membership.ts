@@ -107,6 +107,15 @@ export function membershipStatusLabel(status: string): string {
   return STATUS_LABELS[status] ?? 'Unknown';
 }
 
+/**
+ * The plan name for a row that is not comped: a paid tier's name, "Founding partner" for an
+ * ended founding comp, "Membership" for anything else.
+ */
+function planNameFor(tier: string): string {
+  if (tier === 'founding') return 'Founding partner';
+  return isPaidTier(tier) ? TIERS[tier].name : 'Membership';
+}
+
 export function postsLine(postsPerYear: number | null): string {
   if (postsPerYear === null) return 'Unlimited posts';
   return `${postsPerYear} ${postsPerYear === 1 ? 'post' : 'posts'} a year`;
@@ -169,9 +178,13 @@ export function describeMembership(
   };
   if (!row) return empty;
 
+  // A founding or complimentary membership holds only while its status is comped. An admin who
+  // ends the comp leaves status canceled with tier founding and featured_addon still set; that row
+  // has ended like any other, and Featured then comes from the organization's own flags alone, as
+  // deriveFeatured and reconcile_featured read it.
   const founding = row.tier === 'founding';
   const comped = row.status === 'comped';
-  if (founding || comped) {
+  if (comped) {
     return {
       ...empty,
       kind: founding ? 'founding' : 'complimentary',
@@ -186,7 +199,7 @@ export function describeMembership(
   }
 
   const ended = row.status === 'canceled';
-  const planName = isPaidTier(row.tier) ? TIERS[row.tier].name : 'Membership';
+  const planName = planNameFor(row.tier);
   const renewalDate = formatDateLong(row.current_period_end) || null;
   if (ended) {
     return {
@@ -196,6 +209,12 @@ export function describeMembership(
       postsLine: postsLine(row.posts_per_year),
       statusLabel: membershipStatusLabel(row.status),
       renewalDate: null,
+      featuredOn: deriveFeatured({
+        membership: row,
+        founding_partner: organization.founding_partner,
+        featured_comped: organization.featured_comped,
+        now,
+      }),
       showManageBilling: Boolean(row.stripe_customer_id),
       showJoin: canStartNewSubscription(row),
     };

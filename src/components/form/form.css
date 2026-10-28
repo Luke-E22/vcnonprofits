@@ -161,7 +161,12 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+/* The label is the 44px target (BRAND.md Accessibility): it fills the row beside the box, and its
+   padding takes one 26px line to 44px. It stays a block so inline content in it flows as text. */
 .vcn-form-check label {
+  flex: auto;
+  display: block;
+  padding-block: calc((44px - 26px) / 2);
   font-size: 16px;
   line-height: 26px;
   color: var(--ink);

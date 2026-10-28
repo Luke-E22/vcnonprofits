@@ -4,9 +4,13 @@
 // Refresh contract (SPEC 7.4; CLAUDE.md: never overwrite member-edited fields during an IRS
 // refresh). The first import inserts the whole IrsOrganization. A later run upserts by EIN and
 // writes only IRS_REFRESH_COLUMNS, which refreshFields() picks out. The slug is stable after the
-// first write (SPEC 4). donor_match_eligible is computed from the IRS fields on first insert and is
-// member-editable and admin-settable afterwards, so the refresh leaves it alone; a revoked status
-// still hides the organization because Donor Match also requires irs_status 'active' (SPEC 6.6).
+// first write (SPEC 4). donor_match_eligible is computed from the IRS classification codes on first
+// insert and is member-editable and admin-settable afterwards. The refresh only ever turns it off,
+// when the file reclassifies an organization out of Donor Match (donorMatchTurnsOff in
+// run-import.ts), and never turns it on over a member opt-out or an admin decision. The IRS status
+// is not part of it: Donor Match also requires irs_status 'active' (SPEC 6.6, match_candidates),
+// so a revoked or unknown organization is left out while it is not active and comes back with its
+// flag intact when a later file lists it as active again.
 // cities_served, countywide, cause_areas and match_vector are never set here: the first two keep
 // their database defaults (empty and false) until a member fills them in, because an empty
 // cities_served means unknown and city_normalized stands in for it; the last two come from
@@ -60,7 +64,10 @@ export interface IrsRefreshFields {
 export interface IrsFirstInsertFields {
   /** The base slug; the seed script appends a short EIN suffix only on collision. */
   slug: string;
-  /** From the IRS fields on first insert; members opt out and admins override afterwards. */
+  /**
+   * From the IRS classification codes on first insert; members opt out and admins override
+   * afterwards. The refresh turns it off only on a reclassification out of Donor Match.
+   */
   donor_match_eligible: boolean;
   /** Set by the seed script from src/lib/match, never here. */
   cause_areas?: string[];
@@ -95,7 +102,11 @@ export const IRS_REFRESH_COLUMNS = [
   'irs_last_seen_at',
 ] as const satisfies readonly (keyof IrsRefreshFields)[];
 
-/** The organizations columns the first import writes and the refresh must skip. */
+/**
+ * The organizations columns the first import writes and refreshFields() leaves out. The refresh
+ * sends the stored slug back unchanged (the upsert needs it for NOT NULL) and may turn
+ * donor_match_eligible off, but never sets either from the file.
+ */
 export const IRS_FIRST_INSERT_COLUMNS = [
   'slug',
   'donor_match_eligible',
@@ -130,19 +141,20 @@ export interface EligibilityFields {
   subsection: string | null;
   foundation_code: string | null;
   ntee_code: string | null;
-  irs_status: IrsStatus;
 }
 
 /**
- * Donor Match eligibility from the IRS fields alone: false for private foundations, for any
- * subsection other than 03, for NTEE major group T (grantmakers) and for a non-active status.
+ * Donor Match eligibility from the IRS classification codes alone (SPEC 6.4, 7.3): false for
+ * private foundations, for any subsection other than 03 and for NTEE major group T (grantmakers).
+ * The IRS status is left out on purpose: Donor Match scores only irs_status 'active'
+ * organizations anyway (SPEC 6.6), and a status test here would keep an organization first seen
+ * as revoked or unknown out of Donor Match for good after the IRS lists it as active again.
  * Members can still opt out later; admins can override.
  */
 export function isDonorMatchEligible(fields: EligibilityFields): boolean {
   if (!isCharity(fields.subsection)) return false;
   if (isPrivateFoundation(fields.foundation_code)) return false;
   if (nteeMajorGroup(fields.ntee_code) === GRANTMAKING_NTEE_GROUP) return false;
-  if (fields.irs_status !== 'active') return false;
   return true;
 }
 
@@ -197,7 +209,6 @@ export function rowToOrganization(
       subsection,
       foundation_code: foundationCode,
       ntee_code: nteeCode,
-      irs_status: irsStatus,
     }),
     source: 'irs_bmf',
     irs_last_seen_at: toIsoString(fileDate),

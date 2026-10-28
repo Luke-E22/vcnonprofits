@@ -3,10 +3,11 @@
 
 import 'server-only';
 
-import { isUuid, toOrgCandidate } from '@/lib/data/shared';
+import { isUuid } from '@/lib/data/shared';
+import { readMatchCandidates } from '@/lib/data/supabase';
 import type { OrgCandidate } from '@/lib/match/types';
 import type { AdminSupabaseClient } from '@/lib/supabase/admin';
-import type { MatchCandidate, QuizResult } from '@/lib/supabase/types';
+import type { QuizResult } from '@/lib/supabase/types';
 
 import { DISTRIBUTION_SAMPLE_SIZE, type StoredQuizResult } from './distribution';
 import { ADMIN_SETTING_KEYS, settingsFromRows, type AdminSettingsValues } from './settings';
@@ -20,10 +21,20 @@ export async function readAdminSettings(admin: AdminSupabaseClient): Promise<Adm
   return settingsFromRows((data ?? []) as Array<{ key: string; value: unknown }>);
 }
 
+/**
+ * Every organization Donor Match scores, read exactly as /api/match reads them
+ * (readMatchCandidates): match_candidates in pages by id, past PostgREST's max rows (1000 on a
+ * hosted project, against 3,291 candidates in the October 2026 file), with the verified flag that
+ * breaks ties read beside it through the service role client. The preview and the Featured score
+ * distribution therefore rank the same set, in the same order, that donors get.
+ */
 export async function readCandidates(admin: AdminSupabaseClient): Promise<OrgCandidate[]> {
-  const { data, error } = await admin.rpc('match_candidates');
-  if (error) throw new Error(`Could not read the Donor Match candidates: ${error.message}`);
-  return ((data ?? []) as MatchCandidate[]).map((row) => toOrgCandidate(row, row.featured_active));
+  try {
+    return await readMatchCandidates(admin, async () => admin);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Could not read the Donor Match candidates: ${reason}`);
+  }
 }
 
 export async function readQuizResult(

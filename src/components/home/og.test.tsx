@@ -7,7 +7,14 @@ import OpenGraphImage, { alt, contentType, size } from '@/app/opengraph-image';
 import { site } from '@/config/site';
 import tokens from '@/design/tokens.json';
 
-import { OG_IMAGE_CONTENT_TYPE, OG_IMAGE_SIZE, ogTitle, renderOgImage, tokenColor } from './og';
+import {
+  OG_IMAGE_CACHE_CONTROL,
+  OG_IMAGE_CONTENT_TYPE,
+  OG_IMAGE_SIZE,
+  ogTitle,
+  renderOgImage,
+  tokenColor,
+} from './og';
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -26,6 +33,18 @@ describe('renderOgImage', () => {
       width: 1200,
       height: 630,
     });
+  }, 20000);
+
+  it('sends the headers it is given in place of the ImageResponse defaults', async () => {
+    const plain = await renderOgImage({ title: site.tagline });
+    expect(plain.headers.get('cache-control')).not.toContain('s-maxage');
+    const cached = await renderOgImage({
+      title: site.tagline,
+      headers: { 'Cache-Control': OG_IMAGE_CACHE_CONTROL },
+    });
+    expect(cached.headers.get('cache-control')).toBe(OG_IMAGE_CACHE_CONTROL);
+    expect(cached.headers.get('content-type')).toBe('image/png');
+    expect(pngSize(new Uint8Array(await cached.arrayBuffer()))).toEqual(OG_IMAGE_SIZE);
   }, 20000);
 
   it('renders a long page title as well', async () => {

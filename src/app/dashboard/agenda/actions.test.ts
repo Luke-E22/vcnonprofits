@@ -9,7 +9,9 @@ const revalidatePath = vi.hoisted(() => vi.fn());
 vi.mock('next/cache', () => ({ revalidatePath }));
 vi.mock('@/lib/auth/session', () => ({ getProfile: vi.fn(), loginPath: vi.fn() }));
 
+import { SAVE_FAILED_MESSAGE } from '../_lib/errors';
 import { NOT_CONFIGURED_MESSAGE } from '../_lib/member';
+import { SIGN_ON_NOT_PUBLIC_MESSAGE, SIGN_ON_NOT_VERIFIED_MESSAGE } from '../_lib/sign-on';
 import { IDLE_STATE } from '../_lib/state';
 import {
   ORG_ID,
@@ -23,8 +25,14 @@ import {
 } from '../_lib/test-helpers';
 import { signOn, withdrawSignOn } from './actions';
 
+/** A verified organization the public can see: the one case Sign on is offered. */
+const PUBLIC_ORGANIZATION = { verified: true, irs_status: 'active', admin_hidden: false };
+
 function setup(options: FakeSupabaseOptions = {}): FakeSupabase {
-  const supabase = createFakeSupabase(options);
+  const supabase = createFakeSupabase({
+    ...options,
+    responses: { 'organizations.select': { data: PUBLIC_ORGANIZATION }, ...options.responses },
+  });
   fake.client = supabase.client;
   return supabase;
 }
@@ -51,9 +59,63 @@ describe('signOn', () => {
       signed_by: USER_ID,
     });
     expect(revalidatePath).toHaveBeenCalledWith('/dashboard/agenda');
+    // The profile check reads the member's own organization, never one named in the form.
+    const read = supabase.find('organizations', 'select');
+    expect(read?.columns).toBe('verified, irs_status, admin_hidden');
+    expect(read?.filters).toEqual([['eq', 'id', ORG_ID]]);
   });
 
-  it('explains a refusal by row level security, as when the profile is not verified', async () => {
+  it.each([
+    ['an admin hid', { admin_hidden: true }],
+    ['an admin merged into another', { admin_hidden: true, irs_status: 'active' }],
+    ['the IRS lists as revoked', { irs_status: 'revoked' }],
+    ['the IRS no longer lists', { irs_status: 'unknown' }],
+  ])(
+    'refuses an organization %s, as the position page does, without inserting',
+    async (_case, overrides) => {
+      const supabase = setup({
+        responses: { 'organizations.select': { data: { ...PUBLIC_ORGANIZATION, ...overrides } } },
+      });
+      const state = await signOn(IDLE_STATE, formDataOf({ position_id: POSITION_ID }));
+      expect(state.status).toBe('error');
+      expect(state.message).toBe(SIGN_ON_NOT_PUBLIC_MESSAGE);
+      expect(state.message).toBe(
+        "Your organization's profile is not public, so it cannot sign this position.",
+      );
+      expect(supabase.find('sign_ons', 'insert')).toBeUndefined();
+      expect(revalidatePath).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refuses an unverified organization before the insert, in the position page words', async () => {
+    const supabase = setup({
+      responses: {
+        'organizations.select': {
+          data: { ...PUBLIC_ORGANIZATION, verified: false, admin_hidden: true },
+        },
+      },
+    });
+    const state = await signOn(IDLE_STATE, formDataOf({ position_id: POSITION_ID }));
+    expect(state.message).toBe(SIGN_ON_NOT_VERIFIED_MESSAGE);
+    expect(supabase.find('sign_ons', 'insert')).toBeUndefined();
+  });
+
+  it('inserts nothing when the organization cannot be read', async () => {
+    const failed = setup({
+      responses: { 'organizations.select': { data: null, error: { message: 'timeout' } } },
+    });
+    expect((await signOn(IDLE_STATE, formDataOf({ position_id: POSITION_ID }))).message).toBe(
+      SAVE_FAILED_MESSAGE,
+    );
+    expect(failed.find('sign_ons', 'insert')).toBeUndefined();
+    const missing = setup({ responses: { 'organizations.select': { data: null } } });
+    expect((await signOn(IDLE_STATE, formDataOf({ position_id: POSITION_ID }))).message).toBe(
+      SAVE_FAILED_MESSAGE,
+    );
+    expect(missing.find('sign_ons', 'insert')).toBeUndefined();
+  });
+
+  it('explains a refusal by row level security, as when the position closed meanwhile', async () => {
     setup({
       responses: {
         'sign_ons.insert': {

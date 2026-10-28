@@ -16,6 +16,14 @@
 // live (findMembership, canStartNewSubscription). Checkout refuses a second purchase for the same
 // reason (checkout.ts).
 //
+// Event order. Stripe does not deliver events in order, and a retry after a 409 or a 500 lands
+// after newer events, so event.data.object can be older than the row it would overwrite. The
+// subscription and invoice handlers therefore mirror the subscription as Stripe holds it now
+// (currentSubscription), not the event's snapshot: a late customer.subscription.updated cannot
+// bring back a canceled membership, and a late invoice.payment_failed cannot set past_due on a
+// subscription that has since been canceled or paid. A canceled subscription is final in Stripe,
+// so customer.subscription.deleted mirrors its own event.
+//
 // Payment methods: cards only. Checkout completes with an active or trialing subscription, so
 // checkout.session.completed is the welcome moment. A delayed payment method (a bank debit) would
 // complete the session with an incomplete subscription and report the outcome later through
@@ -234,6 +242,19 @@ function nowOf(ctx: HandlerContext): Date {
   return ctx.now ? ctx.now() : new Date();
 }
 
+/**
+ * The subscription as Stripe holds it now, for an event whose snapshot may be stale. With no
+ * Stripe client (the tests' default) the snapshot stands in. A failed lookup throws, so the event
+ * is released and Stripe delivers it again.
+ */
+async function currentSubscription(
+  snapshot: Stripe.Subscription,
+  ctx: HandlerContext,
+): Promise<Stripe.Subscription> {
+  if (!ctx.stripe) return snapshot;
+  return ctx.stripe.subscriptions.retrieve(snapshot.id);
+}
+
 async function resolveSubscription(
   ref: string | Stripe.Subscription | null,
   ctx: HandlerContext,
@@ -409,14 +430,16 @@ export async function handleCheckoutCompleted(
  * checkout handler then sees a subscription it already knows.
  */
 export async function handleSubscriptionUpdated(
-  subscription: Stripe.Subscription,
+  snapshot: Stripe.Subscription,
   ctx: HandlerContext,
   previous?: Partial<Stripe.Subscription>,
 ): Promise<HandleResult> {
-  const found = await findMembership(subscription, ctx);
+  const found = await findMembership(snapshot, ctx);
   if (!found) {
-    return { handled: false, reason: `No membership for subscription ${subscription.id}` };
+    return { handled: false, reason: `No membership for subscription ${snapshot.id}` };
   }
+  // Mirror the subscription as it is now: this event may be older than one already applied.
+  const subscription = await currentSubscription(snapshot, ctx);
   const tookOver = found.stripe_subscription_id !== subscription.id;
   const tier = subscriptionTier(subscription, ctx.env) ?? found.tier;
   const status = mapSubscriptionStatus(subscription.status);
@@ -446,8 +469,12 @@ export async function handleSubscriptionUpdated(
     );
   }
 
+  // This event turned cancel at period end on, and it is still on now.
   const justSetToEnd =
-    subscription.cancel_at_period_end === true && previous?.cancel_at_period_end === false;
+    snapshot.cancel_at_period_end === true &&
+    previous?.cancel_at_period_end === false &&
+    subscription.cancel_at_period_end === true &&
+    subscription.status !== 'canceled';
   if (justSetToEnd && flags && membership.current_period_end) {
     await send(
       ctx,
@@ -490,6 +517,15 @@ export async function handleSubscriptionDeleted(
  * invoice.payment_failed: status past_due and the payment failed email (SPEC 8.2, 8.3). The 14 day
  * grace counts from status_changed_at, which the trigger sets on the first failure, so a retry
  * failure days later does not restart it.
+ *
+ * The invoice says a payment failed, not what the subscription is now. Past due is written, and
+ * the member emailed, only while the subscription Stripe holds now is past due. One that has
+ * since been paid (active or trialing), canceled at the end of dunning, or that never started
+ * (incomplete) is left to its own subscription event, so a late or retried delivery cannot move
+ * a canceled row back to past_due, restart its grace or lock the organization out of Checkout.
+ * A declined Featured add-on (payment_behavior error_if_incomplete) leaves the subscription
+ * active, so it changes nothing here either. Without a Stripe client a canceled row is never
+ * moved.
  */
 export async function handleInvoicePaymentFailed(
   invoice: Stripe.Invoice,
@@ -503,15 +539,25 @@ export async function handleInvoicePaymentFailed(
   if (!found) {
     return { handled: false, reason: `No membership for subscription ${subscriptionId}` };
   }
+  const current = ctx.stripe ? await ctx.stripe.subscriptions.retrieve(subscriptionId) : null;
+  const currentStatus = current ? mapSubscriptionStatus(current.status) : found.status;
+  if (currentStatus !== 'past_due' && (current || found.status === 'canceled')) {
+    return {
+      handled: false,
+      reason: `Subscription ${subscriptionId} is ${current?.status ?? found.status} now, so the failed payment on invoice ${invoice.id} changes nothing`,
+    };
+  }
+  const tier = (current && subscriptionTier(current, ctx.env)) ?? found.tier;
   const membership = await ctx.store.upsert({
     org_id: found.org_id,
     stripe_customer_id: found.stripe_customer_id ?? idOf(invoice.customer),
     stripe_subscription_id: found.stripe_subscription_id,
-    tier: found.tier,
+    tier,
     status: 'past_due',
-    featured_addon: found.featured_addon,
-    posts_per_year: found.posts_per_year,
-    current_period_end: found.current_period_end,
+    featured_addon: current ? subscriptionHasFeatured(current, ctx.env) : found.featured_addon,
+    posts_per_year: isPaidTier(tier) ? postsPerYearForTier(tier) : found.posts_per_year,
+    current_period_end:
+      (current && subscriptionPeriodEnd(current, ctx.env)) ?? found.current_period_end,
   });
   const flags = await ctx.store.getOrganizationFlags(found.org_id);
   const featured = await applyFeatured(ctx, found.org_id, membership, flags);

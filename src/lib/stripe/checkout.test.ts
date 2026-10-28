@@ -99,16 +99,90 @@ describe('createMembershipCheckout', () => {
     ]);
   });
 
-  it('reuses the stored Stripe customer instead of the email', async () => {
-    const { stripe, sessionsCreate } = fakeStripe();
+  it('reuses the stored Stripe customer when the same person bought the lapsed membership', async () => {
+    const { stripe, sessionsCreate, retrieve } = fakeStripe(
+      fakeSubscription({
+        id: 'sub_1',
+        customer: 'cus_existing',
+        status: 'canceled',
+        metadata: { org_id: 'org_1', user_id: 'user_1', tier: 'quarterly' },
+      }),
+    );
     const store = fakeStore({
       organizations: { org_1: {} },
       memberships: [fakeMembership({ stripe_customer_id: 'cus_existing', status: 'canceled' })],
     });
     await createMembershipCheckout(input, { stripe, store, env: PRICE_ENV });
+    expect(retrieve).toHaveBeenCalledWith('sub_1');
     const params = sessionsCreate.mock.calls[0][0];
     expect(params.customer).toBe('cus_existing');
     expect(params.customer_email).toBeUndefined();
+  });
+
+  it("never hands another person the organization's earlier Stripe customer", async () => {
+    // Alice paid for the lapsed membership on cus_existing; Bob buys for the same organization.
+    // Reusing cus_existing would show Bob Alice's email, locked, and bill on her account.
+    const earlier = fakeSubscription({
+      id: 'sub_1',
+      customer: 'cus_existing',
+      status: 'canceled',
+      metadata: { org_id: 'org_1', user_id: 'user_alice', tier: 'quarterly' },
+    });
+    const lapsed = fakeMembership({ stripe_customer_id: 'cus_existing', status: 'canceled' });
+    for (const subscription of [
+      earlier,
+      // A subscription made outside the site carries no buyer.
+      fakeSubscription({ id: 'sub_1', customer: 'cus_existing', status: 'canceled' }),
+      // The row's customer and the subscription's do not agree.
+      fakeSubscription({
+        id: 'sub_1',
+        customer: 'cus_other',
+        status: 'canceled',
+        metadata: { user_id: 'user_1' },
+      }),
+    ]) {
+      const { stripe, sessionsCreate } = fakeStripe(subscription);
+      const store = fakeStore({ organizations: { org_1: {} }, memberships: [lapsed] });
+      await createMembershipCheckout(
+        { ...input, userId: 'user_1', customerEmail: 'bob@example.org' },
+        { stripe, store, env: PRICE_ENV },
+      );
+      const params = sessionsCreate.mock.calls[0][0];
+      expect(params.customer).toBeUndefined();
+      expect(params.customer_email).toBe('bob@example.org');
+    }
+  });
+
+  it('starts a new customer when the earlier subscription cannot be read or there is none', async () => {
+    const failing = fakeStripe();
+    failing.retrieve.mockRejectedValueOnce(new Error('No such subscription: sub_1'));
+    const store = fakeStore({
+      organizations: { org_1: {} },
+      memberships: [fakeMembership({ stripe_customer_id: 'cus_existing', status: 'canceled' })],
+    });
+    await createMembershipCheckout(input, { stripe: failing.stripe, store, env: PRICE_ENV });
+    expect(failing.sessionsCreate.mock.calls[0][0]).toMatchObject({
+      customer_email: 'treasurer@example.org',
+    });
+    expect(failing.sessionsCreate.mock.calls[0][0].customer).toBeUndefined();
+
+    const noSubscription = fakeStripe();
+    await createMembershipCheckout(input, {
+      stripe: noSubscription.stripe,
+      store: fakeStore({
+        organizations: { org_1: {} },
+        memberships: [
+          fakeMembership({
+            stripe_customer_id: 'cus_existing',
+            stripe_subscription_id: null,
+            status: 'canceled',
+          }),
+        ],
+      }),
+      env: PRICE_ENV,
+    });
+    expect(noSubscription.retrieve).not.toHaveBeenCalled();
+    expect(noSubscription.sessionsCreate.mock.calls[0][0].customer).toBeUndefined();
   });
 
   it('works without a store and without an email', async () => {

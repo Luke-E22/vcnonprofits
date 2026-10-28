@@ -207,7 +207,8 @@ $$;
 -- ---------------------------------------------------------------------------
 -- news_quota_used: member-posted items published in the current membership year (SPEC 5.11).
 -- The membership year ends at memberships.current_period_end; without one, the calendar year.
--- RSS imports and coalition items never count.
+-- A story scheduled past the end of the year counts in the year it was posted, so a schedule
+-- cannot step around the quota. RSS imports and coalition items never count.
 -- ---------------------------------------------------------------------------
 
 create or replace function public.news_quota_used(org_id uuid)
@@ -219,8 +220,7 @@ set search_path = public
 as $$
   with window_bounds as (
     select
-      coalesce(m.current_period_end - interval '1 year', date_trunc('year', now())) as starts_at,
-      coalesce(m.current_period_end, date_trunc('year', now()) + interval '1 year') as ends_at
+      coalesce(m.current_period_end - interval '1 year', date_trunc('year', now())) as starts_at
     from (select 1) as one
     left join public.memberships m on m.org_id = news_quota_used.org_id
   )
@@ -229,16 +229,18 @@ as $$
   where n.org_id = news_quota_used.org_id
     and n.source = 'member'
     and n.status <> 'draft'
-    and n.published_at >= w.starts_at
-    and n.published_at < w.ends_at;
+    and n.published_at >= w.starts_at;
 $$;
 
 -- ---------------------------------------------------------------------------
 -- news_items_guard_member_quota: the posting quota (SPEC 5.11), enforced where the row is written.
 -- A member publishing a story (an insert, or an update that takes a draft out of draft) must hold
--- a membership whose posts_per_year is null (unlimited) or above news_quota_used. Drafts, edits to
--- an already published story, RSS and coalition items, admins and the service role pass through.
--- Membership standing itself is checked by the news_items policies in the 0300 migration.
+-- a membership whose posts_per_year is null (unlimited) or above news_quota_used. The story is
+-- dated now or later, never left undated or backdated, so it always lands where news_quota_used
+-- counts it, and a story already out of draft keeps its date, so it cannot be moved out of the
+-- count to free a post. Drafts, other edits to an already published story, RSS and coalition
+-- items, admins and the service role pass through. Membership standing itself is checked by the
+-- news_items policies in the 0300 migration.
 -- ---------------------------------------------------------------------------
 
 create or replace function public.news_items_guard_member_quota()
@@ -257,8 +259,12 @@ begin
     return new;
   end if;
   if tg_op = 'UPDATE' and old.status <> 'draft' then
+    if new.published_at is distinct from old.published_at then
+      raise exception 'A published story keeps its publication date' using errcode = '42501';
+    end if;
     return new;
   end if;
+  new.published_at := greatest(coalesce(new.published_at, now()), now());
   select m.posts_per_year into v_limit
   from public.memberships m
   where m.org_id = new.org_id;
@@ -338,6 +344,15 @@ revoke execute on function public.sign_on_count(uuid) from public;
 revoke execute on function public.news_quota_used(uuid) from public;
 revoke execute on function public.reconcile_featured() from public;
 revoke execute on function public.settings_get(text[]) from public;
+
+-- Supabase's default privileges also grant execute to anon, authenticated and service_role by
+-- name, which the revokes from public above leave in place. The functions those roles must not
+-- call are revoked from them by name: without this anyone with the anon key could run
+-- reconcile_featured() or read every organization's Featured standing through match_candidates().
+revoke execute on function public.featured_membership_active(uuid) from anon;
+revoke execute on function public.match_candidates() from anon, authenticated;
+revoke execute on function public.news_quota_used(uuid) from anon;
+revoke execute on function public.reconcile_featured() from anon, authenticated;
 
 grant execute on function public.featured_membership_active(uuid) to authenticated, service_role;
 grant execute on function public.search_organizations(text, text[], text, boolean, text, int, int)

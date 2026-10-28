@@ -4,7 +4,9 @@
 @import '../components/form/form.css' layer(components);
 @import '../components/content/content.css' layer(components);
 
-/* Font stacks. The two variables come from next/font/local in src/app/fonts.ts. */
+/* Font stacks: tokens.json type.families, with "Newsreader" and "Public Sans" swapped for the
+   next/font/local variables in src/app/fonts.ts (next/font renames the faces). tokens.css does not
+   carry them yet, and src/design/font-stacks.test.ts fails when these drift from tokens.json. */
 @theme inline {
   --font-serif: var(--font-newsreader), Georgia, 'Times New Roman', serif;
   --font-sans: var(--font-public-sans), system-ui, -apple-system, 'Segoe UI', sans-serif;

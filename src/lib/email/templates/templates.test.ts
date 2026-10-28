@@ -254,6 +254,20 @@ describe('adminDigest', () => {
     expect(text).toContain('3 items imported');
   });
 
+  it('says where each claim stands when the status is given', () => {
+    const { text } = adminDigest({
+      newClaims: [
+        { orgName: ORG, method: 'document', status: 'pending' },
+        { orgName: 'Startup Ventura', method: 'email_domain', status: 'approved' },
+      ],
+      imports: [],
+      weekOf: 'October 19, 2026',
+    });
+    expect(text).toContain('Waiting for review');
+    expect(text).toContain('Approved');
+    expect(samples.adminDigest.text).not.toContain('Waiting for review');
+  });
+
   it('says so when there is nothing to report', () => {
     const empty = adminDigest({ newClaims: [], imports: [], weekOf: 'October 19, 2026' });
     expect(empty.text).toContain('No new claims this week.');

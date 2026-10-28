@@ -345,4 +345,18 @@ describe('home page', () => {
     expect(button).toHaveAttribute('href', '/claim');
     expect(button).toHaveClass('vcn-btn-secondary');
   });
+
+  it('sets the member strip button on a raised panel, never straight on the sunken band', async () => {
+    // Light pacific on surface-sunken is 4.47:1, short of 4.5:1 for the secondary button label.
+    await renderHome();
+    const strip = screen.getByRole('region', { name: 'Claim your profile' });
+    expect(strip).toHaveClass('bg-surface-sunken');
+    const button = within(strip).getByRole('link', { name: 'Find your organization' });
+    let ground: Element | null = button;
+    while (ground && !/(^|\s)bg-surface(-raised|-sunken)?(\s|$)/.test(ground.className)) {
+      ground = ground.parentElement;
+    }
+    expect(ground).not.toBe(strip);
+    expect(ground).toHaveClass('bg-surface-raised', 'rounded-lg', 'border-line');
+  });
 });

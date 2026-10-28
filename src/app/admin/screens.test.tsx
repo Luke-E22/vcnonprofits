@@ -530,6 +530,52 @@ describe('Organizations', () => {
     expect(screen.queryByLabelText('Comped tier')).toBeNull();
   });
 
+  it('says Featured stays on through a comped founding membership once founding partner is off', async () => {
+    const membership = {
+      org_id: ORG_ID,
+      tier: 'founding',
+      status: 'comped',
+      featured_addon: true,
+      current_period_end: null,
+    };
+    fakeWith((call) => {
+      if (isQuery(call, 'organizations', 'select') && single(call)) {
+        return { data: { ...ORGANIZATION, founding_partner: false } };
+      }
+      if (isQuery(call, 'memberships', 'select')) return { data: membership };
+      return undefined;
+    });
+    render(await AdminOrganizationPage({ params: Promise.resolve({ id: ORG_ID }) }));
+    expect(screen.getByText('On: Featured add-on')).toBeInTheDocument();
+    expect(
+      screen.getByText('Featured stays on through the founding membership.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'New West Symphony is not a founding partner, but its comped founding membership includes the Featured add-on. To remove Featured, save the comp at another tier or end the comp.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'End the comp' })).toBeInTheDocument();
+    cleanup();
+
+    // A founding partner, or a founding comp already ended, gets no such note.
+    fakeWith((call) => (isQuery(call, 'memberships', 'select') ? { data: membership } : undefined));
+    render(await AdminOrganizationPage({ params: Promise.resolve({ id: ORG_ID }) }));
+    expect(screen.queryByText(/Featured stays on through the founding membership/)).toBeNull();
+    cleanup();
+    fakeWith((call) => {
+      if (isQuery(call, 'organizations', 'select') && single(call)) {
+        return { data: { ...ORGANIZATION, founding_partner: false, featured: false } };
+      }
+      if (isQuery(call, 'memberships', 'select')) {
+        return { data: { ...membership, status: 'canceled' } };
+      }
+      return undefined;
+    });
+    render(await AdminOrganizationPage({ params: Promise.resolve({ id: ORG_ID }) }));
+    expect(screen.queryByText(/Featured stays on through the founding membership/)).toBeNull();
+  });
+
   it('lists the organizations merged into this one on its edit page', async () => {
     const custom = fakeWith((call) =>
       isQuery(call, 'organizations', 'select') && !single(call)

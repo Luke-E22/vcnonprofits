@@ -73,9 +73,13 @@ as $$
   );
 $$;
 
+-- Supabase's default privileges grant execute on every new function in public to anon,
+-- authenticated and service_role by name, so a revoke from public leaves those grants in place. A
+-- function a role must not call is revoked from that role by name as well.
 revoke execute on function public.is_admin() from public;
 revoke execute on function public.my_org_id() from public;
 revoke execute on function public.membership_in_good_standing(uuid) from public;
+revoke execute on function public.membership_in_good_standing(uuid) from anon;
 revoke execute on function public.can_sign_on(uuid) from public;
 grant execute on function public.is_admin() to anon, authenticated, service_role;
 grant execute on function public.my_org_id() to anon, authenticated, service_role;
@@ -87,8 +91,9 @@ grant execute on function public.can_sign_on(uuid) to anon, authenticated, servi
 -- ---------------------------------------------------------------------------
 
 -- Members may change only the member-editable columns of their own organization. Everything else
--- belongs to the IRS import, the claim flow, Stripe or an admin. The service role and direct
--- database connections have no auth.uid() and pass through.
+-- belongs to the IRS import, the claim flow, Stripe or an admin. donor_match_eligible is editable
+-- in one direction only, an opt-out. The service role and direct database connections have no
+-- auth.uid() and pass through.
 create or replace function public.organizations_guard_member_update()
 returns trigger
 language plpgsql
@@ -107,6 +112,13 @@ begin
   end if;
   if (to_jsonb(new) - editable) is distinct from (to_jsonb(old) - editable) then
     raise exception 'Members may update only the member-editable columns of their organization'
+      using errcode = '42501';
+  end if;
+  -- A member may take their organization out of Donor Match (SPEC 4: orgs that opt out) but not
+  -- put it in. false is also how the import and an admin keep private foundations, grantmakers
+  -- and 501(c)(4) and 501(c)(6) organizations out (SPEC 6.4, 7.3), so only an admin turns it on.
+  if new.donor_match_eligible and not old.donor_match_eligible then
+    raise exception 'Only an admin can add an organization to Donor Match'
       using errcode = '42501';
   end if;
   return new;
@@ -212,6 +224,9 @@ create policy org_claims_own_select on public.org_claims
   for select to authenticated
   using (user_id = auth.uid());
 
+-- A document claim points at a file in the claimant's own claim-evidence folder
+-- (<user id>/<org id>/<file>, the folder the storage policy lets them write), so a claim can
+-- never borrow someone else's upload for the admin queue.
 create policy org_claims_own_insert on public.org_claims
   for insert to authenticated
   with check (
@@ -219,6 +234,7 @@ create policy org_claims_own_insert on public.org_claims
     and status = 'pending'
     and reviewed_by is null
     and reviewed_at is null
+    and (evidence_path is null or split_part(evidence_path, '/', 1) = auth.uid()::text)
   );
 
 create policy org_claims_admin_all on public.org_claims

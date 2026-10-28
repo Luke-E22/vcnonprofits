@@ -710,6 +710,28 @@ export type Database = {
         Args: { org_id: string };
         Returns: boolean;
       };
+      // 20261028000200: the display labels of a cause_areas array, joined by spaces; null when
+      // none of the keys is a cause area. search_tsv indexes them beside the keys.
+      cause_area_labels: {
+        Args: { keys: string[] };
+        Returns: string;
+      };
+      // 20261028000200: the ten cause areas of SPEC 6.3 with their labels (src/data/cause-areas.ts).
+      cause_areas: {
+        Args: Record<PropertyKey, never>;
+        Returns: {
+          key: string;
+          label: string;
+        }[];
+      };
+      // 20261028000300: whether the caller's confirmed sign-in email is at the organization's
+      // website host or a subdomain of it. org_claims_own_insert requires it of an email domain
+      // claim. Signed-in callers and the service role only.
+      claim_email_domain_matches: {
+        Args: { org_id: string };
+        Returns: boolean;
+      };
+      // Service role only since 20261028000300.
       featured_membership_active: {
         Args: { org_id: string };
         Returns: boolean;
@@ -739,6 +761,8 @@ export type Database = {
           featured_active: boolean;
         }[];
       };
+      // Since 20261028000300 a signed-in caller gets an answer only about their own organization
+      // (false for any other); an admin and the service role get every one.
       membership_in_good_standing: {
         Args: { org_id: string };
         Returns: boolean;
@@ -747,6 +771,8 @@ export type Database = {
         Args: Record<PropertyKey, never>;
         Returns: string | null;
       };
+      // Since 20261028000300 a signed-in caller gets a count only for their own organization (0 for
+      // any other); an admin and the service role get every one.
       news_quota_used: {
         Args: { org_id: string };
         Returns: number;

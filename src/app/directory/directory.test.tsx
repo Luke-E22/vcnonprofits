@@ -238,7 +238,7 @@ vi.mock('@/lib/data', async () => {
 import { site } from '@/config/site';
 import { data } from '@/lib/data';
 import robots from '@/app/robots';
-import sitemap from '@/app/sitemap';
+import sitemap, { revalidate as sitemapRevalidate } from '@/app/sitemap';
 import { EMPTY_FILTERS } from '@/components/directory/params';
 
 import DirectoryPage, { generateMetadata as directoryMetadata } from './page';
@@ -251,8 +251,15 @@ import {
   serializeJsonLd,
   taxPeriodLabel,
 } from './[slug]/profile';
-import { countLine } from './copy';
-import { organizationSitemapEntries } from './sitemap-entries';
+import { countLine, DIRECTORY_DESCRIPTION, DIRECTORY_LEAD } from './copy';
+import {
+  hasSitemapReads,
+  listAllOrganizations,
+  organizationSitemapEntries,
+  readRemainingPages,
+  SITEMAP_READ_CONCURRENCY,
+  type SitemapRecords,
+} from './sitemap-entries';
 import { searchDirectory } from './search';
 
 // Vitest runs without globals, so Testing Library cannot register its own cleanup.
@@ -419,11 +426,24 @@ describe('/directory', () => {
   it('titles the page Directory, or Search: <q> for a search', async () => {
     const plain = await directoryMetadata({ searchParams: Promise.resolve({}) });
     expect(plain.title).toBe('Directory');
-    expect(plain.description).toMatch(/^Every nonprofit in Ventura County/);
+    expect(plain.description).toBe(DIRECTORY_DESCRIPTION);
     expect(plain.robots).toBeUndefined();
     const search = await directoryMetadata({ searchParams: Promise.resolve({ q: 'food' }) });
     expect(search.title).toBe('Search: food');
     expect(search.robots).toEqual({ index: false, follow: true });
+  });
+
+  it('says the Directory holds nonprofits drawn from IRS records, never every county nonprofit', async () => {
+    // The import keeps subsections 03, 04 and 06 and hides revoked organizations, so neither the
+    // lead nor the description may claim every nonprofit in the county (home, About and /terms).
+    render(await directory());
+    const lead = screen.getByText(DIRECTORY_LEAD);
+    expect(lead).toHaveClass('t-lead');
+    expect(DIRECTORY_LEAD).toMatch(/drawn from public IRS records/);
+    const { description } = await directoryMetadata({ searchParams: Promise.resolve({}) });
+    for (const text of [lead.textContent ?? '', String(description)]) {
+      expect(text).not.toMatch(/every nonprofit|the county.s nonprofits/i);
+    }
   });
 
   it('words the count line for the whole list and for a match', () => {
@@ -532,6 +552,8 @@ describe('/directory/[slug]', () => {
     expect(screen.getByText('Verified by the organization on October 20, 2026')).toHaveClass(
       't-body-strong',
     );
+    // No button on the profile sits inside running text, where .vcn-prose a would restyle it.
+    expect(container.querySelectorAll('.vcn-prose .vcn-btn')).toHaveLength(0);
     expect(screen.queryByRole('heading', { name: 'Is this your organization?' })).toBeNull();
     expect(container.querySelector('img')).toBeNull();
   });
@@ -616,6 +638,14 @@ describe('/directory/[slug]', () => {
     const claim = within(panel).getByRole('link', { name: 'Claim this profile' });
     expect(claim).toHaveAttribute('href', '/claim/oxnard-neighbors-league-oxnard');
     expect(claim).toHaveClass('vcn-btn-primary');
+    // .vcn-prose a (link color, underline) outranks .vcn-btn-primary in the components layer and
+    // would turn the label pacific on navy (2.42:1), so the button sits outside every prose block.
+    expect(claim.closest('.vcn-prose')).toBeNull();
+    expect(panel).not.toHaveClass('vcn-prose');
+    expect(panel).toHaveClass('max-w-(--prose-max)');
+    expect(
+      within(panel).getByText('Claim this profile to update it, post news and join the coalition.'),
+    ).toHaveClass('vcn-prose');
     expect(screen.queryByText(/^Verified by the organization/)).toBeNull();
   });
 
@@ -637,6 +667,10 @@ describe('/directory/[slug]', () => {
       title: 'Harbor Arts Foundation',
       url: '/directory/harbor-arts-foundation-ventura',
     });
+    // Next attaches ./opengraph-image.tsx (the name on navy) only while this segment's openGraph has
+    // no images key; with one, a shared profile would carry no image at all, or the wrong one.
+    expect(withMission.openGraph).not.toHaveProperty('images');
+    expect(withMission).not.toHaveProperty('twitter');
     const withoutMission = await profileMetadata({
       params: Promise.resolve({ slug: 'oxnard-neighbors-league-oxnard' }),
     });
@@ -655,15 +689,32 @@ describe('profile helpers', () => {
   });
 
   it('builds the public logo URL only when Supabase is configured', () => {
-    expect(logoUrl('abc/logo.png', 'https://project.supabase.co/')).toBe(
+    const supabaseUrl = 'https://project.supabase.co';
+    expect(logoUrl('abc/logo.png', { supabaseUrl: `${supabaseUrl}/` })).toBe(
       'https://project.supabase.co/storage/v1/object/public/logos/abc/logo.png',
     );
-    expect(logoUrl('logos/abc/my logo.png', 'https://project.supabase.co')).toBe(
+    expect(logoUrl('logos/abc/my logo.png', { supabaseUrl })).toBe(
       'https://project.supabase.co/storage/v1/object/public/logos/abc/my%20logo.png',
     );
-    expect(logoUrl('abc/logo.png', '')).toBeNull();
-    expect(logoUrl(null, 'https://project.supabase.co')).toBeNull();
-    expect(logoUrl('https://elsewhere.example/logo.png', 'https://project.supabase.co')).toBeNull();
+    expect(logoUrl('abc/logo.png', { supabaseUrl: '' })).toBeNull();
+    expect(logoUrl(null, { supabaseUrl })).toBeNull();
+    expect(logoUrl('https://elsewhere.example/logo.png', { supabaseUrl })).toBeNull();
+  });
+
+  it('versions the logo URL with updated_at so a replaced logo at the same path shows at once', () => {
+    // A same-type replacement overwrites <org id>/logo.<ext> with an hour's cache, as the dashboard
+    // knows: its preview adds ?v=updated_at too.
+    const supabaseUrl = 'https://project.supabase.co';
+    expect(logoUrl('abc/logo.png', { supabaseUrl, version: '2026-10-21T00:00:00+00:00' })).toBe(
+      'https://project.supabase.co/storage/v1/object/public/logos/abc/logo.png?v=2026-10-21T00%3A00%3A00%2B00%3A00',
+    );
+    expect(logoUrl('abc/logo.png', { supabaseUrl, version: '  ' })).toBe(
+      'https://project.supabase.co/storage/v1/object/public/logos/abc/logo.png',
+    );
+    expect(logoUrl('abc/logo.png', { supabaseUrl, version: null })).toBe(
+      'https://project.supabase.co/storage/v1/object/public/logos/abc/logo.png',
+    );
+    expect(logoUrl(null, { supabaseUrl, version: '2026-10-21T00:00:00Z' })).toBeNull();
   });
 
   it('shows an uploaded logo with its alt text when the URL can be built', async () => {
@@ -676,7 +727,7 @@ describe('profile helpers', () => {
       render(await profile('ojai-youth-choir-ojai'));
       expect(screen.getByRole('img', { name: 'Ojai Youth Choir logo' })).toHaveAttribute(
         'src',
-        'https://project.supabase.co/storage/v1/object/public/logos/org-id/logo.png',
+        `https://project.supabase.co/storage/v1/object/public/logos/org-id/logo.png?v=${encodeURIComponent(withLogo.updated_at)}`,
       );
       spy.mockRestore();
     } finally {
@@ -778,6 +829,112 @@ describe('sitemap and robots', () => {
     expect(urls).toContain(`${origin}/about/policy/keep-the-parks-open`);
     expect(urls).not.toContain(`${origin}/about/policy/a-draft-position`);
     expect(new Set(urls).size).toBe(urls.length);
+  });
+
+  it('caches the sitemap for an hour once its reads leave cookies alone', () => {
+    expect(sitemapRevalidate).toBe(3600);
+  });
+
+  it('reads every record through listSitemapRecords when the data layer offers it', async () => {
+    // 12,500 stories: more than the paged fallback's 200 pages of 60, which counts RSS imports too.
+    const records: SitemapRecords = {
+      organizations: [
+        { slug: 'harbor-arts-foundation-ventura', updated_at: '2026-10-21T00:00:00Z' },
+        { slug: 'harbor-arts-foundation-ventura', updated_at: '2026-10-21T00:00:00Z' },
+        { slug: 'piru-river-park-alliance-piru', updated_at: null },
+        { slug: '', updated_at: null },
+      ],
+      stories: Array.from({ length: 12_500 }, (_, index) => ({
+        slug: `member-story-${index}`,
+        updated_at: '2026-10-12T16:00:00Z',
+      })),
+      positions: [{ slug: 'keep-the-parks-open', updated_at: '2026-10-05T00:00:00Z' }],
+    };
+    const source = data as typeof data & { listSitemapRecords?: () => Promise<SitemapRecords> };
+    const listSitemapRecords = vi.fn(async () => records);
+    source.listSitemapRecords = listSitemapRecords;
+    const search = vi.spyOn(data, 'searchOrganizations');
+    const news = vi.spyOn(data, 'listNews');
+    const positions = vi.spyOn(data, 'listPolicyPositions');
+    try {
+      expect(hasSitemapReads(data)).toBe(true);
+      const entries = await sitemap();
+      expect(listSitemapRecords).toHaveBeenCalledTimes(1);
+      expect(search).not.toHaveBeenCalled();
+      expect(news).not.toHaveBeenCalled();
+      expect(positions).not.toHaveBeenCalled();
+      const urls = entries.map((entry) => entry.url);
+      expect(urls.filter((url) => url.includes('/directory/'))).toEqual([
+        `${origin}/directory/harbor-arts-foundation-ventura`,
+        `${origin}/directory/piru-river-park-alliance-piru`,
+      ]);
+      expect(urls.filter((url) => url.includes('/news/'))).toHaveLength(12_500);
+      expect(urls).toContain(`${origin}/news/member-story-12499`);
+      expect(urls).toContain(`${origin}/about/policy/keep-the-parks-open`);
+      const piru = entries.find((entry) => entry.url.endsWith('/piru-river-park-alliance-piru'));
+      expect(piru).toEqual({ url: `${origin}/directory/piru-river-park-alliance-piru` });
+      const index = entries.find((entry) => entry.url === `${origin}/directory`);
+      expect(index?.lastModified).toEqual(new Date('2026-10-21T00:00:00Z'));
+    } finally {
+      delete source.listSitemapRecords;
+      search.mockRestore();
+      news.mockRestore();
+      positions.mockRestore();
+    }
+    expect(hasSitemapReads(data)).toBe(false);
+  });
+
+  it('pages the Directory with at most six reads in flight when there is no narrow read', async () => {
+    const total = 3855;
+    let inFlight = 0;
+    let peak = 0;
+    const searchOrganizations = vi.fn<DataSource['searchOrganizations']>(async (params) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      inFlight -= 1;
+      const page = params.page ?? 1;
+      const perPage = params.perPage ?? 24;
+      const start = (page - 1) * perPage;
+      const items = Array.from(
+        { length: Math.max(0, Math.min(perPage, total - start)) },
+        (_, i) => ({
+          id: `org-${start + i}`,
+          slug: `org-${start + i}`,
+          name: `Org ${start + i}`,
+          city_normalized: null,
+          revenue_band: null,
+          cause_areas: [],
+          mission: null,
+          verified: false,
+          featured: false,
+          updated_at: '2026-10-01T00:00:00Z',
+        }),
+      );
+      return { items, total, page, perPage };
+    });
+    const source = { searchOrganizations } as unknown as DataSource;
+    const organizations = await listAllOrganizations(source);
+    expect(organizations).toHaveLength(total);
+    expect(organizations.at(-1)?.slug).toBe('org-3854');
+    expect(searchOrganizations).toHaveBeenCalledTimes(81);
+    expect(peak).toBeLessThanOrEqual(SITEMAP_READ_CONCURRENCY);
+    expect(SITEMAP_READ_CONCURRENCY).toBe(6);
+  });
+
+  it('reads the remaining pages in order, a batch at a time', async () => {
+    const started: number[] = [];
+    const pages = await readRemainingPages(
+      9,
+      async (page) => {
+        started.push(page);
+        return page * 10;
+      },
+      3,
+    );
+    expect(pages).toEqual([20, 30, 40, 50, 60, 70, 80, 90]);
+    expect(started).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(await readRemainingPages(1, async (page) => page)).toEqual([]);
   });
 
   it('keeps private and signed-in areas out of search and points at the sitemap', () => {

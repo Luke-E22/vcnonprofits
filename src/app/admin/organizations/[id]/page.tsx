@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { ReactNode } from 'react';
-import { SubmitButton } from '@/components/form';
+import { Notice, SubmitButton } from '@/components/form';
 import { Button } from '@/components/ui';
 import { AdminActionForm } from '@/components/admin/AdminActionForm';
 import { MembershipCompForm } from '@/components/admin/MembershipCompForm';
@@ -103,6 +103,13 @@ export default async function AdminOrganizationPage({
   const hidden = hiddenText(org);
   const merged = org.merged_into !== null;
   const stripeManaged = isStripeManaged(membership);
+  // The comped founding tier carries the Featured add-on (compedMembershipValues), so unticking
+  // Founding partner leaves the organization Featured until the comp changes tier or ends.
+  const featuredThroughFoundingComp =
+    membership?.status === 'comped' &&
+    membership.tier === 'founding' &&
+    membership.featured_addon &&
+    !org.founding_partner;
 
   return (
     <div className="flex flex-col gap-space-7">
@@ -215,6 +222,15 @@ export default async function AdminOrganizationPage({
                 ? ` Today: ${membershipText(membership)}.`
                 : ' It has no membership today.'}
             </p>
+            {featuredThroughFoundingComp ? (
+              <Notice tone="gold" title="Featured stays on through the founding membership.">
+                <p>
+                  {org.name} is not a founding partner, but its comped founding membership includes
+                  the Featured add-on. To remove Featured, save the comp at another tier or end the
+                  comp.
+                </p>
+              </Notice>
+            ) : null}
             <MembershipCompForm
               action={saveOrganizationMembership}
               organizationId={org.id}

@@ -1,8 +1,10 @@
 // Merge a duplicate organization into another one (SPEC 5.12 "merge duplicates").
 //
 // Everything that belongs to the source moves to the target: news_items, org_claims (but for an
-// open claim by someone who already has one open on the target), rss_feeds, sign_ons, the
-// membership when the target has none, and the claim itself when the target is unclaimed.
+// open claim by someone who already has one open on the target), rss_feeds (unless the target has
+// a feed of its own, since the dashboard and the hourly import keep one feed per organization),
+// sign_ons, the membership (when the target has none, or only a canceled one that the source's
+// live membership replaces), and the claim itself when the target is unclaimed.
 // Organizations merged into the source earlier now point at the target. The source is
 // then hidden: admin_hidden true and merged_into the target, and no longer claimed or verified,
 // since its claim now lives on the target. It is never deleted, and its irs_status is left as the
@@ -36,6 +38,25 @@ const PAGE_SIZE = 1000;
  */
 const OPEN_CLAIM_STATUSES = ['pending', 'approved'];
 
+/** A membership row as the merge reads it. */
+interface MembershipRow {
+  id: string;
+  org_id: string;
+  /** Read since the live check needs it; a row read without it is treated as live. */
+  status?: string | null;
+  stripe_subscription_id?: string | null;
+}
+
+/**
+ * A membership that still gives standing or bills: everything but canceled (the statuses
+ * canStartNewSubscription and membership_in_good_standing treat as over). A row whose status was
+ * not read counts as live, so nothing is replaced on a guess.
+ */
+function isLiveMembership(row: MembershipRow | null): boolean {
+  if (!row) return false;
+  return row.status !== 'canceled';
+}
+
 /** A merge that cannot go ahead. Nothing was written. */
 export class MergeRefusedError extends Error {
   constructor(message: string) {
@@ -57,6 +78,8 @@ export interface MergeOutcome {
   /** Sign-ons on a position the target had already signed, removed so the count is not doubled. */
   signOnDuplicatesRemoved: number;
   rssFeedsMoved: number;
+  /** RSS feeds left with the source because the target has a feed of its own. */
+  rssFeedsKept?: number;
   newsItemsMoved: number;
   /** RSS stories both organizations imported: the source's copy is hidden by the admin and moved. */
   newsDuplicatesHidden: number;
@@ -66,7 +89,13 @@ export interface MergeOutcome {
    * target, which the one-open-claim index would refuse a second of.
    */
   claimsKept: number;
+  /**
+   * moved: the source's membership is the target's now (replacing a canceled one the target held,
+   * see membershipReplaced). kept: the target keeps its own and the source keeps its.
+   */
   membership: 'moved' | 'kept' | 'none';
+  /** True when the target's canceled membership was removed so the source's live one could move. */
+  membershipReplaced?: boolean;
   /** True when the source's claimant now holds the target. */
   claimTransferred: boolean;
   profilesMoved: number;
@@ -176,10 +205,10 @@ export async function mergeOrganizations(
 
   const membershipsRead = await admin
     .from('memberships')
-    .select('id, org_id')
+    .select('id, org_id, status, stripe_subscription_id')
     .in('org_id', [source.id, target.id]);
   check('reading memberships', membershipsRead.error);
-  const memberships = (membershipsRead.data ?? []) as Array<{ id: string; org_id: string }>;
+  const memberships = (membershipsRead.data ?? []) as MembershipRow[];
   const sourceMembership = memberships.find((row) => row.org_id === source.id) ?? null;
   const targetMembership = memberships.find((row) => row.org_id === target.id) ?? null;
 
@@ -213,13 +242,34 @@ export async function mergeOrganizations(
     .select('id');
   check('moving sign-ons', signOnsMoved.error);
 
-  // 2b. rss_feeds.
-  const feedsMoved = await admin
-    .from('rss_feeds')
-    .update({ org_id: target.id })
-    .eq('org_id', source.id)
-    .select('id');
-  check('moving RSS feeds', feedsMoved.error);
+  // 2b. rss_feeds. The dashboard's RSS tab shows one feed per organization (the oldest) while the
+  // hourly import reads every row, so a target that has a feed keeps only its own: the source's
+  // stays with the source, which is hidden, so the import skips it, and the admin is told which
+  // address stayed behind.
+  const targetFeeds = await admin.from('rss_feeds').select('id').eq('org_id', target.id).limit(1);
+  check("reading the target's RSS feeds", targetFeeds.error);
+  let rssFeedsKept = 0;
+  let feedsMoved: { data: unknown };
+  if (count(targetFeeds.data) > 0) {
+    const sourceFeeds = await admin.from('rss_feeds').select('id, url').eq('org_id', source.id);
+    check('reading RSS feeds', sourceFeeds.error);
+    const kept = (sourceFeeds.data ?? []) as Array<{ id: string; url: string }>;
+    rssFeedsKept = kept.length;
+    if (kept.length > 0) {
+      notes.push(
+        `${target.name} already has an RSS feed, so ${source.name}'s (${kept.map((feed) => feed.url).join(', ')}) stayed with it and is not imported. Change ${target.name}'s feed if that address is the right one.`,
+      );
+    }
+    feedsMoved = { data: [] };
+  } else {
+    const moved = await admin
+      .from('rss_feeds')
+      .update({ org_id: target.id })
+      .eq('org_id', source.id)
+      .select('id');
+    check('moving RSS feeds', moved.error);
+    feedsMoved = moved;
+  }
 
   // 2c. news_items: unique on (org_id, rss_guid). A story both organizations imported from the
   // same feed loses its guid on the source's copy, so it can move without a clash, and is hidden
@@ -306,9 +356,31 @@ export async function mergeOrganizations(
     );
   }
 
-  // 2e. memberships: unique on org_id, so it moves only when the target has none.
+  // 2e. memberships: unique on org_id. The source's moves when the target has none. When the
+  // target holds only a canceled one and the source's is live, the canceled row (no standing,
+  // nothing billing) is removed first and the live one moves, so the target, which now has the
+  // source's claim, stories and feed, keeps the paid membership and its Featured add-on. Two live
+  // memberships stay where they are, and the admin is told which subscription is the extra one.
   let membership: MergeOutcome['membership'] = 'none';
-  if (sourceMembership && !targetMembership) {
+  let membershipReplaced = false;
+  const replaceTarget =
+    sourceMembership !== null &&
+    targetMembership !== null &&
+    isLiveMembership(sourceMembership) &&
+    !isLiveMembership(targetMembership);
+  if (sourceMembership && (!targetMembership || replaceTarget)) {
+    if (targetMembership && replaceTarget) {
+      const removed = await admin
+        .from('memberships')
+        .delete()
+        .eq('id', targetMembership.id)
+        .eq('status', 'canceled');
+      check("removing the target's canceled membership", removed.error);
+      membershipReplaced = true;
+      notes.push(
+        `${target.name}'s canceled membership record was removed so ${source.name}'s membership could move to it.`,
+      );
+    }
     const moved = await admin
       .from('memberships')
       .update({ org_id: target.id })
@@ -317,9 +389,13 @@ export async function mergeOrganizations(
     membership = 'moved';
   } else if (sourceMembership && targetMembership) {
     membership = 'kept';
-    notes.push(
-      `Both organizations have a membership. ${source.name} keeps its own; cancel the duplicate subscription in Stripe.`,
-    );
+    if (isLiveMembership(sourceMembership) && isLiveMembership(targetMembership)) {
+      notes.push(
+        sourceMembership.stripe_subscription_id
+          ? `Both organizations have a live membership. ${target.name} keeps its own; cancel ${source.name}'s subscription ${sourceMembership.stripe_subscription_id} in the Stripe Dashboard if it duplicates it.`
+          : `Both organizations have a live membership. ${target.name} keeps its own; end ${source.name}'s comped membership on its edit page if it duplicates it.`,
+      );
+    }
   }
 
   // 2f. The claim. The target takes the source's claimant when it has none; the profiles that
@@ -385,11 +461,13 @@ export async function mergeOrganizations(
     signOnsMoved: count(signOnsMoved.data),
     signOnDuplicatesRemoved: duplicateSignOns.length,
     rssFeedsMoved: count(feedsMoved.data),
+    rssFeedsKept,
     newsItemsMoved: count(newsMoved.data),
     newsDuplicatesHidden: duplicateStories.length,
     claimsMoved: count(claimsMoved.data),
     claimsKept: keptClaims.length,
     membership,
+    membershipReplaced,
     claimTransferred,
     profilesMoved,
     earlierMergesMoved: count(earlierMerges.data),
@@ -411,9 +489,14 @@ export function mergeSummary(outcome: MergeOutcome): string[] {
   if (outcome.newsDuplicatesHidden > 0) {
     lines.push(`Duplicate imported stories hidden: ${outcome.newsDuplicatesHidden}`);
   }
+  if ((outcome.rssFeedsKept ?? 0) > 0) {
+    lines.push(`RSS feeds left with the merged organization: ${outcome.rssFeedsKept}`);
+  }
   lines.push(
     outcome.membership === 'moved'
-      ? 'Membership moved'
+      ? outcome.membershipReplaced
+        ? "Membership moved, replacing the target's canceled one"
+        : 'Membership moved'
       : outcome.membership === 'kept'
         ? 'Membership not moved: the target already has one'
         : 'No membership to move',

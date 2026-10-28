@@ -10,13 +10,16 @@
 // data/fixtures files instead.
 //
 // Refresh contract (SPEC 7.4; CLAUDE.md hard rule): a first-time insert writes the whole row. An
-// existing row receives only refreshFields() from map-row.ts plus the revenue provenance columns,
-// so mission, description, website, donate_url, logo, cause_areas, match_vector, cities_served,
-// countywide, verified, featured, founding partner flags and the slug are never overwritten. A row
-// whose source is 'manual' (the founding partners from seed.sql) keeps that source too, so it never
-// joins the absent-from-file check. An admin hide or merge (admin_hidden, merged_into, the
-// 20261028000100 migration) is never written by a refresh, so it outlives every run; the
-// absent-from-file check may still mark a hidden row unknown, which the public never sees.
+// existing row receives only refreshFields() from map-row.ts plus the revenue provenance columns
+// and its own stored slug, sent back unchanged, so mission, description, website, donate_url, logo,
+// cause_areas, match_vector, cities_served, countywide, verified, featured and the founding partner
+// flags are never overwritten and the slug never changes. The one exception is
+// donor_match_eligible, which a refresh may turn off (never on) when the file reclassifies an
+// organization out of Donor Match (SPEC 7.3: private foundations, grantmakers, subsections other
+// than 03). A row whose source is 'manual' (the founding partners from seed.sql) keeps that source
+// too, so it never joins the absent-from-file check. An admin hide or merge (admin_hidden,
+// merged_into, the 20261028000100 migration) is never written by a refresh, so it outlives every
+// run; the absent-from-file check may still mark a hidden row unknown, which the public never sees.
 //
 // Safety: a file that parses but yields far fewer county rows than the last one (a truncated
 // download, a reorganized extract, a ZIP list edit) is refused before anything is written, so one
@@ -51,6 +54,7 @@ import type {
 import { classifyRow } from './county-filter';
 import { ensureBmfFile, type BmfFileInfo } from './download';
 import {
+  isDonorMatchEligible,
   refreshFields,
   rowToOrganization,
   type IrsOrganization,
@@ -168,7 +172,36 @@ export interface ExistingOrganization {
   irs_status: string;
   revenue_source: string;
   revenue_tax_period: string | null;
+  /** The stored IRS codes, so a reclassification out of Donor Match can be seen (SPEC 7.3). */
+  subsection: string | null;
+  foundation_code: string | null;
+  ntee_code: string | null;
+  donor_match_eligible: boolean;
 }
+
+/** The columns fetchExistingByEin reads, in the order SupabaseImportStore selects them. */
+export const EXISTING_ORGANIZATION_COLUMNS = [
+  'id',
+  'ein',
+  'slug',
+  'source',
+  'founding_partner',
+  'irs_status',
+  'revenue_source',
+  'revenue_tax_period',
+  'subsection',
+  'foundation_code',
+  'ntee_code',
+  'donor_match_eligible',
+] as const satisfies readonly (keyof ExistingOrganization)[];
+
+/**
+ * The organizations columns that are NOT NULL with no default (20261027000200_tables.sql). The
+ * refresh writes through INSERT ... ON CONFLICT (ein) DO UPDATE, and Postgres checks NOT NULL on
+ * the proposed row before it looks for the conflict, so every refresh row must carry all three
+ * even though only the update branch runs.
+ */
+export const ORGANIZATION_REQUIRED_COLUMNS = ['ein', 'slug', 'name'] as const;
 
 /** An organization with source 'irs_bmf', for the absent-from-file check and the sanity guard. */
 export interface IrsListedOrganization {
@@ -221,6 +254,16 @@ export type OrganizationRefreshUpdate = Omit<OrganizationRefresh, OptionalRefres
   Partial<Pick<OrganizationRefresh, OptionalRefreshColumn>>;
 
 /**
+ * One row as updateRefreshFields writes it: the refresh columns, the stored slug sent back
+ * unchanged (ORGANIZATION_REQUIRED_COLUMNS), and donor_match_eligible false only when the file
+ * takes the organization out of Donor Match (donorMatchTurnsOff).
+ */
+export type OrganizationRefreshRow = OrganizationRefreshUpdate & {
+  slug: string;
+  donor_match_eligible?: false;
+};
+
+/**
  * Every insertable organizations column, with none optional, so a first-time insert always sends
  * the same keys and the dry run can build a complete Row from it.
  */
@@ -245,7 +288,7 @@ export interface ImportStore {
   /** Insert first-time organizations. A row whose EIN already exists is left untouched. */
   insertOrganizations(rows: readonly OrganizationSeedRow[]): Promise<void>;
   /** Write the refresh columns of existing organizations, matched by EIN. Nothing else changes. */
-  updateRefreshFields(rows: readonly OrganizationRefreshUpdate[]): Promise<void>;
+  updateRefreshFields(rows: readonly OrganizationRefreshRow[]): Promise<void>;
   insertImportReview(rows: readonly ImportReviewInsert[]): Promise<void>;
   insertImportLog(row: ImportLogInsert): Promise<void>;
   /** Insert or replace settings rows by key. */
@@ -433,6 +476,24 @@ export function refreshUpdateFor(
   if (keepsProPublicaRevenue(current, full.revenue_tax_period)) skip.push(...REVENUE_COLUMNS);
   if (current.source === 'manual') skip.push('source');
   return skip.length > 0 ? withoutColumns(full, skip) : full;
+}
+
+/**
+ * True when this file takes a Donor Match organization out (SPEC 7.3): the stored IRS codes made it
+ * eligible and the file's codes do not (a private foundation code, a grantmaking NTEE code or a
+ * subsection other than 03), and the flag is still on. A founding partner keeps the eligibility
+ * seed.sql gave it. The refresh never turns the flag on: a false may be a member's opt-out or an
+ * admin's decision, and reinstating it is left to an admin.
+ */
+export function donorMatchTurnsOff(
+  current: Pick<
+    ExistingOrganization,
+    'subsection' | 'foundation_code' | 'ntee_code' | 'donor_match_eligible' | 'founding_partner'
+  >,
+  next: Pick<IrsOrganization, 'subsection' | 'foundation_code' | 'ntee_code'>,
+): boolean {
+  if (!current.donor_match_eligible || current.founding_partner) return false;
+  return isDonorMatchEligible(current) && !isDonorMatchEligible(next);
 }
 
 /** The cause areas a founding partner vector implies, by the rule causeAreasFromNtee uses. */
@@ -806,17 +867,30 @@ async function executeImport(options: RunImportOptions): Promise<RunImportResult
   counts.new = inserts.length;
 
   const revokedEins: string[] = [];
-  const updates: OrganizationRefreshUpdate[] = refreshRows.map(({ org, taxPeriod }) => {
+  let leftDonorMatch = 0;
+  const updates: OrganizationRefreshRow[] = refreshRows.map(({ org, taxPeriod }) => {
     const current = existing.get(org.ein) as ExistingOrganization;
     if (current.irs_status === 'active' && org.irs_status === 'revoked') revokedEins.push(org.ein);
-    return refreshUpdateFor(current, {
-      ...refreshFields(org),
-      revenue_source: 'irs_bmf',
-      revenue_tax_period: taxPeriod,
-    });
+    const turnsOff = donorMatchTurnsOff(current, org);
+    if (turnsOff) leftDonorMatch += 1;
+    return {
+      ...refreshUpdateFor(current, {
+        ...refreshFields(org),
+        revenue_source: 'irs_bmf',
+        revenue_tax_period: taxPeriod,
+      }),
+      // The stored slug, unchanged: the upsert's proposed row must satisfy slug NOT NULL.
+      slug: current.slug,
+      ...(turnsOff ? { donor_match_eligible: false as const } : {}),
+    };
   });
   counts.updated = updates.length;
   counts.revoked = revokedEins.length;
+  if (leftDonorMatch > 0) {
+    log(
+      `${formatCount(leftDonorMatch)} organizations left Donor Match: the file reclassified them as ineligible (SPEC 7.3)`,
+    );
+  }
 
   // Review rows: a file row flagged for review is written once per EIN and reason, so a row an
   // admin resolved last month does not come back and the table does not grow by the whole review
@@ -969,7 +1043,7 @@ export class SupabaseImportStore implements ImportStore {
       const { data, error } = await this.supabase
         .from('organizations')
         .select(
-          'id, ein, slug, source, founding_partner, irs_status, revenue_source, revenue_tax_period',
+          'id, ein, slug, source, founding_partner, irs_status, revenue_source, revenue_tax_period, subsection, foundation_code, ntee_code, donor_match_eligible',
         )
         .in('ein', batch);
       if (error) this.fail('Reading existing organizations', error);
@@ -1048,14 +1122,18 @@ export class SupabaseImportStore implements ImportStore {
     }
   }
 
-  async updateRefreshFields(rows: readonly OrganizationRefreshUpdate[]): Promise<void> {
+  async updateRefreshFields(rows: readonly OrganizationRefreshRow[]): Promise<void> {
     // An upsert on ein with only the refresh columns in the payload becomes
-    // "on conflict (ein) do update set <those columns>", one round trip per batch instead of one
-    // per row. Every row exists (the pipeline checked), so the insert branch never runs; if it
-    // did, the missing not-null slug would make the batch fail rather than write a partial row.
-    // PostgREST needs every object in a request to carry the same keys, so rows that keep their
-    // ProPublica revenue or their manual source (fewer keys) travel in their own batches.
-    const groups = new Map<string, OrganizationRefreshUpdate[]>();
+    // "insert (<those columns>) ... on conflict (ein) do update set <those columns>", one round
+    // trip per batch instead of one per row. Postgres checks NOT NULL on the proposed insert row
+    // before it finds the conflict, so each row carries every column that is NOT NULL with no
+    // default (ORGANIZATION_REQUIRED_COLUMNS): ein, name and the stored slug, which the update
+    // then sets to the value it already has. Every row exists (the pipeline checked), and rows
+    // are never deleted, so the insert branch does not run. PostgREST needs every object in a
+    // request to carry the same keys, so rows that keep their ProPublica revenue or their manual
+    // source, or that leave Donor Match, travel in batches of their own shape.
+    assertRequiredColumns(rows);
+    const groups = new Map<string, OrganizationRefreshRow[]>();
     for (const row of rows) {
       const shape = Object.keys(row).sort().join(',');
       const group = groups.get(shape) ?? [];
@@ -1066,7 +1144,7 @@ export class SupabaseImportStore implements ImportStore {
       for (const batch of chunk(group, this.batchSize)) {
         const { error } = await this.supabase
           .from('organizations')
-          .upsert(batch as unknown as OrganizationInsert[], { onConflict: 'ein' });
+          .upsert(batch as OrganizationInsert[], { onConflict: 'ein' });
         if (error) this.fail('Refreshing organizations', error);
       }
     }
@@ -1119,6 +1197,25 @@ export class SupabaseImportStore implements ImportStore {
   }
 }
 
+/**
+ * Refuse a refresh row that misses a NOT NULL column with no default, as Postgres would with
+ * 23502 before it looks for the conflicting row. Both stores apply it, so the in-memory store
+ * used by the tests fails where the database would.
+ */
+export function assertRequiredColumns(rows: readonly object[]): void {
+  for (const row of rows) {
+    for (const column of ORGANIZATION_REQUIRED_COLUMNS) {
+      const value = (row as Record<string, unknown>)[column];
+      if (value === undefined || value === null) {
+        const ein = (row as { ein?: unknown }).ein;
+        throw new Error(
+          `Refreshing organizations failed: null value in column "${column}" of relation "organizations" violates not-null constraint (EIN ${String(ein ?? 'unknown')})`,
+        );
+      }
+    }
+  }
+}
+
 /** The same operations on in-memory maps, for tests and for a dry run's unused store slot. */
 export class FakeImportStore implements ImportStore {
   /** Organizations by EIN, as full rows. */
@@ -1166,6 +1263,10 @@ export class FakeImportStore implements ImportStore {
         irs_status: row.irs_status,
         revenue_source: row.revenue_source,
         revenue_tax_period: row.revenue_tax_period,
+        subsection: row.subsection,
+        foundation_code: row.foundation_code,
+        ntee_code: row.ntee_code,
+        donor_match_eligible: row.donor_match_eligible,
       });
     }
     return out;
@@ -1208,8 +1309,9 @@ export class FakeImportStore implements ImportStore {
     }
   }
 
-  async updateRefreshFields(rows: readonly OrganizationRefreshUpdate[]): Promise<void> {
+  async updateRefreshFields(rows: readonly OrganizationRefreshRow[]): Promise<void> {
     this.calls.push('updateRefreshFields');
+    assertRequiredColumns(rows);
     const timestamp = this.clock().toISOString();
     for (const row of rows) {
       const current = this.organizations.get(row.ein);

@@ -7,7 +7,12 @@ import type { AdminSupabaseClient } from '@/lib/supabase/admin';
 import type { ServerSupabaseClient } from '@/lib/supabase/server';
 import type { Database } from '@/lib/supabase/types';
 
-import { READ_ALL_PAGE_SIZE, readMatchCandidates, SupabaseDataSource } from './supabase';
+import {
+  MATCH_CANDIDATES_TTL_MS,
+  READ_ALL_PAGE_SIZE,
+  readMatchCandidates,
+  SupabaseDataSource,
+} from './supabase';
 import { makeNewsItem, makeOrganization, makePolicyPosition, UUIDS } from './test-helpers';
 import { DIRECTORY_MAX_PAGE_SIZE, DIRECTORY_PAGE_SIZE, NEWS_PAGE_SIZE } from './types';
 
@@ -104,6 +109,36 @@ function pagedById<Row extends { id: string }>(rows: readonly Row[], maxRows = I
     const kept = typeof after === 'string' ? sorted.filter((row) => row.id > after) : sorted;
     return kept.slice(0, Math.min(typeof limit === 'number' ? limit : Infinity, maxRows));
   };
+}
+
+interface SignOnRow {
+  id: string;
+  position_id: string;
+  signed_at?: string;
+  organizations?: unknown;
+}
+
+/**
+ * Answers the sign_ons reads the way PostgREST would: a head request with count exact gets the
+ * number of the position's rows and no rows, and a list read gets one page of them in id order,
+ * cut at the limit and at the server's max rows.
+ */
+function signOnsTable(rows: readonly SignOnRow[], maxRows = Infinity) {
+  return (chained: Call[]) => {
+    const position = chained.find((call) => call.method === 'eq' && call.args[0] === 'position_id')
+      ?.args[1];
+    const forPosition = rows.filter((row) => row.position_id === position);
+    const select = chained.find((call) => call.method === 'select');
+    if ((select?.args[1] as { head?: boolean } | undefined)?.head) {
+      return { data: null, error: null, count: forPosition.length };
+    }
+    return pagedById(forPosition, maxRows)(chained);
+  };
+}
+
+/** A uuid whose order follows its number. */
+function rowId(index: number): string {
+  return `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
 }
 
 function dataSource(
@@ -497,6 +532,57 @@ describe('SupabaseDataSource Donor Match', () => {
     expect(none.admin.tableNames).toEqual([]);
   });
 
+  it('reads the candidates once a minute per instance and shares the read between quizzes', async () => {
+    let at = NOW.getTime();
+    const pub = fakeClient({ organizations: pagedById([{ id: ORG.id }]) });
+    const admin = fakeClient({ 'rpc:match_candidates': pagedById([CANDIDATE_ROW]) });
+    const source = new SupabaseDataSource({
+      getClient: async () => pub.client,
+      getAdminClient: () => admin.client,
+      now: () => new Date(at),
+    });
+    const rpcReads = () => admin.calls.filter((call) => call.method === 'rpc').length;
+
+    // Two quizzes at once share one read; each gets its own array.
+    const [first, second] = await Promise.all([
+      source.getMatchCandidates(),
+      source.getMatchCandidates(),
+    ]);
+    expect(first).toEqual(second);
+    expect(first).not.toBe(second);
+    const perRead = rpcReads();
+    expect(perRead).toBeGreaterThan(0);
+
+    at += MATCH_CANDIDATES_TTL_MS - 1;
+    expect(await source.getMatchCandidates()).toEqual(first);
+    expect(rpcReads()).toBe(perRead);
+
+    at += 1;
+    await source.getMatchCandidates();
+    expect(rpcReads()).toBe(2 * perRead);
+
+    source.invalidateMatchCandidates();
+    await source.getMatchCandidates();
+    expect(rpcReads()).toBe(3 * perRead);
+    expect(MATCH_CANDIDATES_TTL_MS).toBe(60_000);
+  });
+
+  it('does not keep a failed candidate read', async () => {
+    let fail = true;
+    const admin = fakeClient({
+      'rpc:match_candidates': (chained: Call[]) =>
+        fail ? { data: null, error: { message: 'timeout' } } : pagedById([CANDIDATE_ROW])(chained),
+    });
+    const source = new SupabaseDataSource({
+      getClient: async () => fakeClient({ organizations: pagedById([]) }).client,
+      getAdminClient: () => admin.client,
+      now: () => NOW,
+    });
+    await expect(source.getMatchCandidates()).rejects.toThrow('match_candidates: timeout');
+    fail = false;
+    expect(await source.getMatchCandidates()).toHaveLength(1);
+  });
+
   it('lets the admin preview read the candidates and verified ids with one service role client', async () => {
     const admin = fakeClient({
       'rpc:match_candidates': pagedById([CANDIDATE_ROW]),
@@ -769,11 +855,15 @@ const POSITION = makePolicyPosition({
 });
 
 describe('SupabaseDataSource policy positions', () => {
-  it('lists published and adopted positions newest first, counting sign-ons in one query', async () => {
+  it('lists published and adopted positions newest first, with sign-ons counted by Postgres', async () => {
     const other = { ...POSITION, id: UUIDS.e, slug: 'another-position' };
     const { source, pub } = dataSource({
       policy_positions: [POSITION, other],
-      sign_ons: [{ position_id: UUIDS.d }, { position_id: UUIDS.d }, { position_id: UUIDS.e }],
+      sign_ons: signOnsTable([
+        { id: rowId(1), position_id: UUIDS.d },
+        { id: rowId(2), position_id: UUIDS.d },
+        { id: rowId(3), position_id: UUIDS.e },
+      ]),
     });
     const positions = await source.listPolicyPositions();
     expect(positions).toEqual([
@@ -786,8 +876,10 @@ describe('SupabaseDataSource policy positions', () => {
       ['order', 'created_at', { ascending: false }],
     ]);
     expect(pub.chained('sign_ons').map((c) => [c.method, ...c.args])).toEqual([
-      ['select', 'position_id'],
-      ['in', 'position_id', [UUIDS.d, UUIDS.e]],
+      ['select', 'id', { count: 'exact', head: true }],
+      ['eq', 'position_id', UUIDS.d],
+      ['select', 'id', { count: 'exact', head: true }],
+      ['eq', 'position_id', UUIDS.e],
     ]);
     expect(pub.calls.filter((c) => c.method === 'rpc')).toEqual([]);
 
@@ -814,23 +906,48 @@ describe('SupabaseDataSource policy positions', () => {
     });
   });
 
+  it('counts sign-ons past the 1000 row cut on the positions list', async () => {
+    const other = { ...POSITION, id: UUIDS.e, slug: 'another-position' };
+    const rows: SignOnRow[] = Array.from({ length: 1500 }, (_, index) => ({
+      id: rowId(index),
+      position_id: index < 900 ? UUIDS.d : UUIDS.e,
+    }));
+    // A hosted project cuts every response at 1000 rows; a count is not a response of rows.
+    const { source } = dataSource({
+      policy_positions: [POSITION, other],
+      sign_ons: signOnsTable(rows, 1000),
+    });
+    const positions = await source.listPolicyPositions();
+    expect(positions.map((position) => position.signOnCount)).toEqual([900, 600]);
+  });
+
   it('reads one position with its count and the signed organizations that RLS shows', async () => {
     const { source, pub } = dataSource({
       policy_positions: POSITION,
-      sign_ons: [
+      sign_ons: signOnsTable([
         {
+          id: rowId(3),
+          position_id: UUIDS.d,
           signed_at: '2026-10-15T17:00:00Z',
           organizations: { name: ORG.name, slug: ORG.slug, city_normalized: 'Oxnard' },
         },
-        { signed_at: '2026-10-15T18:00:00Z', organizations: null },
         {
+          id: rowId(1),
+          position_id: UUIDS.d,
+          signed_at: '2026-10-15T18:00:00Z',
+          organizations: null,
+        },
+        {
+          id: rowId(2),
+          position_id: UUIDS.d,
           signed_at: '2026-10-15T19:00:00Z',
           organizations: [{ name: 'Array Shape', slug: 'array-shape', city_normalized: null }],
         },
-      ],
+      ]),
     });
     const position = await source.getPolicyPosition(POSITION.slug);
-    // Three rows, one whose organization RLS hid: the count is the rows, the list the visible ones.
+    // Three rows, one whose organization RLS hid: the count is every row, the list the visible
+    // ones in signing order.
     expect(position?.signOnCount).toBe(3);
     expect(position?.signedOrganizations).toEqual([
       { name: ORG.name, city: 'Oxnard', slug: ORG.slug },
@@ -843,15 +960,44 @@ describe('SupabaseDataSource policy positions', () => {
       ['maybeSingle'],
     ]);
     expect(pub.chained('sign_ons').map((c) => [c.method, ...c.args])).toEqual([
-      ['select', 'signed_at, organizations(name, slug, city_normalized)'],
+      ['select', 'id', { count: 'exact', head: true }],
+      ['eq', 'position_id', UUIDS.d],
+      ['select', 'id, signed_at, organizations(name, slug, city_normalized)'],
       ['eq', 'position_id', UUIDS.d],
       ['eq', 'organizations.irs_status', 'active'],
       ['eq', 'organizations.admin_hidden', false],
-      ['order', 'signed_at', { ascending: true }],
+      ['order', 'id', { ascending: true }],
+      ['limit', 1000],
+      ['select', 'id, signed_at, organizations(name, slug, city_normalized)'],
+      ['eq', 'position_id', UUIDS.d],
+      ['eq', 'organizations.irs_status', 'active'],
+      ['eq', 'organizations.admin_hidden', false],
+      ['order', 'id', { ascending: true }],
+      ['limit', 1000],
+      ['gt', 'id', rowId(3)],
     ]);
     expect(pub.calls.filter((c) => c.method === 'rpc')).toEqual([]);
     const missing = dataSource({ policy_positions: null });
     expect(await missing.source.getPolicyPosition('nope')).toBeNull();
+  });
+
+  it('names and counts every signer of one position past the 1000 row cut', async () => {
+    const rows: SignOnRow[] = Array.from({ length: 1200 }, (_, index) => ({
+      id: rowId(index),
+      position_id: UUIDS.d,
+      signed_at: new Date(Date.UTC(2026, 9, 1) + (1200 - index) * 60_000).toISOString(),
+      organizations: { name: `Signer ${index}`, slug: `signer-${index}`, city_normalized: 'Ojai' },
+    }));
+    const { source } = dataSource({
+      policy_positions: POSITION,
+      sign_ons: signOnsTable(rows, 1000),
+    });
+    const position = await source.getPolicyPosition(POSITION.slug);
+    expect(position?.signOnCount).toBe(1200);
+    expect(position?.signedOrganizations).toHaveLength(1200);
+    // Signing order, oldest first, whatever order the pages came in.
+    expect(position?.signedOrganizations[0].name).toBe('Signer 1199');
+    expect(position?.signedOrganizations.at(-1)?.name).toBe('Signer 0');
   });
 
   it('counts sign-ons only for a well-formed id', async () => {

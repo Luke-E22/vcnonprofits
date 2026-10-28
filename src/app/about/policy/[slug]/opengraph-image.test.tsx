@@ -3,7 +3,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { OG_IMAGE_SIZE } from '@/components/home/og';
+import { OG_IMAGE_CACHE_CONTROL, OG_IMAGE_SIZE } from '@/components/home/og';
 import type { PolicyPositionDetail, PolicyReadOptions } from '@/lib/data/types';
 
 const holder = vi.hoisted(() => ({
@@ -11,6 +11,7 @@ const holder = vi.hoisted(() => ({
   position: null as PolicyPositionDetail | null,
   reads: [] as Array<[string, PolicyReadOptions | undefined]>,
   titles: [] as string[],
+  headers: [] as Array<Record<string, string> | undefined>,
 }));
 
 vi.mock('server-only', () => ({}));
@@ -27,9 +28,16 @@ vi.mock('@/components/home/og', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/components/home/og')>();
   return {
     ...actual,
-    renderOgImage: async ({ title }: { title: string }) => {
+    renderOgImage: async ({
+      title,
+      headers,
+    }: {
+      title: string;
+      headers?: Record<string, string>;
+    }) => {
       holder.titles.push(title);
-      return new Response('png', { headers: { 'content-type': 'image/png' } });
+      holder.headers.push(headers);
+      return new Response('png', { headers: { 'content-type': 'image/png', ...(headers ?? {}) } });
     },
   };
 });
@@ -57,6 +65,7 @@ beforeEach(() => {
   holder.position = POSITION;
   holder.reads = [];
   holder.titles = [];
+  holder.headers = [];
 });
 
 afterEach(() => {
@@ -79,6 +88,18 @@ describe('the policy position opengraph-image route', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('image/png');
     expect(holder.titles).toEqual([POSITION.title]);
+  });
+
+  it('sends the image with a cache header the CDN keeps, since the route renders per request', async () => {
+    const response = await imageFor(POSITION.slug);
+    expect(response.headers.get('cache-control')).toBe(OG_IMAGE_CACHE_CONTROL);
+    expect(holder.headers).toEqual([{ 'Cache-Control': OG_IMAGE_CACHE_CONTROL }]);
+    expect(OG_IMAGE_CACHE_CONTROL).toBe('public, s-maxage=3600, stale-while-revalidate=86400');
+
+    holder.position = null;
+    const missing = await imageFor(POSITION.slug);
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get('cache-control')).toBeNull();
   });
 
   it('reads drafts only in preview mode and returns 404 for a position the page would not show', async () => {

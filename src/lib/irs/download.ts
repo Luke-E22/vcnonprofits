@@ -14,6 +14,14 @@ export const BMF_FILE_NAME = 'eo_ca.csv';
 export const BMF_META_FILE_NAME = 'eo_ca.meta.json';
 export const DEFAULT_MAX_AGE_DAYS = 7;
 
+/**
+ * The longest a download may take, from the request to the last byte. The cron route and the admin
+ * Data screen run for at most 300 seconds, so a stalled irs.gov is stopped at half of that and the
+ * run fails inside runImport, which records it in import_logs, instead of being cut off by the
+ * platform with no record.
+ */
+export const DOWNLOAD_TIMEOUT_MS = 150_000;
+
 export interface BmfMeta {
   url: string;
   /** The Last-Modified header the IRS sent, or null when it sent none. */
@@ -42,6 +50,8 @@ export interface EnsureBmfFileOptions {
   fetchImpl?: typeof fetch;
   /** Injected for tests. */
   now?: () => Date;
+  /** Stop a download that takes longer than this. Defaults to DOWNLOAD_TIMEOUT_MS. */
+  timeoutMs?: number;
 }
 
 const MONTHS = new Intl.DateTimeFormat('en-US', { month: 'long', timeZone: 'UTC' });
@@ -78,10 +88,14 @@ async function readMeta(metaPath: string): Promise<BmfMeta | null> {
   }
 }
 
+function seconds(ms: number): string {
+  return ms >= 1000 ? `${Math.round(ms / 1000)} seconds` : `${ms} ms`;
+}
+
 /**
  * Make sure <cacheDir>/eo_ca.csv exists and is recent. Downloads when the file is missing, older
  * than maxAgeDays (7) or fresh is true, and records Last-Modified and the download time in
- * <cacheDir>/eo_ca.meta.json.
+ * <cacheDir>/eo_ca.meta.json. A download that takes longer than timeoutMs is stopped and throws.
  */
 export async function ensureBmfFile(options: EnsureBmfFileOptions): Promise<BmfFileInfo> {
   const {
@@ -91,6 +105,7 @@ export async function ensureBmfFile(options: EnsureBmfFileOptions): Promise<BmfF
     url = BMF_URL,
     fetchImpl = fetch,
     now = () => new Date(),
+    timeoutMs = DOWNLOAD_TIMEOUT_MS,
   } = options;
   await mkdir(cacheDir, { recursive: true });
   const filePath = path.join(cacheDir, BMF_FILE_NAME);
@@ -115,7 +130,20 @@ export async function ensureBmfFile(options: EnsureBmfFileOptions): Promise<BmfF
     };
   }
 
-  const response = await fetchImpl(url);
+  // One deadline for the whole download, the response headers and every body byte, so a server
+  // that answers and then trickles or stalls is stopped too.
+  const signal = AbortSignal.timeout(timeoutMs);
+  const timedOut = () =>
+    new Error(
+      `Download of ${url} took longer than ${seconds(timeoutMs)} and was stopped. Try again later.`,
+    );
+  let response: Response;
+  try {
+    response = await fetchImpl(url, { signal });
+  } catch (error) {
+    if (signal.aborted) throw timedOut();
+    throw error;
+  }
   if (!response.ok || !response.body) {
     throw new Error(`Download of ${url} failed: ${response.status} ${response.statusText}`);
   }
@@ -126,10 +154,12 @@ export async function ensureBmfFile(options: EnsureBmfFileOptions): Promise<BmfF
     await pipeline(
       Readable.fromWeb(response.body as unknown as NodeReadableStream),
       createWriteStream(tempPath),
+      { signal },
     );
     await rename(tempPath, filePath);
   } catch (error) {
     await rm(tempPath, { force: true });
+    if (signal.aborted) throw timedOut();
     throw error;
   }
 

@@ -15,7 +15,13 @@ import type { NewsItemWithOrg } from '@/lib/data/types';
 import { escapeHtml, rssDocument, type RssItem } from './rss-xml';
 
 export const FEED_TITLE = 'Ventura County Nonprofits News';
-export const FEED_DESCRIPTION = "What the county's nonprofits are publishing, in one feed.";
+/**
+ * What the feed carries, for the RSS channel and the /news lead and description. Only members in
+ * good standing and the coalition post or import stories (SPEC 1, 9), so it never says the county's
+ * nonprofits publish here; About words News the same way.
+ */
+export const FEED_DESCRIPTION =
+  "What members publish and the coalition's own announcements, in one feed.";
 export const FEED_LANGUAGE = 'en-us';
 /** How many of the newest published items the feed carries. */
 export const FEED_ITEM_LIMIT = 50;

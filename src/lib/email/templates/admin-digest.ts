@@ -14,6 +14,8 @@ export type DigestClaim = {
   method: string;
   submittedOn?: Date | string;
   reviewUrl?: string;
+  /** org_claims.status: 'pending', 'approved' or 'rejected'. Shown in words when given. */
+  status?: string;
 };
 
 export type DigestImport = {
@@ -35,6 +37,12 @@ const METHOD_LABELS: Record<string, string> = {
   document: 'Document upload',
 };
 
+const STATUS_LABELS: Record<string, string> = {
+  pending: 'Waiting for review',
+  approved: 'Approved',
+  rejected: 'Rejected',
+};
+
 /** The weekly admin digest of new claims and RSS imports (SPEC 8.3). */
 export function adminDigest({ newClaims, imports, weekOf }: AdminDigestInput): EmailContent {
   const totalItems = imports.reduce((sum, entry) => sum + entry.itemsImported, 0);
@@ -51,6 +59,7 @@ export function adminDigest({ newClaims, imports, weekOf }: AdminDigestInput): E
               lines: [
                 METHOD_LABELS[claim.method] ?? claim.method,
                 ...(claim.submittedOn ? [`Submitted ${longDate(claim.submittedOn)}`] : []),
+                ...(claim.status ? [STATUS_LABELS[claim.status] ?? claim.status] : []),
               ],
             })),
           ),

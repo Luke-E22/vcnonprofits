@@ -198,6 +198,21 @@ describe('addFeatured', () => {
     expect(stripe.addFeatured).not.toHaveBeenCalled();
   });
 
+  it('treats a founding comp an admin ended as an ended membership, not as Featured', async () => {
+    // End the comp leaves tier founding and featured_addon set, with status canceled.
+    setup({
+      responses: {
+        'memberships.select': {
+          data: { tier: 'founding', status: 'canceled', featured_addon: false },
+        },
+      },
+    });
+    const state = await addFeatured(IDLE_STATE, formDataOf({ confirm: 'on' }));
+    expect(state.status).toBe('error');
+    expect(state.message).toBe('The Featured add-on needs an active membership.');
+    expect(stripe.addFeatured).not.toHaveBeenCalled();
+  });
+
   it('refuses a complimentary membership, which has no subscription to add to', async () => {
     setup({
       responses: {

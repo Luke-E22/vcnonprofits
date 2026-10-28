@@ -18,7 +18,13 @@ export default defineConfig({
         test: {
           name: 'node',
           environment: 'node',
-          include: ['src/**/*.test.{ts,tsx}', 'scripts/**/*.test.ts', 'supabase/**/*.test.ts'],
+          // '*.test.ts' is the repository root only: static checks on the repo-level config.
+          include: [
+            '*.test.ts',
+            'src/**/*.test.{ts,tsx}',
+            'scripts/**/*.test.ts',
+            'supabase/**/*.test.ts',
+          ],
           exclude: ['src/components/**', 'src/app/**', '**/node_modules/**'],
         },
       },

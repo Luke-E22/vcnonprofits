@@ -155,9 +155,43 @@ export type MembershipCheckoutInput = {
   featured: boolean;
   successUrl: string;
   cancelUrl: string;
-  /** Prefills Checkout for a first-time customer; ignored when the org already has a customer. */
+  /**
+   * The buyer's sign-in email. Prefills Checkout, which creates a new Stripe customer from it,
+   * unless the organization's earlier customer is this same buyer's (reusableCustomerId).
+   */
   customerEmail?: string | null;
 };
+
+/**
+ * The organization's stored Stripe customer, when Checkout may reuse it for this buyer: only when
+ * the subscription the memberships row last tracked was started by the same signed-in person
+ * (its metadata.user_id, which every Checkout from this site sets) on that same customer. Stripe
+ * prefills and locks an existing customer's email in Checkout and sends that customer the
+ * receipts and invoices, so handing another person's customer to whoever buys for the
+ * organization next would show them the earlier payer's email and bill on that person's account.
+ * Anything that cannot be confirmed (no subscription id, a subscription made outside the site, a
+ * failed lookup) gets a new customer from the buyer's own email.
+ */
+async function reusableCustomerId(
+  existing: { stripe_customer_id: string | null; stripe_subscription_id: string | null } | null,
+  userId: string,
+  stripe: CheckoutStripe,
+): Promise<string | null> {
+  const customerId = existing?.stripe_customer_id ?? null;
+  const subscriptionId = existing?.stripe_subscription_id ?? null;
+  if (!customerId || !subscriptionId || !userId) return null;
+  try {
+    const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+    const subscriptionCustomer =
+      typeof subscription.customer === 'string'
+        ? subscription.customer
+        : (subscription.customer?.id ?? null);
+    if (subscriptionCustomer !== customerId) return null;
+    return subscription.metadata?.user_id === userId ? customerId : null;
+  } catch {
+    return null;
+  }
+}
 
 export type CheckoutSessionResult = { sessionId: string; url: string | null };
 
@@ -190,9 +224,10 @@ export async function createMembershipCheckout(
     );
   }
 
-  // One Stripe customer per organization: a later purchase reuses the first customer so the
-  // portal shows every invoice in one place. One subscription per organization: a live one is
-  // managed in the portal, not bought again.
+  // One subscription per organization: a live one is managed in the portal, not bought again. A
+  // purchase after a lapse reuses the organization's Stripe customer only when it is the same
+  // buyer's (reusableCustomerId), so the portal keeps their invoices together and nobody else is
+  // shown their email or billed on their account.
   const existing = store ? await store.getByOrgId(input.orgId) : null;
   if (existing && !canStartNewSubscription(existing)) {
     throw new StripeSetupError(
@@ -216,7 +251,7 @@ export async function createMembershipCheckout(
     lineItems.push({ price: featuredPrice, quantity: 1 });
   }
 
-  const customerId = existing?.stripe_customer_id ?? null;
+  const customerId = await reusableCustomerId(existing, input.userId, stripe);
   const customerEmail = input.customerEmail?.trim() || undefined;
 
   const metadata = { org_id: input.orgId, user_id: input.userId, tier: input.tier };

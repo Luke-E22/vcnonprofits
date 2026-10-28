@@ -1,9 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { gzipSync } from 'node:zlib';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  checkedLookup,
   checkFeedUrl,
   fetchFeed,
   FETCH_USER_AGENT,
   isPrivateHost,
+  pinnedTransport,
   type FetchFeedOptions,
   type HostLookup,
 } from './fetch';
@@ -53,6 +58,29 @@ describe('isPrivateHost', () => {
     '::ffff:127.0.0.1',
     '::ffff:7f00:1',
     '::ffff:c0a8:101',
+    '0:0:0:0:0:ffff:7f00:1',
+    // IETF protocol assignments, benchmarking, multicast and reserved IPv4 space.
+    '192.0.0.8',
+    '198.18.0.1',
+    '198.19.255.255',
+    '224.0.0.1',
+    '239.255.255.250',
+    '240.0.0.1',
+    '255.255.255.255',
+    // IPv6 forms that carry a private IPv4 address, and the other special IPv6 ranges.
+    '64:ff9b::7f00:1',
+    '64:ff9b::127.0.0.1',
+    '64:ff9b::a00:1',
+    '64:ff9b:1::1',
+    '::7f00:1',
+    '::127.0.0.1',
+    '::ffff:0:7f00:1',
+    '2002:7f00:1::',
+    '2002:c0a8:101::1',
+    'ff02::1',
+    'fec0::1',
+    'fe80::1%en0',
+    'not:an:address::x',
   ])('refuses %s', (host) => {
     expect(isPrivateHost(host)).toBe(true);
   });
@@ -65,6 +93,12 @@ describe('isPrivateHost', () => {
     '172.15.0.1',
     '2606:4700::1111',
     '::ffff:808:808',
+    '192.0.1.1',
+    '198.20.0.1',
+    '223.255.255.255',
+    '64:ff9b::808:808',
+    '2002:808:808::1',
+    '2001:4860:4860::8888',
   ])('allows %s', (host) => {
     expect(isPrivateHost(host)).toBe(false);
   });
@@ -270,13 +304,20 @@ describe('fetchFeed', () => {
     expect(result.status === 'error' && result.message).toMatch(/Timed out/);
   });
 
-  it('returns a network failure as an error instead of throwing', async () => {
+  it('returns a network failure as an error in plain words instead of throwing', async () => {
     const spy = vi.fn(() =>
-      Promise.reject(new Error('getaddrinfo ENOTFOUND')),
+      Promise.reject(new Error('connect ECONNREFUSED 203.0.113.10:443')),
     ) as unknown as FetchFn;
     expect(await fetchPublic('https://example.org/feed', { fetch: spy })).toEqual({
       status: 'error',
-      message: 'getaddrinfo ENOTFOUND',
+      message: 'Could not connect to the feed host',
+    });
+    const tls = vi.fn(() =>
+      Promise.reject(Object.assign(new Error('bad cert'), { code: 'CERT_HAS_EXPIRED' })),
+    ) as unknown as FetchFn;
+    expect(await fetchPublic('https://example.org/feed', { fetch: tls })).toEqual({
+      status: 'error',
+      message: 'The feed host sent a security certificate that could not be verified',
     });
   });
 
@@ -291,5 +332,118 @@ describe('fetchFeed', () => {
     );
     const result = await fetchPublic('https://example.org/feed', { fetch: spy });
     expect(result.status === 'ok' && result.body).toBe('<r>é</r>');
+  });
+});
+
+describe('the connection itself', () => {
+  type Seen = { url: string; headers: IncomingHttpHeaders };
+  type Answer = { status: number; headers?: Record<string, string>; body?: Buffer };
+  let server: Server | null = null;
+
+  afterEach(async () => {
+    const running = server;
+    server = null;
+    if (running) await new Promise<void>((resolve) => running.close(() => resolve()));
+  });
+
+  /** A server on loopback only, standing in for something inside the network. */
+  async function loopbackServer(
+    handler: (url: string) => Answer,
+  ): Promise<{ port: number; seen: Seen[] }> {
+    const seen: Seen[] = [];
+    server = createServer((request, response) => {
+      seen.push({ url: request.url ?? '', headers: request.headers });
+      const answer = handler(request.url ?? '');
+      response.writeHead(answer.status, answer.headers);
+      response.end(answer.body);
+    });
+    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', () => resolve()));
+    return { port: (server.address() as AddressInfo).port, seen };
+  }
+
+  it('refuses a name that answers a public address to the check and a private one to the connect', async () => {
+    // DNS rebinding: a TTL 0 name whose first answer is public and every later answer loopback.
+    const { port, seen } = await loopbackServer(() => ({
+      status: 200,
+      body: Buffer.from('<rss><channel><title>Inside</title></channel></rss>'),
+    }));
+    let answers = 0;
+    const rebinding = vi.fn(async () => (answers++ === 0 ? ['93.184.216.34'] : ['127.0.0.1']));
+    const result = await fetchFeed(`http://rebind.example.org:${port}/admin/feed`, {
+      lookup: rebinding,
+    });
+    expect(result).toEqual({
+      status: 'error',
+      message: 'The feed address points to a private or local host',
+    });
+    expect(rebinding).toHaveBeenCalledTimes(2);
+    expect(seen).toEqual([]);
+  });
+
+  it('connects only to the addresses the lookup checked, and sends the name as the host', async () => {
+    const xml = '<rss><channel><title>Food Share</title></channel></rss>';
+    const { port, seen } = await loopbackServer((url): Answer =>
+      url === '/old'
+        ? { status: 302, headers: { location: '/new' } }
+        : {
+            status: 200,
+            headers: { 'content-encoding': 'gzip', etag: '"v1"' },
+            body: gzipSync(xml),
+          },
+    );
+    const lookup = vi.fn(async () => ['127.0.0.1']);
+    // The private-address refusal is switched off here only so the test can reach loopback.
+    const send = pinnedTransport(lookup, () => false);
+    const signal = new AbortController().signal;
+    const headers = { 'user-agent': FETCH_USER_AGENT };
+
+    const redirect = await send(`http://feeds.example.org:${port}/old`, {
+      headers,
+      redirect: 'manual',
+      signal,
+    });
+    expect(redirect.status).toBe(302);
+    expect(redirect.headers.get('location')).toBe('/new');
+    await redirect.body?.cancel();
+
+    const ok = await send(`http://feeds.example.org:${port}/new`, {
+      headers,
+      redirect: 'manual',
+      signal,
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('etag')).toBe('"v1"');
+    expect(ok.headers.get('content-encoding')).toBeNull();
+    expect(await ok.text()).toBe(xml);
+    expect(lookup).toHaveBeenCalledWith('feeds.example.org');
+    expect(seen.map((request) => request.url)).toEqual(['/old', '/new']);
+    expect(seen[1].headers.host).toBe(`feeds.example.org:${port}`);
+    expect(seen[1].headers['user-agent']).toBe(FETCH_USER_AGENT);
+  });
+
+  it('answers both lookup shapes and refuses when any address is private', async () => {
+    const call = (lookup: ReturnType<typeof checkedLookup>, options: object) =>
+      new Promise<{ error: Error | null; address: unknown; family?: number }>((resolve) => {
+        (lookup as unknown as (h: string, o: object, cb: (...args: unknown[]) => void) => void)(
+          'feeds.example.org',
+          options,
+          (error, address, family) =>
+            resolve({ error: error as Error | null, address, family: family as number }),
+        );
+      });
+    const both = checkedLookup(async () => ['203.0.113.10', '2001:db8::10']);
+    expect(await call(both, { all: true })).toMatchObject({
+      error: null,
+      address: [
+        { address: '203.0.113.10', family: 4 },
+        { address: '2001:db8::10', family: 6 },
+      ],
+    });
+    expect(await call(both, {})).toMatchObject({ address: '203.0.113.10', family: 4 });
+    expect(await call(both, { family: 6 })).toMatchObject({ address: '2001:db8::10', family: 6 });
+
+    const mixed = checkedLookup(async () => ['203.0.113.10', '10.0.0.5']);
+    const refused = await call(mixed, { all: true });
+    expect(refused.error?.message).toBe('The feed address points to a private or local host');
   });
 });

@@ -1,7 +1,7 @@
 // The Open Graph image renderer (SPEC 10): the stacked reverse lockup on a navy ground with a
-// title in Newsreader. src/app/opengraph-image.tsx uses it with the site tagline and
-// src/app/about/policy/[slug]/opengraph-image.tsx with the position's title; other routes can
-// import renderOgImage for their own opengraph-image file. Server only: it reads the lockup and
+// title in Newsreader. src/app/opengraph-image.tsx uses it with the site tagline, and the
+// opengraph-image files of a profile, a story and a Policy Agenda position with that record's own
+// name, headline or title; other routes can import renderOgImage for their own image. Server only: it reads the lockup and
 // the font from public/ through the file system. satori reads neither WOFF2 nor variable fonts,
 // so the font is decoded (woff2.ts) and drawn as a static instance at the title's weight and
 // optical size (font-instance.ts).
@@ -20,6 +20,16 @@ import { decodeWoff2 } from './woff2';
 
 export const OG_IMAGE_SIZE = { width: 1200, height: 630 } as const;
 export const OG_IMAGE_CONTENT_TYPE = 'image/png';
+
+/**
+ * The Cache-Control for an image drawn from one public record (a profile, a story, a position).
+ * Those routes read the database, so they render per request, and ImageResponse's own default
+ * (public, max-age=0, must-revalidate) would leave the CDN no copy: every crawler fetch would pay
+ * for a read and a render. The record is public and the same for every viewer, so a shared cache
+ * may keep the image an hour and serve a stale copy for a day while it fetches a fresh one. A 404
+ * is never sent with it.
+ */
+export const OG_IMAGE_CACHE_CONTROL = 'public, s-maxage=3600, stale-while-revalidate=86400';
 
 const FONT_FILE = path.join('public', 'fonts', 'Newsreader-Variable.woff2');
 const LOCKUP_FILE = path.join('public', 'logos', 'vcn-lockup-stacked-reverse.svg');
@@ -153,12 +163,15 @@ export interface RenderOgImageOptions {
   title: string;
   /** The project root that holds public/. Defaults to the working directory. */
   root?: string;
+  /** Response headers that replace ImageResponse's defaults, such as OG_IMAGE_CACHE_CONTROL. */
+  headers?: Record<string, string>;
 }
 
 /** A 1200 by 630 PNG: the stacked reverse lockup and the title on navy. */
 export async function renderOgImage({
   title,
   root = process.cwd(),
+  headers,
 }: RenderOgImageOptions): Promise<ImageResponse> {
   const loaded = await getAssets(root);
   const text = ogTitle(title);
@@ -199,6 +212,7 @@ export async function renderOgImage({
     {
       ...OG_IMAGE_SIZE,
       fonts: [{ name: 'Newsreader', data: font, style: 'normal', weight: style.fontWeight }],
+      ...(headers ? { headers } : {}),
     },
   );
 }

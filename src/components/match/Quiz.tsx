@@ -177,8 +177,12 @@ export function Quiz() {
 
   const nextLabel = pending ? 'Finding your matches' : isLast ? 'See your matches' : 'Next';
 
+  // The quiz container (tokens.json radius-lg): a surface-raised panel on the page's surface-sunken
+  // band. Pacific text holds 4.5:1 on surface, surface-raised and pacific-soft only, and in light
+  // the quiet Back button's pacific label falls just short of it on surface-sunken, so every
+  // control sits on the raised panel. The progress track steps down to sunken to stay visible.
   return (
-    <div className="flex flex-col gap-space-6">
+    <div className="flex flex-col gap-space-6 rounded-lg border border-line bg-surface-raised p-space-5 md:p-space-6">
       <div className="flex flex-col gap-space-2">
         <p id={progressId} className="t-body-sm text-ink-muted">
           Question {position} of {total}
@@ -190,7 +194,7 @@ export function Quiz() {
           aria-valuemax={total}
           aria-valuenow={position}
           aria-valuetext={`Question ${position} of ${total}`}
-          className="h-space-2 w-full overflow-hidden rounded-pill bg-surface-raised"
+          className="h-space-2 w-full overflow-hidden rounded-pill bg-surface-sunken"
         >
           <div
             className="h-full rounded-pill bg-pacific"

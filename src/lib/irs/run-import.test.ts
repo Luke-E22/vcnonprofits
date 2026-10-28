@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createClient } from '@supabase/supabase-js';
@@ -17,6 +17,8 @@ import {
   BATCH_SIZE,
   breakdownSettingsRows,
   chunkForFilter,
+  donorMatchTurnsOff,
+  EXISTING_ORGANIZATION_COLUMNS,
   FakeImportStore,
   FILTER_CHAR_BUDGET,
   FIXTURE_FILE_NAMES,
@@ -24,6 +26,7 @@ import {
   INCLUDE_SUBSECTIONS,
   keepsProPublicaRevenue,
   MIN_KEPT_SHARE,
+  ORGANIZATION_REQUIRED_COLUMNS,
   organizationIdFromEin,
   refreshUpdateFor,
   revenueTaxPeriodFor,
@@ -657,6 +660,135 @@ describe('runImport', () => {
     expect((await store.listIrsOrganizations()).some((row) => row.ein === NEW_WEST)).toBe(false);
   });
 
+  it('takes an organization the file reclassifies out of Donor Match, and never puts one back', async () => {
+    const store = new FakeImportStore(() => NOW);
+    await run(ALL_ROWS, store);
+    expect(store.get('100000001')?.donor_match_eligible).toBe(true);
+    expect(store.get('100000004')?.donor_match_eligible).toBe(false);
+    // A member opted Ojai Youth Fund out of Donor Match.
+    store.organizations.set('111111234', {
+      ...(store.get('111111234') as Organization),
+      donor_match_eligible: false,
+    });
+
+    const refreshed: Record<string, unknown>[] = [];
+    const updateRefreshFields = store.updateRefreshFields.bind(store);
+    store.updateRefreshFields = async (rows) => {
+      refreshed.push(...(rows as unknown as Record<string, unknown>[]));
+      return updateRefreshFields(rows);
+    };
+    const later = new Date('2026-11-27T12:00:00.000Z');
+    const rows = ALL_ROWS.map((row) => {
+      // A public charity the IRS now lists as a private non-operating foundation (SPEC 7.3).
+      if (row.EIN === '100000001') return bmf({ ...ROWS.learning, FOUNDATION: '04' });
+      // A private foundation the IRS now lists as a public charity outside group T.
+      if (row.EIN === '100000004')
+        return bmf({ ...ROWS.foundation, FOUNDATION: '15', NTEE_CD: 'B20' });
+      // A founding partner keeps the eligibility seed.sql gave it, whatever the file says.
+      if (row.EIN === NEW_WEST) return bmf({ ...ROWS.newWest, FOUNDATION: '04' });
+      return row;
+    });
+    await run(rows, store, { mode: 'refresh', now: later });
+
+    expect(store.get('100000001')?.donor_match_eligible).toBe(false);
+    expect(store.get('100000001')?.foundation_code).toBe('04');
+    // Turning the flag on is left to an admin: a false may be an opt-out or an admin's choice.
+    expect(store.get('100000004')?.donor_match_eligible).toBe(false);
+    expect(store.get('111111234')?.donor_match_eligible).toBe(false);
+    expect(store.get(NEW_WEST)?.donor_match_eligible).toBe(true);
+    const withFlag = refreshed.filter((row) => 'donor_match_eligible' in row);
+    expect(withFlag).toEqual([
+      expect.objectContaining({ ein: '100000001', donor_match_eligible: false }),
+    ]);
+    expect(lines.some((line) => line.startsWith('1 organizations left Donor Match'))).toBe(true);
+  });
+
+  it('keeps an organization first seen revoked in Donor Match once the IRS lists it as active', async () => {
+    const store = new FakeImportStore(() => NOW);
+    await run(ALL_ROWS, store);
+    const oldHall = store.get('100000007') as Organization;
+    expect(oldHall.irs_status).toBe('revoked');
+    // Donor Match leaves it out while it is revoked (match_candidates requires active).
+    expect(oldHall.donor_match_eligible).toBe(true);
+
+    const rows = ALL_ROWS.map((row) =>
+      row.EIN === '100000007' ? bmf({ ...ROWS.oldHall, STATUS: '01' }) : row,
+    );
+    await run(rows, store, { mode: 'refresh' });
+    expect(store.get('100000007')).toMatchObject({
+      irs_status: 'active',
+      donor_match_eligible: true,
+    });
+  });
+
+  it('sends ein, name and the stored slug with every refresh row through the Supabase store', async () => {
+    const existing = [
+      { ein: '100000001', slug: 'oxnard-learning-center-oxnard', source: 'irs_bmf' },
+      { ein: NEW_WEST, slug: 'new-west-symphony-association-thousand-oaks', source: 'manual' },
+    ].map((row) => ({
+      id: organizationIdFromEin(row.ein),
+      founding_partner: row.source === 'manual',
+      irs_status: 'active',
+      revenue_source: 'irs_bmf',
+      revenue_tax_period: null,
+      subsection: '03',
+      foundation_code: '15',
+      ntee_code: 'B20',
+      donor_match_eligible: true,
+      ...row,
+    }));
+    const { calls, client } = recordedClient((call) => {
+      const params = query(call);
+      if (call.method !== 'GET' || !call.url.includes('/organizations?')) return [];
+      if (params.get('select') === EXISTING_ORGANIZATION_COLUMNS.join(',')) {
+        const wanted =
+          params
+            .get('ein')
+            ?.replace(/^in\.\(|\)$/g, '')
+            .split(',') ?? [];
+        return existing.filter((row) => wanted.includes(row.ein));
+      }
+      if (params.get('select') === 'ein,irs_status') {
+        return existing
+          .filter((row) => row.source === 'irs_bmf')
+          .map(({ ein, irs_status }) => ({ ein, irs_status }));
+      }
+      return [];
+    });
+    await writeCachedFile(ALL_ROWS, NOW);
+    const result = await runImport({
+      mode: 'refresh',
+      dryRun: false,
+      fresh: false,
+      cacheDir,
+      fixturesDir,
+      store: new SupabaseImportStore(client),
+      log: (line) => lines.push(line),
+      now: NOW,
+      fetchImpl: noFetch,
+    });
+    expect(result.counts.updated).toBe(2);
+
+    const refreshes = calls.filter(
+      (call) =>
+        call.method === 'POST' &&
+        call.url.includes('/organizations?') &&
+        call.prefer?.includes('merge-duplicates'),
+    );
+    const bodies = refreshes.flatMap((call) => call.body as Record<string, unknown>[]);
+    expect(bodies.map((row) => row.ein).sort()).toEqual(['100000001', NEW_WEST]);
+    for (const row of bodies) {
+      for (const column of ORGANIZATION_REQUIRED_COLUMNS) {
+        expect(row[column], `${String(row.ein)} ${column}`).toEqual(expect.any(String));
+      }
+      expect(row.slug).toBe(existing.find((stored) => stored.ein === row.ein)?.slug);
+    }
+    // The run went on past the refresh to the settings and the success log.
+    expect(calls.some((call) => call.url.includes('/settings?'))).toBe(true);
+    const logs = calls.filter((call) => call.url.includes('/import_logs'));
+    expect((logs.at(-1)?.body as { note: string }).note).toMatch(/^refresh from eo_ca\.csv/);
+  });
+
   it('marks IRS organizations missing from the file unknown on refresh and leaves manual rows alone', async () => {
     const store = new FakeImportStore(() => NOW);
     store.seed([
@@ -1042,6 +1174,57 @@ describe('keepsProPublicaRevenue', () => {
   });
 });
 
+describe('ORGANIZATION_REQUIRED_COLUMNS', () => {
+  it('lists every organizations column the migrations declare NOT NULL with no default', async () => {
+    const dir = path.join(process.cwd(), 'supabase', 'migrations');
+    const required: string[] = [];
+    for (const file of (await readdir(dir)).filter((name) => name.endsWith('.sql')).sort()) {
+      const sql = await readFile(path.join(dir, file), 'utf8');
+      const lines: string[] = [];
+      const create = /create table public\.organizations \(([\s\S]*?)\n\);/.exec(sql);
+      if (create) lines.push(...create[1].split('\n'));
+      for (const alter of sql.matchAll(/alter table public\.organizations\s+([\s\S]*?);/g)) {
+        lines.push(...alter[1].split('\n').map((line) => line.replace(/^\s*add column\s+/, '  ')));
+      }
+      for (const line of lines) {
+        const column = /^\s+([a-z_]+)\s+(.+?),?$/.exec(line);
+        if (!column || column[1] === 'constraint') continue;
+        const definition = column[2];
+        if (!/\bnot null\b/.test(definition)) continue;
+        if (/\b(default|primary key|generated)\b/.test(definition)) continue;
+        required.push(column[1]);
+      }
+    }
+    expect(required.sort()).toEqual([...ORGANIZATION_REQUIRED_COLUMNS].sort());
+  });
+});
+
+describe('donorMatchTurnsOff', () => {
+  const eligible = {
+    subsection: '03',
+    foundation_code: '15',
+    ntee_code: 'B20',
+    donor_match_eligible: true,
+    founding_partner: false,
+  };
+
+  it('turns the flag off only on a move from eligible codes to ineligible ones', () => {
+    expect(donorMatchTurnsOff(eligible, { ...eligible, foundation_code: '04' })).toBe(true);
+    expect(donorMatchTurnsOff(eligible, { ...eligible, subsection: '04' })).toBe(true);
+    expect(donorMatchTurnsOff(eligible, { ...eligible, ntee_code: 'T20' })).toBe(true);
+    expect(donorMatchTurnsOff(eligible, eligible)).toBe(false);
+  });
+
+  it('never writes over an opt-out, a founding partner or codes that were ineligible already', () => {
+    const next = { ...eligible, foundation_code: '04' };
+    expect(donorMatchTurnsOff({ ...eligible, donor_match_eligible: false }, next)).toBe(false);
+    expect(donorMatchTurnsOff({ ...eligible, founding_partner: true }, next)).toBe(false);
+    // An admin put a 501(c)(4) into Donor Match: the file did not change, so neither does the flag.
+    const admitted = { ...eligible, subsection: '04' };
+    expect(donorMatchTurnsOff(admitted, { ...admitted, foundation_code: '04' })).toBe(false);
+  });
+});
+
 describe('refreshUpdateFor', () => {
   const full: OrganizationRefresh = {
     ein: '100000001',
@@ -1235,8 +1418,9 @@ describe('SupabaseImportStore', () => {
     const found = await new SupabaseImportStore(client).fetchExistingByEin(eins);
     expect(calls.map((c) => query(c).get('ein')?.split(',').length)).toEqual([500, 500, 1]);
     expect(query(calls[0]).get('select')).toBe(
-      'id,ein,slug,source,founding_partner,irs_status,revenue_source,revenue_tax_period',
+      'id,ein,slug,source,founding_partner,irs_status,revenue_source,revenue_tax_period,subsection,foundation_code,ntee_code,donor_match_eligible',
     );
+    expect(query(calls[0]).get('select')).toBe(EXISTING_ORGANIZATION_COLUMNS.join(','));
     expect(found).toEqual([{ id: 'id-1', ein: '100000000', slug: 's' }]);
   });
 
@@ -1256,12 +1440,18 @@ describe('SupabaseImportStore', () => {
     calls.length = 0;
     const base = {
       ein: '1',
+      slug: 'a-ventura',
       name: 'A',
       irs_status: 'active',
       revenue_amount: 1,
       revenue_source: 'irs_bmf',
     } as unknown as Parameters<typeof store.updateRefreshFields>[0][number];
-    const withoutRevenue = { ein: '2', name: 'B', irs_status: 'active' } as unknown as typeof base;
+    const withoutRevenue = {
+      ein: '2',
+      slug: 'b-ventura',
+      name: 'B',
+      irs_status: 'active',
+    } as unknown as typeof base;
     await store.updateRefreshFields([base, withoutRevenue, { ...base, ein: '3' }]);
     expect(calls.map((c) => [c.method, query(c).get('on_conflict'), c.prefer])).toEqual([
       ['POST', 'ein', 'resolution=merge-duplicates'],
@@ -1273,6 +1463,19 @@ describe('SupabaseImportStore', () => {
       const keys = (call.body as object[]).map((r) => Object.keys(r).sort().join(','));
       expect(new Set(keys).size).toBe(1);
     }
+  });
+
+  it('refuses a refresh row without a NOT NULL column before sending anything, as Postgres would', async () => {
+    const { calls, client } = recordedClient();
+    const store = new SupabaseImportStore(client);
+    const noSlug = { ein: '1', name: 'A', irs_status: 'active' } as unknown as Parameters<
+      typeof store.updateRefreshFields
+    >[0][number];
+    await expect(store.updateRefreshFields([noSlug])).rejects.toThrow(
+      /null value in column "slug" .* violates not-null constraint \(EIN 1\)/,
+    );
+    expect(calls).toHaveLength(0);
+    await expect(new FakeImportStore().updateRefreshFields([noSlug])).rejects.toThrow(/"slug"/);
   });
 
   it('pages the IRS organizations list and marks EINs unknown with a PATCH', async () => {

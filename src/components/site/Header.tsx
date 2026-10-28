@@ -16,9 +16,10 @@ export function Header() {
   return (
     <header className="border-b border-line bg-surface">
       <Container className="flex flex-wrap items-center justify-between gap-x-space-5 gap-y-space-3 py-space-3">
+        {/* min-h-11 makes the home link a 44px target around the 40px lockup. */}
         <Link
           href="/"
-          className="mr-auto inline-flex shrink-0 items-center rounded-sm max-md:-order-2"
+          className="mr-auto inline-flex min-h-11 shrink-0 items-center rounded-sm max-md:-order-2"
         >
           {/* The navy lockup sits on sand; in the dark theme the surface is navy, so the reverse
               lockup takes over. Only one is displayed, so only one reaches assistive tech. */}

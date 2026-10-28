@@ -511,8 +511,15 @@ export class FixtureDataSource implements DataSource {
   private warnedMissingOrganizations = false;
 
   constructor(options: FixtureDataSourceOptions = {}) {
+    // data/fixtures stays visible to the bundler's file tracing: a Vercel preview deployment runs
+    // in preview mode and needs the files beside the function. The quiz results cache is written
+    // at run time and holds preview answers and any address typed into Email me my matches, so it
+    // is kept out of every traced function bundle (turbopackIgnore); it is only ever read where
+    // it was written.
     this.fixturesDir = options.fixturesDir ?? path.join(process.cwd(), FIXTURES_DIR);
-    this.cacheDir = options.cacheDir ?? path.join(process.cwd(), QUIZ_RESULTS_CACHE_DIR);
+    this.cacheDir =
+      options.cacheDir ??
+      path.join(/*turbopackIgnore: true*/ process.cwd(), QUIZ_RESULTS_CACHE_DIR);
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? console;
     this.inline = {

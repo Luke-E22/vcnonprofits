@@ -35,9 +35,12 @@ const POSITION = {
 
 afterEach(cleanup);
 
-async function renderAgenda(verified: boolean) {
+async function renderAgenda(
+  verified: boolean,
+  overrides: Partial<ReturnType<typeof dashboardOrganization>> = {},
+) {
   const supabase = createFakeSupabase({ responses: { 'sign_ons.select': { data: [] } } });
-  state.page = readyMemberPage(supabase, dashboardOrganization({ verified }));
+  state.page = readyMemberPage(supabase, dashboardOrganization({ verified, ...overrides }));
   state.positions = [POSITION];
   render(await DashboardAgendaPage());
 }
@@ -57,5 +60,33 @@ describe('Agenda tab', () => {
     expect(screen.getByRole('button', { name: `Sign on: ${POSITION.title}` })).toBeInTheDocument();
     expect(screen.queryByText('Claim your profile to sign on.')).toBeNull();
     expect(screen.getByText('Deadline Dec 1, 2026')).toBeInTheDocument();
+    expect(screen.queryByText(/while its profile is hidden/)).toBeNull();
+  });
+
+  it('offers no Sign on to a verified organization an admin hid or merged, and says why', async () => {
+    await renderAgenda(true, { admin_hidden: true });
+    expect(screen.queryByRole('button', { name: /Sign on/ })).toBeNull();
+    expect(
+      screen.getByText('Your organization cannot sign while its profile is hidden.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'The coalition has hidden your profile. Sign on comes back once the profile is public again.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Sign on is closed while your profile is hidden.')).toBeInTheDocument();
+    // Verified already, so not the claim prompt.
+    expect(screen.queryByText('Claim your profile to sign on.')).toBeNull();
+  });
+
+  it('offers no Sign on to a verified organization the IRS no longer lists as active', async () => {
+    await renderAgenda(true, { irs_status: 'revoked' });
+    expect(screen.queryByRole('button', { name: /Sign on/ })).toBeNull();
+    expect(
+      screen.getByText(
+        'The latest IRS file does not list your organization as active. Sign on comes back once the profile is public again.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Sign on is closed while your profile is hidden.')).toBeInTheDocument();
   });
 });

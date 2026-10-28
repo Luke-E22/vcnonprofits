@@ -42,9 +42,11 @@ export function NewsItem({
 
   if (href === undefined) return <article className={classes}>{body}</article>;
   if (external) {
+    // Say the story opens elsewhere, as the profile's website and Donate links do.
     return (
       <a className={classes} href={href} target="_blank" rel="noopener">
         {body}
+        <span className="sr-only"> (opens in a new tab)</span>
       </a>
     );
   }

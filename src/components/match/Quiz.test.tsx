@@ -48,6 +48,17 @@ function questionHeading() {
   return screen.getByRole('heading', { level: 2 });
 }
 
+/** The first surface ground class on the element or an ancestor: what its text is painted on. */
+function nearestGround(element: Element): string | null {
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    const ground = Array.from(node.classList).find((name) =>
+      /^bg-surface(-raised|-sunken)?$/.test(name),
+    );
+    if (ground) return ground;
+  }
+  return null;
+}
+
 async function answer(user: UserEvent, questionId: string, optionId: string) {
   expect(questionHeading()).toHaveTextContent(bankQuestion(questionId).prompt);
   if (bankQuestion(questionId).kind === 'city-select') {
@@ -105,6 +116,23 @@ describe('Quiz', () => {
     expect(nextButton()).not.toHaveAttribute('aria-disabled');
     // Selecting never advances.
     expect(questionHeading()).toHaveTextContent(bankQuestion('q1').prompt);
+  });
+
+  it('sets Back and Next on the raised quiz container, never on the sunken page band', async () => {
+    // Light pacific on surface-sunken is 4.47:1, short of 4.5:1 for the quiet Back label, so the
+    // nearest painted ground of every control must be surface-raised (tokens.json, pacific usage).
+    const user = userEvent.setup();
+    render(<Quiz />);
+    await user.click(screen.getByRole('radio', { name: 'Not sure yet' }));
+    await user.click(nextButton());
+    expect(backButton()).not.toHaveAttribute('aria-disabled');
+    for (const control of [backButton(), nextButton()]) {
+      expect(nearestGround(control)).toBe('bg-surface-raised');
+    }
+    const container = backButton().closest('.bg-surface-raised');
+    expect(container).toHaveClass('rounded-lg', 'border', 'border-line');
+    // The track steps down so the progress bar stays visible on the raised panel.
+    expect(screen.getByRole('progressbar')).toHaveClass('bg-surface-sunken');
   });
 
   it('moves selection and focus with the arrow keys, wraps, and selects with space', async () => {

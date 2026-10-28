@@ -15,7 +15,10 @@ import { newsHref, parseNewsSearchParams, type SearchParamsInput } from '@/compo
 import { Container, Section } from '@/components/site';
 import { data, isPreviewMode } from '@/lib/data';
 
-const LEAD = "What the county's nonprofits are publishing, in one feed.";
+import { FEED_DESCRIPTION } from './feed.xml/news-feed';
+
+// The page and its RSS channel describe the feed in one sentence, so the two cannot drift apart.
+const LEAD = FEED_DESCRIPTION;
 
 export const metadata: Metadata = {
   title: 'News',

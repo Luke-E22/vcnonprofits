@@ -8,7 +8,11 @@ import { NavLinks } from './NavLinks';
 
 const NAV_ID = 'site-nav';
 
-/** A 44px button that shows the navigation under 768px. The list closes on every route change. */
+/**
+ * A 44px button that shows the navigation under 768px. The list closes when one of its links
+ * navigates, even to the page you are on or to the same path with other search params, and on
+ * every other route change, such as Back and Forward.
+ */
 export function MobileNav() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -41,7 +45,9 @@ export function MobileNav() {
         aria-label="Primary"
         className={cx('basis-full md:basis-auto', open ? 'block' : 'hidden md:block')}
       >
-        <NavLinks />
+        {/* A link's own navigation closes the list too, since a link to this path with other
+            search params, or to this very page, leaves the pathname unchanged. */}
+        <NavLinks onNavigate={() => setOpen(false)} />
       </nav>
     </>
   );

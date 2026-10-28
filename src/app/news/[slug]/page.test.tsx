@@ -342,6 +342,10 @@ describe('/news/[slug]', () => {
       url: '/news/twelve-founders-finish-the-program-2026-10-13',
       publishedTime: '2026-10-13T17:00:00Z',
     });
+    // Next attaches ./opengraph-image.tsx (the headline on navy) only while this segment's
+    // openGraph has no images key; with one, a shared story would carry no image at all.
+    expect(metadata.openGraph).not.toHaveProperty('images');
+    expect(metadata).not.toHaveProperty('twitter');
     expect((await generateMetadata(props(IMPORTED.slug as string))).title).toBe('Story not found');
   });
 

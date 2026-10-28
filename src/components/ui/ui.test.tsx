@@ -335,6 +335,41 @@ describe('NewsItem', () => {
     expect(screen.getByText('Environment')).toHaveClass('vcn-tag');
   });
 
+  it('tells screen readers an external story opens in a new tab, and an internal one does not', () => {
+    render(
+      <>
+        <NewsItem
+          source="Ventura Land Trust"
+          headline="Harmon Canyon trail reopens after winter repairs"
+          href="https://example.org/story"
+          external
+        />
+        <NewsItem
+          source="Startup Ventura"
+          headline="Twelve founders finish the program"
+          href="/news/twelve-founders-finish-the-program"
+        />
+        <NewsItem
+          source="Ventura County Nonprofits"
+          headline="Read the policy letter"
+          href="https://example.org/letter"
+        />
+      </>,
+    );
+    const external = screen.getByRole('link', { name: /Harmon Canyon trail/ });
+    expect(external).toHaveAccessibleName(/\(opens in a new tab\)$/);
+    expect(screen.getByText('(opens in a new tab)')).toHaveClass('sr-only');
+    expect(screen.getAllByText('(opens in a new tab)')).toHaveLength(1);
+
+    const internal = screen.getByRole('link', { name: /Twelve founders/ });
+    expect(internal).not.toHaveAccessibleName(/opens in a new tab/);
+    expect(internal).not.toHaveAttribute('target');
+    // An absolute address without external opens in the same tab, so it carries no cue either.
+    const sameTab = screen.getByRole('link', { name: /Read the policy letter/ });
+    expect(sameTab).not.toHaveAccessibleName(/opens in a new tab/);
+    expect(sameTab).not.toHaveAttribute('target');
+  });
+
   it('renders an article without href and the gold Featured tag on a featured card', () => {
     const { container } = render(
       <NewsItem
