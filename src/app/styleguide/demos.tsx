@@ -3,7 +3,16 @@
 // The styleguide's interactive samples. Only the pieces that need state live here.
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { QuizOption, SearchField, Tag } from '@/components/ui';
+import { Button, QuizOption, SearchField, Tag } from '@/components/ui';
+import {
+  CheckboxField,
+  Fieldset,
+  FileField,
+  SelectField,
+  SubmitButton,
+  TextArea,
+  TextField,
+} from '@/components/form';
 
 export function TagChipsDemo() {
   const [arts, setArts] = useState(true);
@@ -114,5 +123,77 @@ export function QuizOptionDemo() {
         />
       ))}
     </div>
+  );
+}
+
+const CITIES = [
+  'Camarillo',
+  'Fillmore',
+  'Moorpark',
+  'Ojai',
+  'Oxnard',
+  'Port Hueneme',
+  'Santa Paula',
+  'Simi Valley',
+  'Thousand Oaks',
+  'Ventura',
+].map((city) => ({ value: city.toLowerCase().replace(/\s+/g, '-'), label: city }));
+
+/**
+ * Every form field in its preview state. The action saves nothing; it waits a moment so the
+ * SubmitButton shows its pending label.
+ */
+export function FormDemo() {
+  async function wait() {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+  return (
+    <form action={wait} className="vcn-form" aria-label="Sample profile form">
+      <TextField
+        id="sg-org-name"
+        label="Organization name"
+        hint="As it appears on your IRS determination letter."
+        autoComplete="organization"
+        required
+      />
+      <TextField
+        id="sg-website"
+        label="Website"
+        type="url"
+        inputMode="url"
+        defaultValue="www"
+        error="Enter the full address, starting with https://"
+      />
+      <SelectField
+        id="sg-city"
+        label="City"
+        placeholder="Choose a city"
+        hint="Where your main office is."
+        options={CITIES}
+      />
+      <TextArea id="sg-mission" label="Mission" hint="One or two sentences in your own words." />
+      <Fieldset legend="Cities served" hint="Check every city your programs reach.">
+        <CheckboxField id="sg-serve-ojai" name="cities" value="ojai" label="Ojai" defaultChecked />
+        <CheckboxField id="sg-serve-ventura" name="cities" value="ventura" label="Ventura" />
+        <CheckboxField
+          id="sg-countywide"
+          name="countywide"
+          label="We serve the whole county"
+          hint="Check this if your programs reach all ten cities."
+        />
+      </Fieldset>
+      <FileField
+        id="sg-logo"
+        label="Logo"
+        hint="PNG or JPG. A square image looks best on the card."
+        accept="image/png,image/jpeg"
+      />
+      <div className="vcn-form-actions">
+        <SubmitButton pendingLabel="Saving">Save profile</SubmitButton>
+        <Button variant="quiet" type="reset">
+          Clear
+        </Button>
+      </div>
+    </form>
   );
 }

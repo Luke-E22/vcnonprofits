@@ -3,7 +3,9 @@ import type { ReactNode } from 'react';
 import tokens from '@/design/tokens.json';
 import { Container, Section } from '@/components/site';
 import { Button, NewsItem, OrgCard, Stat, Tag } from '@/components/ui';
-import { QuizOptionDemo, SearchFieldDemo, TagChipsDemo } from './demos';
+import { Notice } from '@/components/form';
+import { EmptyState, Markdown, Pagination } from '@/components/content';
+import { FormDemo, QuizOptionDemo, SearchFieldDemo, TagChipsDemo } from './demos';
 
 export const metadata: Metadata = {
   title: 'Styleguide',
@@ -27,6 +29,20 @@ function colorValues(value: string | { light: string; dark: string }): string {
   return `${value.light} light · ${value.dark} dark`;
 }
 
+/** A short member profile in Markdown: a heading, a paragraph with links, a list, a quote and code. */
+const MARKDOWN_SAMPLE = `# What your profile can include
+
+Your profile in the [Directory](/directory) shows your mission, the cities you serve and the News you publish. You can check your exempt status in the [IRS Tax Exempt Organization Search](https://apps.irs.gov/app/eos/).
+
+- Your mission in your own words
+- Up to three cause areas
+- A link to your own donation page
+
+> The site never processes donations. Your Donate link goes to your organization's own page.
+
+Write each city the way the Directory does, for example \`Port Hueneme\`.
+`;
+
 export default function StyleguidePage() {
   return (
     <>
@@ -34,9 +50,9 @@ export default function StyleguidePage() {
         <Container>
           <h1 className="t-display">Styleguide</h1>
           <p className="t-lead vcn-prose mt-space-3 text-ink-muted">
-            The seven components, the type ramp and the color tokens, each in the state the design
-            kit previews. Figures shown here are illustrative, not published data. Switch themes
-            with the toggle in the footer, the only one on the site.
+            The components, the type ramp and the color tokens, each in the state the design kit
+            previews. Figures shown here are illustrative, not published data. Switch themes with
+            the toggle in the footer, the only one on the site.
           </p>
         </Container>
       </Section>
@@ -159,6 +175,49 @@ export default function StyleguidePage() {
           <p className="t-caption px-space-4 text-ink-muted">
             Figures shown here are illustrative, not published data.
           </p>
+        </Block>
+
+        <Block id="sg-forms" title="Forms">
+          <div className="vcn-col">
+            <FormDemo />
+          </div>
+          <div className="vcn-col">
+            <Notice tone="pacific" title="Your draft is saved">
+              Publish it when you are ready.
+            </Notice>
+            <Notice tone="kelp" title="Profile updated">
+              The Directory shows your changes.
+            </Notice>
+            <Notice tone="gold" title="Action needed on your claim">
+              Add a document that shows you work for this organization.
+            </Notice>
+            <Notice tone="alert" title="We could not save your changes">
+              Check the fields marked above and try again.
+            </Notice>
+          </div>
+        </Block>
+
+        <Block id="sg-content" title="Content">
+          <div className="vcn-col">
+            <h3 className="t-heading-3">Markdown</h3>
+            <Markdown>{MARKDOWN_SAMPLE}</Markdown>
+          </div>
+          <div className="vcn-col" id="sg-pagination">
+            <h3 className="t-heading-3">Pagination</h3>
+            <Pagination
+              page={3}
+              totalPages={12}
+              hrefFor={(page) => `/styleguide?page=${page}#sg-pagination`}
+            />
+          </div>
+          <div className="vcn-col">
+            <h3 className="t-heading-3">EmptyState</h3>
+            <EmptyState
+              title="No organizations match"
+              body="Try fewer filters or another city. Every nonprofit in the county is in the Directory."
+              action={{ label: 'Clear filters', href: '/directory' }}
+            />
+          </div>
         </Block>
 
         <Block id="sg-type" title="Type ramp">

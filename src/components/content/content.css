@@ -1,0 +1,207 @@
+/* Ventura County Nonprofits: content stylesheet. Markdown from members and positions, pagination,
+   page headers and empty states. Every value is a token from tokens.css. */
+
+/* Markdown: paragraph spacing of space-4 inside a .vcn-prose column. Preflight zeroes the margins,
+   so no element rule here sets margin and the sibling rule below keeps its say. */
+.vcn-markdown > * + * {
+  margin-top: var(--space-4);
+}
+.vcn-markdown h2,
+.vcn-markdown h3,
+.vcn-markdown h4,
+.vcn-markdown h5,
+.vcn-markdown h6 {
+  margin-top: var(--space-6);
+  color: var(--ink);
+}
+.vcn-markdown > :first-child {
+  margin-top: 0;
+}
+.vcn-markdown strong {
+  font-weight: 600;
+}
+.vcn-markdown ul,
+.vcn-markdown ol {
+  padding-left: var(--space-5);
+}
+.vcn-markdown ul {
+  list-style: disc;
+}
+.vcn-markdown ol {
+  list-style: decimal;
+}
+.vcn-markdown li + li {
+  margin-top: var(--space-1);
+}
+.vcn-markdown li > * + *,
+.vcn-markdown blockquote > * + * {
+  margin-top: var(--space-2);
+}
+.vcn-markdown blockquote {
+  padding-left: var(--space-4);
+  border-left: 3px solid var(--line-strong);
+  color: var(--ink-muted);
+}
+.vcn-markdown code {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 22px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+}
+.vcn-markdown pre {
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 22px;
+  overflow-x: auto;
+}
+.vcn-markdown pre code {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+}
+.vcn-markdown hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.vcn-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.vcn-markdown th,
+.vcn-markdown td {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.vcn-markdown th {
+  font-weight: 600;
+  background: var(--surface-sunken);
+}
+.vcn-markdown input[type='checkbox'] {
+  accent-color: var(--pacific);
+  margin-right: var(--space-2);
+}
+
+/* Pagination: quiet previous and next links around a row of 44px page targets */
+.vcn-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+}
+.vcn-pagination-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.vcn-pagination-page,
+.vcn-pagination-gap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-pill);
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.vcn-pagination-page {
+  border: 1px solid transparent;
+  color: var(--ink);
+  text-decoration: none;
+  transition:
+    background-color 150ms ease-out,
+    border-color 150ms ease-out,
+    color 150ms ease-out;
+}
+.vcn-pagination-page:hover {
+  background: var(--surface-sunken);
+}
+.vcn-pagination-page:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+/* Selected: pacific-soft ground with a pacific border (BRAND.md States) */
+.vcn-pagination-page[aria-current='page'] {
+  background: var(--pacific-soft);
+  border-color: var(--pacific);
+  color: var(--pacific);
+}
+.vcn-pagination-gap {
+  color: var(--ink-muted);
+}
+
+/* PageHeader: a section, space-8 tall on mobile and space-9 from 768px */
+.vcn-page-header {
+  padding-block: var(--space-8);
+}
+@media (min-width: 768px) {
+  .vcn-page-header {
+    padding-block: var(--space-9);
+  }
+}
+.vcn-page-header-eyebrow {
+  margin: 0 0 var(--space-3);
+  color: var(--ink-muted);
+}
+.vcn-page-header h1 {
+  margin: 0;
+  color: var(--ink);
+}
+.vcn-page-header-lead {
+  margin: var(--space-4) 0 0;
+  color: var(--ink-muted);
+}
+.vcn-page-header-extra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-5);
+}
+
+/* EmptyState: a line-bordered panel with a heading, a sentence and an optional secondary action */
+.vcn-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-6);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+}
+.vcn-empty h2 {
+  margin: 0;
+  color: var(--ink);
+}
+.vcn-empty p {
+  margin: 0;
+  color: var(--ink-muted);
+}
+.vcn-empty .vcn-btn {
+  margin-top: var(--space-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vcn-pagination-page {
+    transition: none;
+  }
+}

@@ -1,6 +1,8 @@
 @import 'tailwindcss';
 @import '../design/tokens.css';
 @import '../components/ui/ui.css' layer(components);
+@import '../components/form/form.css' layer(components);
+@import '../components/content/content.css' layer(components);
 
 /* Font stacks. The two variables come from next/font/local in src/app/fonts.ts. */
 @theme inline {

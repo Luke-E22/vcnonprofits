@@ -1,0 +1,277 @@
+/* Ventura County Nonprofits: form stylesheet. Fields, notices and form actions for the claim,
+   dashboard and sign-on forms. Every value is a token from tokens.css. The input metrics match
+   .vcn-field-input in ui.css so a search box and a text field sit on the same baseline. */
+
+/* A form column. 560px is the width the kit gives the search field and the quiz. */
+.vcn-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  width: 100%;
+  max-width: 560px;
+}
+
+/* Field: label, control, hint, error, in that order */
+.vcn-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+}
+.vcn-form-label {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+/* Shared by input, textarea, select and the file input */
+.vcn-form-input {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 16px;
+  line-height: 26px;
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+  color: var(--ink);
+  transition:
+    border-color 150ms ease-out,
+    background-color 150ms ease-out;
+}
+.vcn-form-input::placeholder {
+  color: var(--ink-muted);
+}
+.vcn-form-input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-color: var(--pacific);
+}
+.vcn-form-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+/* Error: alert border on the field, alert text under it, the label unchanged (BRAND.md States). */
+.vcn-form-input[aria-invalid='true'] {
+  border-color: var(--alert);
+}
+
+/* Select: the native control with its own arrow removed and a lucide chevron on the right */
+.vcn-form-select-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.vcn-form-select {
+  appearance: none;
+  padding-right: calc(var(--space-3) * 2 + 20px);
+  cursor: pointer;
+}
+.vcn-form-select:disabled {
+  cursor: not-allowed;
+}
+.vcn-form-select-wrap svg {
+  position: absolute;
+  right: var(--space-3);
+  width: 20px;
+  height: 20px;
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+
+/* Textarea: room for about five lines, grows downward only */
+.vcn-form-textarea {
+  min-height: calc(26px * 5 + var(--space-2) * 2 + 2px);
+  resize: vertical;
+}
+
+/* File input: the same box, with the browser's choose button styled like a quiet button */
+.vcn-form-file {
+  cursor: pointer;
+}
+.vcn-form-file::file-selector-button {
+  font: inherit;
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+  margin: 0 var(--space-3) 0 0;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+  color: var(--ink);
+  cursor: pointer;
+  transition: background-color 150ms ease-out;
+}
+.vcn-form-file:hover::file-selector-button {
+  background: var(--surface-sunken);
+}
+.vcn-form-file:disabled::file-selector-button {
+  cursor: not-allowed;
+}
+
+/* Hint and error under a field. The error carries an icon so color is never the only signal. */
+.vcn-form-hint {
+  margin: 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--ink-muted);
+}
+.vcn-form-error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  margin: 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--alert);
+}
+.vcn-form-error svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+}
+
+/* Checkbox: a 44px row with a 20px native box in pacific and a body label */
+.vcn-form-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 44px;
+}
+.vcn-form-check input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--pacific);
+  cursor: pointer;
+}
+.vcn-form-check input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.vcn-form-check input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.vcn-form-check label {
+  font-size: 16px;
+  line-height: 26px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.vcn-form-check input:disabled + label {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.vcn-form-check + .vcn-form-hint,
+.vcn-form-check + .vcn-form-error {
+  padding-left: calc(20px + var(--space-3));
+}
+
+/* Fieldset: no border, the legend in t-label, the fields stacked under it */
+.vcn-form-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.vcn-form-fieldset > legend {
+  padding: 0;
+  margin-bottom: var(--space-2);
+  color: var(--ink-muted);
+}
+.vcn-form-fieldset-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+
+/* Notice: a radius-md panel on a soft ground with the matching text color and a strong title */
+.vcn-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  color: var(--ink);
+}
+.vcn-notice > svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 3px;
+}
+.vcn-notice-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.vcn-notice-title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 26px;
+  font-weight: 600;
+}
+.vcn-notice-body {
+  font-size: 16px;
+  line-height: 26px;
+}
+.vcn-notice a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.vcn-notice-pacific {
+  background: var(--pacific-soft);
+  color: var(--pacific);
+}
+.vcn-notice-kelp {
+  background: var(--kelp-soft);
+  color: var(--kelp);
+}
+.vcn-notice-gold {
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+.vcn-notice-alert {
+  background: var(--alert-soft);
+  color: var(--alert);
+}
+
+/* Actions: the buttons under a form */
+.vcn-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* SubmitButton: both labels share one grid cell, so the button keeps the wider width while pending */
+.vcn-submit {
+  display: inline-grid;
+}
+.vcn-submit > span {
+  grid-area: 1 / 1;
+  text-align: center;
+}
+.vcn-submit-hidden {
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vcn-form-input,
+  .vcn-form-file::file-selector-button {
+    transition: none;
+  }
+}
