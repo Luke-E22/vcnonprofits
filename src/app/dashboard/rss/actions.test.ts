@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 
@@ -17,6 +17,11 @@ vi.mock('@/lib/rss/fetch', async (importOriginal) => ({
 import { FEED_SAVED_MESSAGE } from '../_lib/rss';
 import { FEED_URL_ERROR } from '../_lib/schemas';
 import { IDLE_STATE } from '../_lib/state';
+import {
+  TEST_FETCH_LIMITED_MESSAGE,
+  TEST_FETCH_RATE_LIMIT,
+  testFetchRateLimiter,
+} from '../_lib/test-fetch-limit';
 import {
   ORG_ID,
   OTHER_ORG_ID,
@@ -46,6 +51,11 @@ function setup(options: FakeSupabaseOptions = {}): FakeSupabase {
 beforeEach(() => {
   revalidatePath.mockClear();
   fetchFeed.mockReset();
+  testFetchRateLimiter().reset();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('saveFeed', () => {
@@ -272,6 +282,105 @@ describe('testFetch', () => {
     setup();
     await testFetch(IDLE_STATE, formDataOf({ url: 'javascript:alert(1)' }));
     expect(fetchFeed).not.toHaveBeenCalled();
+  });
+});
+
+describe('testFetch rate limit', () => {
+  const FEED_URL = 'https://foodshare.example.org/feed';
+
+  function okFeed() {
+    fetchFeed.mockResolvedValue({ status: 'ok', body: RSS, etag: null, lastModified: null });
+  }
+
+  it('allows five test fetches a minute and refuses the sixth before fetching', async () => {
+    expect(TEST_FETCH_RATE_LIMIT).toEqual({ limit: 5, windowMs: 60_000 });
+    const supabase = setup();
+    okFeed();
+    for (let i = 0; i < 5; i += 1) {
+      const state = await testFetch(IDLE_STATE, formDataOf({ url: FEED_URL }));
+      expect(state.status).toBe('success');
+    }
+    const refused = await testFetch(IDLE_STATE, formDataOf({ url: FEED_URL }));
+    expect(refused).toEqual({
+      status: 'error',
+      message: 'You have tested a feed several times in the last minute. Try again in a minute.',
+      fieldErrors: {},
+      values: { url: FEED_URL },
+    });
+    expect(TEST_FETCH_LIMITED_MESSAGE).toBe(refused.message);
+    expect(refused).not.toHaveProperty('preview');
+    expect(fetchFeed).toHaveBeenCalledTimes(5);
+    expect(supabase.writes()).toEqual([]);
+  });
+
+  it('keys the limit by the org id on the member profile, not by the form', async () => {
+    setup();
+    okFeed();
+    for (let i = 0; i < 5; i += 1) {
+      await testFetch(IDLE_STATE, formDataOf({ url: FEED_URL, org_id: OTHER_ORG_ID }));
+    }
+    const refused = await testFetch(
+      IDLE_STATE,
+      formDataOf({ url: FEED_URL, org_id: OTHER_ORG_ID }),
+    );
+    expect(refused.message).toBe(TEST_FETCH_LIMITED_MESSAGE);
+
+    // A member of another organization has their own five.
+    setup({ profile: { role: 'member', org_id: OTHER_ORG_ID } });
+    const other = await testFetch(IDLE_STATE, formDataOf({ url: FEED_URL }));
+    expect(other.status).toBe('success');
+    expect(fetchFeed).toHaveBeenCalledTimes(6);
+  });
+
+  it('opens again once the minute has passed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-28T19:00:00Z'));
+    setup();
+    okFeed();
+    for (let i = 0; i < 5; i += 1) await testFetch(IDLE_STATE, formDataOf({ url: FEED_URL }));
+
+    vi.setSystemTime(new Date('2026-10-28T19:00:59Z'));
+    expect((await testFetch(IDLE_STATE, formDataOf({ url: FEED_URL }))).message).toBe(
+      TEST_FETCH_LIMITED_MESSAGE,
+    );
+
+    vi.setSystemTime(new Date('2026-10-28T19:01:00Z'));
+    const again = await testFetch(IDLE_STATE, formDataOf({ url: FEED_URL }));
+    expect(again.status).toBe('success');
+    expect(fetchFeed).toHaveBeenCalledTimes(6);
+  });
+
+  it('does not count a signed-out visitor or an address refused before the fetch', async () => {
+    setup({ user: null });
+    for (let i = 0; i < 6; i += 1) await testFetch(IDLE_STATE, formDataOf({ url: FEED_URL }));
+    setup();
+    for (let i = 0; i < 6; i += 1) {
+      await testFetch(IDLE_STATE, formDataOf({ url: 'http://192.168.1.10/feed' }));
+      await testFetch(IDLE_STATE, formDataOf({ url: 'ftp://example.org/feed' }));
+    }
+    expect(fetchFeed).not.toHaveBeenCalled();
+
+    okFeed();
+    for (let i = 0; i < 5; i += 1) {
+      expect((await testFetch(IDLE_STATE, formDataOf({ url: FEED_URL }))).status).toBe('success');
+    }
+    expect((await testFetch(IDLE_STATE, formDataOf({ url: FEED_URL }))).message).toBe(
+      TEST_FETCH_LIMITED_MESSAGE,
+    );
+  });
+
+  it('counts a fetch that fails, since it still reached the other server', async () => {
+    setup();
+    fetchFeed.mockResolvedValue({ status: 'error', message: 'HTTP 500' });
+    for (let i = 0; i < 5; i += 1) {
+      expect((await testFetch(IDLE_STATE, formDataOf({ url: FEED_URL }))).message).toBe(
+        'We could not fetch the feed: HTTP 500.',
+      );
+    }
+    expect((await testFetch(IDLE_STATE, formDataOf({ url: FEED_URL }))).message).toBe(
+      TEST_FETCH_LIMITED_MESSAGE,
+    );
+    expect(fetchFeed).toHaveBeenCalledTimes(5);
   });
 });
 

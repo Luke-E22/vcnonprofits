@@ -22,6 +22,8 @@ supabase/
                                     the cause area labels as well as the keys
     20261028000300_member_write_guards.sql  own-organization answers from the standing and quota
                                     helpers, match_vector, claim, RSS feed and member story guards
+    20261028000400_followups.sql    rss_feeds.last_modified for If-Modified-Since, kept from members
+                                    like etag, and match_candidates with verified
   seed.sql                          settings, the two founding partners, the first policy position
   migrations.test.ts                static checks on the SQL (RLS everywhere, timestamps, no em dash)
 ```
@@ -43,6 +45,7 @@ order:
 8. `20261028000100_integration.sql`
 9. `20261028000200_search_cause_labels.sql`
 10. `20261028000300_member_write_guards.sql`
+11. `20261028000400_followups.sql`
 
 Then paste and run `seed.sql`.
 
@@ -125,10 +128,13 @@ Coalition), with `external` false, no `url` or `rss_guid`, and an excerpt of 240
 fewer whose characters, whitespace and one closing ellipsis aside, appear in the body in order, as
 every excerpt `excerptFromMarkdown` makes does. After that a member changes only `status` and
 `published_at`. `rss_feeds_guard_member_write` keeps one feed per organization (a second member
-insert fails with `23505`) and leaves `last_fetched_at`, `last_status`, `etag` and `error_count` to
-the hourly import, except for the dashboard's start-over: `error_count` to 0, `last_status` and
-`last_fetched_at` cleared, and `etag` cleared beside a new address. An admin merge moves feeds
-through the service role and may leave an organization with two.
+insert fails with `23505`) and leaves `last_fetched_at`, `last_status`, `etag`, `last_modified` and
+`error_count` to the hourly import, except for the dashboard's start-over: `error_count` to 0,
+`last_status` and `last_fetched_at` cleared, and `etag` and `last_modified` cleared beside a new
+address. `last_modified` (20261028000400) is the Last-Modified header the feed server sent with the
+last full read; the import sends it back as If-Modified-Since and keeps it through a 304 or a
+failure. An admin merge moves feeds through the service role and may leave an organization with
+two.
 
 Supabase grants execute on every new function in `public` to `anon`, `authenticated` and
 `service_role` by name, so `revoke ... from public` alone leaves those grants in place. The
@@ -160,6 +166,8 @@ The public sees an organization only while `irs_status = 'active' and not admin_
 story only while it is published, due, not moderated and from an organization the public sees
 (coalition announcements have none). `search_organizations`,
 `organization_by_slug` and `match_candidates` leave hidden organizations out for every caller.
+`match_candidates` also returns `verified` since 20261028000400, which breaks ties in the Donor
+Match ranking, with the same filters and the same service-role-only grant.
 Two guard triggers, `organizations_guard_admin_columns` and `news_items_guard_moderation`, refuse
 a change to any of the three columns from anyone but an admin, the service role or a direct
 connection, and the member update and delete policies on `news_items` skip a moderated story.

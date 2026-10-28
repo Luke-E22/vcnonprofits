@@ -22,7 +22,8 @@ vi.mock('@/lib/claims/review', () => ({
 
 import { ClaimDecisionForm, ClaimDecisionQueue } from '@/components/admin/ClaimDecisionForm';
 import { actionError, actionOk, IDLE_STATE } from '@/lib/admin/action-state';
-import { fakeSupabase, type RecordedCall } from '@/lib/admin/test-helpers';
+import { approvalBlockFor } from '@/lib/admin/claims';
+import { fakeSupabase, type RecordedCall, type RecordedQuery } from '@/lib/admin/test-helpers';
 
 import { decideClaim } from './actions';
 import AdminClaimsPage from './page';
@@ -116,6 +117,93 @@ function claimsClient() {
   });
 }
 
+const MATCHED_ID = '44444444-4444-4444-8444-444444444444';
+const FORGED_ID = '55555555-5555-4555-8555-555555555555';
+const HIDDEN_ID = '66666666-6666-4666-8666-666666666666';
+const MERGED_ID = '77777777-7777-4777-8777-777777777777';
+const MERGE_TARGET = '88888888-8888-4888-8888-888888888888';
+
+function pendingClaim(
+  id: string,
+  method: string,
+  email: string,
+  organization: Record<string, unknown>,
+) {
+  return {
+    id,
+    org_id: organization.id,
+    user_id: `user-${id.slice(0, 4)}`,
+    status: 'pending',
+    method,
+    evidence_path: null,
+    note: null,
+    created_at: '2026-10-22T17:00:00Z',
+    reviewed_at: null,
+    organizations: {
+      slug: `${String(organization.id)}-slug`,
+      ein: '770000010',
+      claimed_by: null,
+      website: null,
+      admin_hidden: false,
+      merged_into: null,
+      ...organization,
+    },
+    claimant: { email },
+    reviewer: null,
+  };
+}
+
+/** Pending claims for the domain check and the approval refusal marks. */
+const CHECKED = [
+  pendingClaim(MATCHED_ID, 'email_domain', 'director@mail.harborarts.test', {
+    id: 'org-matched',
+    name: 'Harbor Arts',
+    website: 'https://www.harborarts.test/about',
+  }),
+  pendingClaim(FORGED_ID, 'email_domain', 'someone@gmail.com', {
+    id: 'org-forged',
+    name: 'River Trust',
+    website: 'rivertrust.test',
+  }),
+  pendingClaim(HIDDEN_ID, 'document', 'board@quietclub.example.org', {
+    id: 'org-hidden',
+    name: 'Quiet Club',
+    admin_hidden: true,
+  }),
+  pendingClaim(MERGED_ID, 'email_domain', 'staff@oldname.example.org', {
+    id: 'org-merged',
+    name: 'Old Name Society',
+    admin_hidden: true,
+    merged_into: MERGE_TARGET,
+  }),
+];
+
+/** A resolved claim on a hidden organization: the queue has nothing left to refuse. */
+const RESOLVED_HIDDEN = [
+  {
+    ...pendingClaim(HIDDEN_ID, 'document', 'board@quietclub.example.org', {
+      id: 'org-hidden',
+      name: 'Quiet Club',
+      admin_hidden: true,
+    }),
+    status: 'rejected',
+    reviewed_at: '2026-10-23T17:00:00Z',
+  },
+];
+
+function checkedClient(targets: { error?: boolean } = {}) {
+  return fakeSupabase((call: RecordedCall) => {
+    if (call.kind !== 'query') return undefined;
+    if (call.table === 'organizations') {
+      if (targets.error) return { error: { message: 'connection reset' } };
+      return { data: [{ id: MERGE_TARGET, name: 'Ventura Heritage Society' }] };
+    }
+    if (call.table !== 'org_claims') return undefined;
+    const pending = call.filters.some((f) => f.method === 'eq' && f.args[1] === 'pending');
+    return { data: pending ? CHECKED : RESOLVED_HIDDEN };
+  });
+}
+
 beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
 });
@@ -201,6 +289,121 @@ describe('the claims queue', () => {
     render(await AdminClaimsPage());
     expect(screen.getByText('No claims are waiting.')).toBeInTheDocument();
     expect(screen.getByText('No claims have been decided yet.')).toBeInTheDocument();
+  });
+});
+
+describe('the claims queue checks', () => {
+  it('says whether an email domain claim matches the website, and nothing for a document claim', async () => {
+    mocks.requireAdmin.mockResolvedValue(ADMIN);
+    mocks.createAdminClient.mockReturnValue(checkedClient().client);
+    render(await AdminClaimsPage());
+
+    const pending = screen.getByRole('table', { name: 'Pending claims' });
+    const [, matched, forged, hidden, merged] = within(pending).getAllByRole('row');
+
+    // A subdomain of the claimant's mail server still reduces to the website's domain.
+    expect(within(matched).getByText('Email domain')).toBeInTheDocument();
+    expect(within(matched).getByText('Domain matched')).toHaveClass('text-kelp');
+    expect(within(matched).getByText('Website www.harborarts.test')).toBeInTheDocument();
+    expect(within(matched).queryByText('Domain does not match')).toBeNull();
+
+    // A pending domain claim from an address elsewhere never passed the claim page's check.
+    expect(within(forged).getByText('Domain does not match')).toHaveClass('text-gold');
+    expect(within(forged).getByText('Website rivertrust.test')).toBeInTheDocument();
+    expect(within(forged).queryByText('Domain matched')).toBeNull();
+
+    expect(within(hidden).getByText('Document')).toBeInTheDocument();
+    expect(within(hidden).queryByText(/^Domain/)).toBeNull();
+    expect(within(hidden).queryByText(/^Website|No website on file/)).toBeNull();
+
+    // No website on file: a domain claim cannot match.
+    expect(within(merged).getByText('Domain does not match')).toBeInTheDocument();
+    expect(within(merged).getByText('No website on file')).toBeInTheDocument();
+  });
+
+  it('marks a claim on a hidden or merged organization, whose approval will be refused', async () => {
+    mocks.requireAdmin.mockResolvedValue(ADMIN);
+    const fake = checkedClient();
+    mocks.createAdminClient.mockReturnValue(fake.client);
+    render(await AdminClaimsPage());
+
+    const pending = screen.getByRole('table', { name: 'Pending claims' });
+    const [, matched, forged, hidden, merged] = within(pending).getAllByRole('row');
+
+    for (const row of [matched, forged]) {
+      expect(within(row).queryByText(/Approve will be refused/)).toBeNull();
+      expect(within(row).getByRole('button', { name: /^Approve the claim/ })).not.toHaveAttribute(
+        'aria-describedby',
+      );
+    }
+
+    const hiddenNote = within(hidden).getByText(
+      'Hidden from the site, so Approve will be refused. Unhide it first, or reject the claim.',
+    );
+    expect(hiddenNote).toHaveClass('text-gold');
+    expect(
+      within(hidden).getByRole('button', { name: 'Approve the claim on Quiet Club' }),
+    ).toHaveAttribute('aria-describedby', hiddenNote.id);
+    expect(hiddenNote.id).toBe(`approval-note-${HIDDEN_ID}`);
+    // Reject stays available, so the queue can be cleared.
+    expect(
+      within(hidden).getByRole('button', { name: 'Reject the claim on Quiet Club' }),
+    ).toBeInTheDocument();
+
+    const target = within(merged).getByRole('link', { name: 'Ventura Heritage Society' });
+    expect(target).toHaveAttribute('href', `/admin/organizations/${MERGE_TARGET}`);
+    const mergedNote = target.parentElement as HTMLElement;
+    expect(mergedNote).toHaveTextContent(
+      'Merged into Ventura Heritage Society, so Approve will be refused. Reject the claim.',
+    );
+    expect(
+      within(merged).getByRole('button', { name: 'Approve the claim on Old Name Society' }),
+    ).toHaveAttribute('aria-describedby', `approval-note-${MERGED_ID}`);
+
+    // The merge target's name is read once, for the merged claims only.
+    const targetReads = fake.calls.filter(
+      (call): call is RecordedQuery => call.kind === 'query' && call.table === 'organizations',
+    );
+    expect(targetReads).toHaveLength(1);
+    expect(targetReads[0].filters).toEqual([{ method: 'in', args: ['id', [MERGE_TARGET]] }]);
+    expect(fake.writes()).toEqual([]);
+
+    // A decided claim is past the point of approval: the resolved list carries no mark.
+    const resolved = screen.getByRole('table', { name: 'Resolved claims' });
+    expect(within(resolved).getByText('Quiet Club')).toBeInTheDocument();
+    expect(within(resolved).queryByText(/Approve will be refused/)).toBeNull();
+  });
+
+  it('still marks a merged organization when the name of the one it went into cannot be read', async () => {
+    mocks.requireAdmin.mockResolvedValue(ADMIN);
+    mocks.createAdminClient.mockReturnValue(checkedClient({ error: true }).client);
+    render(await AdminClaimsPage());
+    const link = screen.getByRole('link', { name: 'another organization' });
+    expect(link).toHaveAttribute('href', `/admin/organizations/${MERGE_TARGET}`);
+    expect(link.parentElement).toHaveTextContent(
+      'Merged into another organization, so Approve will be refused. Reject the claim.',
+    );
+  });
+
+  it('reads no merge targets when no pending claim is on a merged organization', async () => {
+    mocks.requireAdmin.mockResolvedValue(ADMIN);
+    const fake = claimsClient();
+    mocks.createAdminClient.mockReturnValue(fake.client);
+    render(await AdminClaimsPage());
+    expect(fake.calls.some((call) => call.kind === 'query' && call.table === 'organizations')).toBe(
+      false,
+    );
+    expect(screen.queryByText(/Approve will be refused/)).toBeNull();
+  });
+});
+
+describe('approvalBlockFor', () => {
+  it('names a merge first, then an admin hide, and nothing for a listed organization', () => {
+    expect(approvalBlockFor({ admin_hidden: true, merged_into: MERGE_TARGET })).toBe('merged');
+    expect(approvalBlockFor({ admin_hidden: false, merged_into: MERGE_TARGET })).toBe('merged');
+    expect(approvalBlockFor({ admin_hidden: true, merged_into: null })).toBe('hidden');
+    expect(approvalBlockFor({ admin_hidden: false, merged_into: null })).toBeNull();
+    expect(approvalBlockFor(null)).toBeNull();
   });
 });
 

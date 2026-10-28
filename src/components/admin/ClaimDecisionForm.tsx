@@ -42,13 +42,19 @@ export function ClaimDecisionQueue({
   );
 }
 
-/** Approve or reject one pending claim, with a note the claimant reads on a rejection. */
+/**
+ * Approve or reject one pending claim, with a note the claimant reads on a rejection. When the
+ * row says why Approve will be refused (a hidden or merged organization), approveDescribedBy names
+ * that line, so the button announces it too.
+ */
 export function ClaimDecisionForm({
   claimId,
   organizationName,
+  approveDescribedBy,
 }: {
   claimId: string;
   organizationName: string;
+  approveDescribedBy?: string;
 }) {
   const queue = useContext(ClaimQueueContext);
   if (!queue) throw new Error('ClaimDecisionForm must sit inside ClaimDecisionQueue.');
@@ -77,6 +83,7 @@ export function ClaimDecisionForm({
           value="approve"
           pendingLabel="Saving"
           aria-label={`Approve the claim on ${organizationName}`}
+          aria-describedby={approveDescribedBy}
         >
           Approve
         </SubmitButton>

@@ -591,6 +591,7 @@ export type Database = {
           etag: string | null;
           id: string;
           last_fetched_at: string | null;
+          last_modified: string | null;
           last_status: string | null;
           org_id: string;
           updated_at: string;
@@ -602,6 +603,7 @@ export type Database = {
           etag?: string | null;
           id?: string;
           last_fetched_at?: string | null;
+          last_modified?: string | null;
           last_status?: string | null;
           org_id: string;
           updated_at?: string;
@@ -613,6 +615,7 @@ export type Database = {
           etag?: string | null;
           id?: string;
           last_fetched_at?: string | null;
+          last_modified?: string | null;
           last_status?: string | null;
           org_id?: string;
           updated_at?: string;
@@ -759,6 +762,8 @@ export type Database = {
           irs_status: string;
           match_vector: Json | null;
           featured_active: boolean;
+          // Since 20261028000400.
+          verified: boolean;
         }[];
       };
       // Since 20261028000300 a signed-in caller gets an answer only about their own organization

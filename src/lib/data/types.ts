@@ -37,8 +37,9 @@ export const ORGANIZATION_PICK_MAX_LIMIT = 50;
 export const ORGANIZATION_IDS_LIMIT = 100;
 
 /**
- * What an OrgCard needs: the search_organizations row without its running total. updated_at comes
- * with it so a page (the sitemap) can date a profile without a second read.
+ * What an OrgCard needs: the search_organizations row without its running total, updated_at
+ * included as the function returns it. /sitemap.xml dates a profile from its SitemapRecord
+ * (listSitemapRecords), not from this row.
  */
 export type OrgCardData = Omit<SearchOrganizationsRow, 'total_count'>;
 
@@ -190,6 +191,26 @@ export interface StatsData {
 
 export type PublicSettings = Record<string, unknown>;
 
+/** One record /sitemap.xml lists (SPEC 3): its slug and when it last changed. */
+export type SitemapRecord = { slug: string; updated_at: string | null };
+
+/**
+ * Everything /sitemap.xml lists beyond its static routes, each list in id order. Every list is
+ * read whole, past PostgREST's max rows, so the sitemap never stops at the first 1,000 rows.
+ */
+export type SitemapRecords = {
+  /** Every public profile: active, and not hidden or merged away by an admin (admin_hidden). */
+  organizations: SitemapRecord[];
+  /**
+   * Every published, due member or coalition story with a page of its own: not moderated, and
+   * from an organization the public can see unless it is the coalition's own. RSS items only link
+   * out, so they are never listed.
+   */
+  stories: SitemapRecord[];
+  /** Published and adopted policy positions; never a draft. */
+  positions: SitemapRecord[];
+};
+
 export interface DataSource {
   /** The Directory list (SPEC 5.4), mirroring search_organizations in the migrations. */
   searchOrganizations(params: SearchOrganizationsParams): Promise<Paged<OrgCardData>>;
@@ -245,4 +266,12 @@ export interface DataSource {
   getPublicSettings(keys: readonly string[]): Promise<PublicSettings>;
   /** The home page and About Stats (SPEC 5.1, 5.8, 7.5), including any an admin published. */
   getStats(): Promise<StatsData>;
+  /**
+   * The records /sitemap.xml lists (SPEC 3), each as its slug and updated_at: every public
+   * profile, every member or coalition story with a public page, and every published or adopted
+   * policy position. Each list is read in full, a page at a time, past PostgREST's max rows. In
+   * Supabase mode the reads go through a client with no session, so they send no cookies and
+   * the public policies decide what comes back.
+   */
+  listSitemapRecords(): Promise<SitemapRecords>;
 }

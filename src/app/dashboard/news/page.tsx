@@ -118,6 +118,14 @@ function StoryTitle({
           {...(external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
         >
           {item.headline}
+          {/* Say the story opens elsewhere, as NewsItem and Markdown do. The space sits outside
+              the hidden text, as on the profile's website link, so every name computation keeps it. */}
+          {external ? (
+            <>
+              {' '}
+              <span className="sr-only">(opens in a new tab)</span>
+            </>
+          ) : null}
         </a>
       ) : (
         item.headline

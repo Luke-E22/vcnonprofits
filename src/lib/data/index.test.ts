@@ -41,6 +41,7 @@ const METHODS: (keyof DataSource)[] = [
   'getSignOnCount',
   'getPublicSettings',
   'getStats',
+  'listSitemapRecords',
 ];
 
 describe('the data source choice', () => {

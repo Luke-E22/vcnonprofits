@@ -1,6 +1,21 @@
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { generateTokensCss, HEADER, readTokens, TOKENS_CSS_PATH } from './tokens';
+import {
+  FONT_FAMILIES,
+  FONT_FACE_VARIABLES,
+  generateTokensCss,
+  HEADER,
+  readTokens,
+  TOKENS_CSS_PATH,
+} from './tokens';
+
+/** The body of the generated @theme inline block, one declaration per line. */
+function themeBlock(css: string): string {
+  const match = /\n@theme inline \{\n([\s\S]*?)\n\}\n/.exec(css);
+  if (!match?.[1]) throw new Error('No @theme inline block');
+  return match[1];
+}
 
 describe('tokens.css generator', () => {
   const tokens = readTokens();
@@ -45,6 +60,53 @@ describe('tokens.css generator', () => {
     expect(css).toContain('--spacing-space-5: var(--space-5);');
     expect(css).toContain('--radius-md: 8px;');
     expect(css).toContain('--radius-pill: 999px;');
+  });
+
+  it('carries the three font stacks from tokens.json in @theme inline, brand faces as next/font variables', () => {
+    const theme = themeBlock(css);
+    expect(theme).toContain(
+      '  --font-serif: var(--font-newsreader), Georgia, "Times New Roman", serif;',
+    );
+    expect(theme).toContain(
+      '  --font-sans: var(--font-public-sans), system-ui, -apple-system, "Segoe UI", sans-serif;',
+    );
+    expect(theme).toContain('  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;');
+    // Declared once each, in that order, and nowhere else in the file.
+    expect([...css.matchAll(/--font-(serif|sans|mono):/g)].map((m) => m[1])).toEqual([
+      ...FONT_FAMILIES,
+    ]);
+    // The face names themselves never reach the CSS: next/font loads the files under other names.
+    expect(css).not.toContain('"Newsreader"');
+    expect(css).not.toContain('"Public Sans"');
+  });
+
+  it('builds each stack from tokens.json, so a changed fallback reaches the CSS', () => {
+    const changed = structuredClone(tokens);
+    changed.type.families.serif = '"Newsreader", Charter, serif';
+    changed.type.families.mono = 'Menlo, monospace';
+    const theme = themeBlock(generateTokensCss(changed));
+    expect(theme).toContain('  --font-serif: var(--font-newsreader), Charter, serif;');
+    expect(theme).toContain('  --font-mono: Menlo, monospace;');
+  });
+
+  it('maps each brand face to the variable src/app/fonts.ts declares', () => {
+    const fonts = readFileSync(path.resolve(__dirname, '../src/app/fonts.ts'), 'utf8');
+    for (const variable of Object.values(FONT_FACE_VARIABLES)) {
+      expect(fonts).toContain(`variable: '--${variable}'`);
+    }
+    expect(Object.keys(FONT_FACE_VARIABLES).sort()).toEqual(
+      tokens.type.fonts.map((font) => font.family).sort(),
+    );
+  });
+
+  it('rejects a missing font stack and a brand face no stack names', () => {
+    const missing = structuredClone(tokens);
+    delete (missing.type.families as Partial<typeof missing.type.families>).sans;
+    expect(() => generateTokensCss(missing)).toThrow(/no "sans" stack/);
+
+    const renamed = structuredClone(tokens);
+    renamed.type.families.sans = 'system-ui, sans-serif';
+    expect(() => generateTokensCss(renamed)).toThrow(/no longer names "Public Sans"/);
   });
 
   it('writes a type class for every style and steps the display styles down on narrow screens', () => {

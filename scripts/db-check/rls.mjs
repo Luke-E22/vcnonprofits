@@ -1447,6 +1447,84 @@ await scenario(
 );
 
 await scenario(
+  'match_candidates returns verified with every candidate (20261028000400)',
+  'service_role',
+  null,
+  async () => {
+    const rows = await q(
+      `select c.id, c.verified, o.verified as stored, o.ein
+       from public.match_candidates() c
+       join public.organizations o on o.id = c.id`,
+    );
+    const verified = Object.fromEntries(rows.map((r) => [r.id, r.verified]));
+    check(
+      'a verified organization comes back verified true',
+      verified[O.A] === true && verified[O.F] === true,
+      `A ${verified[O.A]}, F ${verified[O.F]}`,
+    );
+    check(
+      'an unverified organization comes back verified false',
+      verified[O.B] === false && verified[O.U] === false && verified[O.C] === false,
+      `B ${verified[O.B]}, U ${verified[O.U]}, C ${verified[O.C]}`,
+    );
+    const byEin = Object.fromEntries(rows.map((r) => [r.ein, r.verified]));
+    check(
+      'the founding partners come back verified, as seed.sql writes them',
+      byEin['770406042'] === true && byEin['392204612'] === true,
+      `${byEin['770406042']} ${byEin['392204612']}`,
+    );
+    check(
+      'verified is a boolean on every row and matches organizations.verified',
+      rows.length > 0 &&
+        rows.every((r) => typeof r.verified === 'boolean' && r.verified === r.stored),
+      `${rows.length} rows`,
+    );
+
+    // A claim approval is seen at once: the function reads the column, not a copy.
+    await q(`update public.organizations set verified = true where id = $1`, [O.B]);
+    const after = await q(`select verified from public.match_candidates() where id = $1`, [O.B]);
+    check(
+      'an organization verified later comes back verified true',
+      after.length === 1 && after[0].verified === true,
+      JSON.stringify(after),
+    );
+
+    // Recreating the function kept its grant to the service role alone.
+    const grants = await q(
+      `select r.rolname, has_function_privilege(r.oid, 'public.match_candidates()', 'execute') as can
+       from pg_roles r
+       where r.rolname in ('anon', 'authenticated', 'service_role')`,
+    );
+    const can = Object.fromEntries(grants.map((g) => [g.rolname, g.can]));
+    check(
+      'only the service role may execute the recreated match_candidates()',
+      can.service_role === true && can.anon === false && can.authenticated === false,
+      JSON.stringify(can),
+    );
+    const definer = await q(
+      `select p.prosecdef, p.proconfig from pg_proc p
+       join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'public' and p.proname = 'match_candidates'`,
+    );
+    check(
+      'match_candidates() is still one security definer function with search_path public',
+      definer.length === 1 &&
+        definer[0].prosecdef === true &&
+        (definer[0].proconfig ?? []).includes('search_path=public'),
+      JSON.stringify(definer),
+    );
+
+    await setRequest('authenticated', U.A);
+    const member = await attempt(`select count(*) from public.match_candidates()`);
+    check(
+      'a signed-in member cannot execute match_candidates()',
+      !member.ok && member.error.code === '42501',
+      errText(member),
+    );
+  },
+);
+
+await scenario(
   'reconcile_featured derives organizations.featured (SPEC 8.2)',
   'service_role',
   null,
@@ -2430,6 +2508,138 @@ await scenario(
       [O.A],
     );
     check('an admin still writes any column', admin.ok && admin.rows.length === 2, errText(admin));
+  },
+);
+
+await scenario(
+  'rss_feeds.last_modified stays with the import, like etag (20261028000400)',
+  'authenticated',
+  U.A,
+  async () => {
+    const serverDate = 'Mon, 06 Sep 2021 12:00:00 GMT';
+    const forgedAtInsert = await attempt(
+      `insert into public.rss_feeds (org_id, url, last_modified) values ($1, 'https://oxnardfoodshare.org/feed', $2)`,
+      [O.A, serverDate],
+    );
+    check(
+      'a new feed cannot arrive with a Last-Modified',
+      !forgedAtInsert.ok && forgedAtInsert.error.code === '42501',
+      errText(forgedAtInsert),
+    );
+    const first = await attempt(
+      `insert into public.rss_feeds (org_id, url) values ($1, 'https://oxnardfoodshare.org/feed') returning id, last_modified`,
+      [O.A],
+    );
+    check(
+      "a member adds their organization's feed with no Last-Modified",
+      first.ok && first.rows[0].last_modified === null,
+      errText(first),
+    );
+    const id = first.ok ? first.rows[0].id : null;
+
+    // The hourly import stores the server's header after a full read, through the service role.
+    await setRequest('service_role');
+    const stored = await attempt(
+      `update public.rss_feeds set last_fetched_at = now(), last_status = 'ok', etag = '"abc"', last_modified = $2 where id = $1 returning last_modified`,
+      [id, serverDate],
+    );
+    check(
+      'the service role writes last_modified',
+      stored.ok && stored.rows.length === 1 && stored.rows[0].last_modified === serverDate,
+      errText(stored),
+    );
+    const kept = await attempt(
+      `update public.rss_feeds set last_fetched_at = now(), last_status = 'not modified' where id = $1 returning last_modified`,
+      [id],
+    );
+    check(
+      'a 304 run leaves last_modified as stored',
+      kept.ok && kept.rows[0]?.last_modified === serverDate,
+      errText(kept),
+    );
+
+    await setRequest('authenticated', U.A);
+    const refused = [
+      ['last_modified to another date', `last_modified = 'Tue, 07 Sep 2021 12:00:00 GMT'`],
+      ['last_modified cleared with the same address', `last_modified = null`],
+      [
+        'last_modified set with a new address',
+        `url = 'https://oxnardfoodshare.org/other', etag = null, last_modified = 'Tue, 07 Sep 2021 12:00:00 GMT'`,
+      ],
+      [
+        'last_modified cleared beside a start-over on the same address',
+        `error_count = 0, last_status = null, last_fetched_at = null, last_modified = null`,
+      ],
+    ];
+    for (const [label, set] of refused) {
+      const r = await attempt(`update public.rss_feeds set ${set} where id = $1 returning id`, [
+        id,
+      ]);
+      check(`a member cannot set ${label}`, !r.ok && r.error.code === '42501', errText(r));
+    }
+    const unchanged = await q(`select last_modified from public.rss_feeds where id = $1`, [id]);
+    check(
+      'the stored Last-Modified is untouched by the refused writes',
+      unchanged[0]?.last_modified === serverDate,
+      JSON.stringify(unchanged),
+    );
+
+    // saveFeed (src/app/dashboard/rss/actions.ts): the same address keeps the validators, a new
+    // address drops etag and last_modified with the start-over.
+    const same = await attempt(
+      `update public.rss_feeds set error_count = 0, last_status = null, last_fetched_at = null where id = $1 and org_id = $2 returning etag, last_modified`,
+      [id, O.A],
+    );
+    check(
+      'Save with the same address keeps the ETag and Last-Modified',
+      same.ok &&
+        same.rows.length === 1 &&
+        same.rows[0].etag === '"abc"' &&
+        same.rows[0].last_modified === serverDate,
+      errText(same),
+    );
+    const moved = await attempt(
+      `update public.rss_feeds set error_count = 0, last_status = null, last_fetched_at = null, url = 'https://oxnardfoodshare.org/rss', etag = null, last_modified = null where id = $1 and org_id = $2 returning etag, last_modified`,
+      [id, O.A],
+    );
+    check(
+      'Save with a new address clears the ETag and Last-Modified',
+      moved.ok &&
+        moved.rows.length === 1 &&
+        moved.rows[0].etag === null &&
+        moved.rows[0].last_modified === null,
+      errText(moved),
+    );
+
+    // Another organization's feed is out of reach whatever the column.
+    await setRequest('service_role');
+    const other = await attempt(
+      `insert into public.rss_feeds (org_id, url, last_modified) values ($1, 'https://simisoccer.org/feed', $2) returning id`,
+      [O.U, serverDate],
+    );
+    check('the service role writes a feed row with last_modified', other.ok, errText(other));
+    const otherId = other.ok ? other.rows[0].id : null;
+    await setRequest('authenticated', U.A);
+    const crossOrg = await attempt(
+      `update public.rss_feeds set last_modified = null, url = 'https://oxnardfoodshare.org/x' where id = $1 returning id`,
+      [otherId],
+    );
+    check(
+      "a member cannot reach another organization's last_modified",
+      crossOrg.ok && crossOrg.rows.length === 0,
+      errText(crossOrg),
+    );
+
+    await setRequest('authenticated', U.ADMIN);
+    const admin = await attempt(
+      `update public.rss_feeds set last_modified = $2 where id = $1 returning last_modified`,
+      [id, serverDate],
+    );
+    check(
+      'an admin still writes last_modified',
+      admin.ok && admin.rows[0]?.last_modified === serverDate,
+      errText(admin),
+    );
   },
 );
 

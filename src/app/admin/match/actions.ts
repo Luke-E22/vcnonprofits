@@ -13,6 +13,7 @@ import {
   type AdminActionState,
 } from '@/lib/admin/action-state';
 import { getAdminContext, unavailableState } from '@/lib/admin/guard';
+import { forgetMatchCandidates } from '@/lib/admin/match-cache';
 import { parseSettingsForm, settingsWrites } from '@/lib/admin/settings';
 
 export async function saveMatchSettings(
@@ -36,6 +37,9 @@ export async function saveMatchSettings(
     .from('settings')
     .upsert(writes.upsert, { onConflict: 'key' });
   if (error) return actionError(`The settings were not saved: ${error.message}`, {}, [], values);
+  // The settings changed: the next quiz on this server reads the candidates again rather than
+  // reusing its cached copy.
+  forgetMatchCandidates();
   if (writes.remove.length > 0) {
     const removed = await context.admin.from('settings').delete().in('key', writes.remove);
     if (removed.error) {

@@ -30,12 +30,15 @@ import type { AdminSupabaseClient } from '@/lib/supabase/admin';
 
 import {
   FEEDS_PER_RUN,
+  FEED_PAGE_SIZE,
   RSS_CONFLICT_COLUMNS,
+  firstFeedPerOrganization,
   hasPublicProfile,
   ifModifiedSince,
-  lastModifiedUpdate,
+  lastModifiedToStore,
   runRssImport,
   toMemberFeed,
+  type MemberFeed,
 } from './import-feeds';
 import { GET, maxDuration, runtime } from './route';
 
@@ -60,6 +63,10 @@ interface FakeOptions {
   failFeedList?: boolean;
   /** Every rss_feeds update fails. */
   failFeedUpdate?: boolean;
+  /** PostgREST's max rows: no read returns more rows than this, whatever range it asks for. */
+  maxRows?: number;
+  /** A column rss_feeds does not have yet, as before the migration that adds it. */
+  missingColumn?: string;
 }
 
 interface Call {
@@ -67,7 +74,15 @@ interface Call {
   op: string;
   payload?: unknown;
   options?: UpsertOptions;
+  /** For a read: the columns, the order column, the range asked for and the rows returned. */
+  columns?: string;
+  order?: string;
+  range?: [number, number];
+  returned?: number;
 }
+
+/** A hosted Supabase project's default max rows. */
+const DEFAULT_MAX_ROWS = 1000;
 
 interface UpsertOptions {
   onConflict?: string;
@@ -106,11 +121,21 @@ function createFakeAdmin(tables: Tables, options: FakeOptions = {}) {
     private readonly filters: Array<(row: Row) => boolean> = [];
     private payload: unknown;
     private single = false;
+    private orderBy: { column: string; ascending: boolean } | null = null;
+    private window: [number, number] | null = null;
 
     constructor(private readonly table: keyof Tables) {}
 
     select(columns = '*') {
       if (this.op === 'select') this.columns = columns;
+      return this;
+    }
+    order(column: string, options: { ascending?: boolean } = {}) {
+      this.orderBy = { column, ascending: options.ascending !== false };
+      return this;
+    }
+    range(from: number, to: number) {
+      this.window = [from, to];
       return this;
     }
     eq(column: string, value: unknown) {
@@ -125,9 +150,6 @@ function createFakeAdmin(tables: Tables, options: FakeOptions = {}) {
       if (operator === 'is' && value === null) {
         this.filters.push((row) => row[column] !== null && row[column] !== undefined);
       }
-      return this;
-    }
-    order() {
       return this;
     }
     maybeSingle() {
@@ -165,13 +187,21 @@ function createFakeAdmin(tables: Tables, options: FakeOptions = {}) {
     }
 
     private run(): Result {
-      calls.push({
+      const call: Call = {
         table: this.table,
         op: this.op,
         payload: this.payload,
         ...(this.options ? { options: this.options } : {}),
-      });
-      if (this.op === 'select') return this.runSelect();
+      };
+      calls.push(call);
+      if (this.op === 'select') {
+        call.columns = this.columns;
+        if (this.orderBy) call.order = this.orderBy.column;
+        if (this.window) call.range = this.window;
+        const result = this.runSelect();
+        if (Array.isArray(result.data)) call.returned = result.data.length;
+        return result;
+      }
       if (this.op === 'update') {
         if (this.table === 'rss_feeds' && options.failFeedUpdate) {
           return { data: null, error: { message: 'write refused' } };
@@ -182,17 +212,39 @@ function createFakeAdmin(tables: Tables, options: FakeOptions = {}) {
       return this.runWrite();
     }
 
+    /**
+     * A read as PostgREST answers it: filtered, ordered, cut to the range asked for and then to
+     * max rows. A column the table does not have is an error, as Postgres reports it.
+     */
     private runSelect(): Result {
       if (this.table === 'rss_feeds' && options.failFeedList) {
         return { data: null, error: { message: 'connection refused' } };
+      }
+      const missing = options.missingColumn;
+      if (this.table === 'rss_feeds' && missing && this.columns.includes(missing)) {
+        return {
+          data: null,
+          error: { code: '42703', message: `column rss_feeds.${missing} does not exist` },
+        };
       }
       if (this.table === 'news_items' && this.columns === 'rss_guid' && options.staleKeys) {
         return { data: [], error: null };
       }
       let rows: Row[] = this.matching().map((row) => ({ ...row }));
+      if (this.orderBy) {
+        const { column, ascending } = this.orderBy;
+        rows.sort((a, b) => {
+          const left = String(a[column]);
+          const right = String(b[column]);
+          return (left < right ? -1 : left > right ? 1 : 0) * (ascending ? 1 : -1);
+        });
+      }
+      if (this.window) rows = rows.slice(this.window[0], this.window[1] + 1);
+      rows = rows.slice(0, options.maxRows ?? DEFAULT_MAX_ROWS);
       if (this.table === 'rss_feeds') {
+        const organizations = new Map(tables.organizations.map((org) => [org.id, org]));
         rows = rows.map((row) => {
-          const org = tables.organizations.find((candidate) => candidate.id === row.org_id);
+          const org = organizations.get(row.org_id);
           return {
             ...row,
             organizations: org
@@ -308,6 +360,57 @@ function baseTables(feedRow: Row = feed()): Tables {
   };
 }
 
+/** A zero-padded index, so ids and addresses sort in index order. */
+function pad(index: number): string {
+  return String(index).padStart(5, '0');
+}
+
+function memberFeedUrl(index: number): string {
+  return `https://feeds.example.org/${pad(index)}.xml`;
+}
+
+/**
+ * count organizations in good standing with a public profile, each with one feed: org-<n>,
+ * feed-<n> and memberFeedUrl(n).
+ */
+function memberTables(count: number, feedExtra: (index: number) => Row = () => ({})): Tables {
+  const tables: Tables = {
+    rss_feeds: [],
+    organizations: [],
+    memberships: [],
+    news_items: [],
+    profiles: [],
+  };
+  for (let index = 0; index < count; index++) {
+    const orgId = `org-${pad(index)}`;
+    tables.organizations.push(organization(orgId, `Organization ${pad(index)}`));
+    tables.memberships.push(membership(orgId, 'active'));
+    tables.rss_feeds.push(
+      feed({
+        id: `feed-${pad(index)}`,
+        org_id: orgId,
+        url: memberFeedUrl(index),
+        ...feedExtra(index),
+      }),
+    );
+  }
+  return tables;
+}
+
+/** Every feed in the tables answers 304 Not Modified. */
+function stubNotModified(tables: Tables) {
+  return stubFetch(
+    Object.fromEntries(
+      tables.rss_feeds.map((row) => [row.url as string, () => new Response(null, { status: 304 })]),
+    ),
+  );
+}
+
+/** The rss_feeds list reads the import made. */
+function feedReads(fake: ReturnType<typeof createFakeAdmin>): Call[] {
+  return fake.calls.filter((call) => call.table === 'rss_feeds' && call.op === 'select');
+}
+
 function rssBody(items: Array<{ guid: string; title: string; daysAgo?: number }>): string {
   const entries = items
     .map(
@@ -387,6 +490,7 @@ describe('GET /api/cron/rss', () => {
     expect(runtime).toBe('nodejs');
     expect(maxDuration).toBe(300);
     expect(FEEDS_PER_RUN).toBe(60);
+    expect(FEED_PAGE_SIZE).toBe(1000);
   });
 
   it('answers 401 without the cron secret and touches nothing', async () => {
@@ -601,7 +705,8 @@ describe('GET /api/cron/rss', () => {
     expect((await run(fake)).body).toMatchObject({ inserted: 1, failed: 0 });
     // The stored item now carries another key, so the next run plans the same slug again.
     fake.tables.news_items[0].rss_guid = 'another-key';
-    const okAt = fake.tables.rss_feeds[0].last_fetched_at;
+    const before = { ...fake.tables.rss_feeds[0] };
+    const okAt = before.last_fetched_at;
     const writesBefore = newsWrites(fake).length;
 
     const { body } = await run(fake);
@@ -611,12 +716,20 @@ describe('GET /api/cron/rss', () => {
     ]);
     expect(newsWrites(fake)).toHaveLength(writesBefore + 1);
     expect(fake.tables.news_items).toHaveLength(1);
-    // The feed row is left as the last success wrote it, so the next hour asks the same question.
-    expect(fake.tables.rss_feeds[0]).toMatchObject({
+    // The status, count and validators stay as the last success wrote them, so the next turn asks
+    // the same question; only the turn itself is recorded.
+    const row = fake.tables.rss_feeds[0];
+    expect(row).toMatchObject({
       last_status: 'ok',
       error_count: 0,
-      last_fetched_at: okAt,
+      etag: before.etag,
+      last_modified: before.last_modified,
     });
+    expect(Date.parse(row.last_fetched_at as string)).toBeGreaterThanOrEqual(
+      Date.parse(okAt as string),
+    );
+    const updates = fake.calls.filter((call) => call.table === 'rss_feeds' && call.op === 'update');
+    expect(updates.at(-1)?.payload).toEqual({ last_fetched_at: row.last_fetched_at });
   });
 
   it('skips items older than 90 days on a first import', async () => {
@@ -637,9 +750,18 @@ describe('GET /api/cron/rss', () => {
 
   it('resolves relative item links against the feed address, in RSS and in Atom', async () => {
     const atomUrl = 'https://blog.example.org/feeds/atom.xml';
+    const atomOrg = '66666666-6666-4666-8666-666666666666';
     const tables = baseTables(feed({ last_fetched_at: isoDaysAgo(1), last_status: 'ok' }));
+    tables.organizations.push(organization(atomOrg, 'Blog'));
+    tables.memberships.push(membership(atomOrg, 'active'));
     tables.rss_feeds.push(
-      feed({ id: 'feed-atom', url: atomUrl, last_fetched_at: isoDaysAgo(1), last_status: 'ok' }),
+      feed({
+        id: 'feed-atom',
+        org_id: atomOrg,
+        url: atomUrl,
+        last_fetched_at: isoDaysAgo(1),
+        last_status: 'ok',
+      }),
     );
     const fake = createFakeAdmin(tables);
     const published = new Date(Date.now() - DAY);
@@ -764,12 +886,18 @@ describe('GET /api/cron/rss', () => {
     expect(fake.tables.rss_feeds[0].last_modified).toBeNull();
   });
 
-  it('sends no If-Modified-Since and writes no last_modified before the column exists', async () => {
-    // A row read before the migration that adds rss_feeds.last_modified has no such key.
-    const oldRow = feed({ etag: '"v1"', last_fetched_at: isoDaysAgo(1), last_status: 'ok' });
-    delete oldRow.last_modified;
-    const fake = createFakeAdmin(baseTables(oldRow));
-    const { requests } = stubFetch({
+  it('reads and writes rss_feeds.last_modified as a column of its own', async () => {
+    const fake = createFakeAdmin(
+      baseTables(
+        feed({
+          etag: '"v1"',
+          last_modified: 'Mon, 26 Oct 2026 22:05:00 GMT',
+          last_fetched_at: isoDaysAgo(1),
+          last_status: 'ok',
+        }),
+      ),
+    );
+    stubFetch({
       [FEED_URL]: () =>
         new Response(rssBody([{ guid: 'one', title: 'One' }]), {
           headers: { etag: '"v2"', 'last-modified': 'Tue, 27 Oct 2026 09:41:12 GMT' },
@@ -777,33 +905,76 @@ describe('GET /api/cron/rss', () => {
     });
     const { body } = await run(fake);
     expect(body).toMatchObject({ fetched: 1, inserted: 1, failed: 0 });
-    expect(requests[0].headers['if-none-match']).toBe('"v1"');
-    expect(requests[0].headers['if-modified-since']).toBeUndefined();
+    expect(feedReads(fake)[0].columns).toMatch(/(^|, )last_modified(,|$)/);
     const update = fake.calls.find((call) => call.table === 'rss_feeds' && call.op === 'update');
-    expect(update?.payload).not.toHaveProperty('last_modified');
-    expect(fake.tables.rss_feeds[0]).toMatchObject({ etag: '"v2"', last_status: 'ok' });
+    expect(update?.payload).toMatchObject({
+      etag: '"v2"',
+      last_modified: 'Tue, 27 Oct 2026 09:41:12 GMT',
+    });
+  });
+
+  it('writes no last_modified on a 304 or a failure, so the stored value stays', async () => {
+    const stored = 'Mon, 26 Oct 2026 22:05:00 GMT';
+    const tables = memberTables(2, () => ({
+      last_modified: stored,
+      last_fetched_at: isoDaysAgo(1),
+      last_status: 'ok',
+    }));
+    const fake = createFakeAdmin(tables);
+    stubFetch({
+      [memberFeedUrl(0)]: () => new Response(null, { status: 304 }),
+      [memberFeedUrl(1)]: () => new Response('down', { status: 500 }),
+    });
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ feeds: 2, notModified: 1, failed: 1 });
+    const updates = fake.calls.filter((call) => call.table === 'rss_feeds' && call.op === 'update');
+    expect(updates).toHaveLength(2);
+    for (const update of updates) expect(update.payload).not.toHaveProperty('last_modified');
+    expect(fake.tables.rss_feeds.map((row) => row.last_modified)).toEqual([stored, stored]);
+  });
+
+  it('answers 500 naming the column, before any fetch or write, when last_modified is missing', async () => {
+    // A database that has not run 20261028000400_followups.sql: the read fails loudly instead of
+    // importing without If-Modified-Since.
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const fake = createFakeAdmin(baseTables(), { missingColumn: 'last_modified' });
+    const { fetchMock } = stubFetch({
+      [FEED_URL]: () => new Response(rssBody([{ guid: 'one', title: 'One' }])),
+    });
+    const { response, body } = await run(fake);
+    expect(response.status).toBe(500);
+    expect(body).toEqual({
+      ok: false,
+      error: 'Could not read rss_feeds: column rss_feeds.last_modified does not exist',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fake.calls.filter((call) => call.op !== 'select')).toEqual([]);
+    error.mockRestore();
   });
 
   it('asks If-Modified-Since only with the Last-Modified the feed server sent, as it sent it', () => {
     const stored = 'Tue, 27 Oct 2026 09:41:12 GMT';
     expect(ifModifiedSince({ last_modified: stored })).toBe(stored);
     expect(ifModifiedSince({ last_modified: '  ' + stored + ' ' })).toBe(stored);
-    // Nothing stored, no column yet, or a value that could not be a header: no header at all.
+    // Nothing stored, or a value that could not be a header: no header at all.
     expect(ifModifiedSince({ last_modified: null })).toBeNull();
-    expect(ifModifiedSince({})).toBeNull();
     expect(ifModifiedSince({ last_modified: '' })).toBeNull();
     expect(ifModifiedSince({ last_modified: 'Tue\r\nX-Injected: 1' })).toBeNull();
     expect(ifModifiedSince({ last_modified: 'x'.repeat(101) })).toBeNull();
-    // The row read keeps the column when it exists and leaves the key out when it does not.
+    // The row read carries the column, null when nothing is stored.
     expect(
       toMemberFeed({ id: FEED_ID, org_id: ORG_ID, url: FEED_URL, last_modified: stored }),
     ).toMatchObject({ last_modified: stored });
-    expect(toMemberFeed({ id: FEED_ID, org_id: ORG_ID, url: FEED_URL })).not.toHaveProperty(
-      'last_modified',
-    );
-    expect(lastModifiedUpdate({ last_modified: null }, stored)).toEqual({ last_modified: stored });
-    expect(lastModifiedUpdate({ last_modified: stored }, null)).toEqual({ last_modified: null });
-    expect(lastModifiedUpdate({}, stored)).toEqual({});
+    expect(
+      toMemberFeed({ id: FEED_ID, org_id: ORG_ID, url: FEED_URL, last_modified: null }),
+    ).toMatchObject({ last_modified: null });
+    // What a run that read the whole feed stores: the server's value, or null so it is not resent.
+    expect(lastModifiedToStore(stored)).toBe(stored);
+    expect(lastModifiedToStore(` ${stored} `)).toBe(stored);
+    expect(lastModifiedToStore(null)).toBeNull();
+    expect(lastModifiedToStore(undefined)).toBeNull();
+    expect(lastModifiedToStore('   ')).toBeNull();
+    expect(lastModifiedToStore('x'.repeat(101))).toBeNull();
   });
 
   it('imports nothing for an organization whose profile is hidden by its IRS status', async () => {
@@ -856,23 +1027,93 @@ describe('GET /api/cron/rss', () => {
     expect(hasPublicProfile(raw(null)!)).toBe(false);
   });
 
-  it('counts an insert refused for another reason as a failure and leaves the feed row alone', async () => {
+  it('counts an insert refused for another reason as a failure and records only the turn', async () => {
     const lastFetched = isoDaysAgo(1);
+    const stored = 'Mon, 26 Oct 2026 22:05:00 GMT';
     const fake = createFakeAdmin(
-      baseTables(feed({ last_fetched_at: lastFetched, last_status: 'ok', error_count: 0 })),
+      baseTables(
+        feed({
+          last_fetched_at: lastFetched,
+          last_status: 'ok',
+          error_count: 0,
+          etag: '"v1"',
+          last_modified: stored,
+        }),
+      ),
       { failInsert: true },
     );
-    stubFetch({ [FEED_URL]: () => new Response(rssBody([{ guid: 'one', title: 'One' }])) });
+    stubFetch({
+      [FEED_URL]: () =>
+        new Response(rssBody([{ guid: 'one', title: 'One' }]), {
+          headers: { etag: '"v2"', 'last-modified': 'Tue, 27 Oct 2026 09:41:12 GMT' },
+        }),
+    });
     const { body } = await run(fake);
     expect(body).toMatchObject({ feeds: 1, fetched: 0, failed: 1, inserted: 0 });
     expect(body.errors).toEqual([
       `${FEED_ID}: Could not insert imported items: null value in column`,
     ]);
-    expect(fake.tables.rss_feeds[0]).toMatchObject({
+    // Not the feed's fault: no error is counted and the validators of the last full read stay.
+    const row = fake.tables.rss_feeds[0];
+    expect(row).toMatchObject({
       last_status: 'ok',
       error_count: 0,
-      last_fetched_at: lastFetched,
+      etag: '"v1"',
+      last_modified: stored,
     });
+    expect(Date.parse(row.last_fetched_at as string)).toBeGreaterThan(Date.parse(lastFetched));
+  });
+
+  it("passes an organization's turn to its next feed while a database write keeps failing", async () => {
+    // One organization with two feeds, the news_items write refused every time. Before, the feed
+    // that waited longest stayed first and the other never ran.
+    const hour = 3600_000;
+    const base = Math.floor(Date.now() / 1000) * 1000;
+    const urlA = 'https://feeds.example.org/a.xml';
+    const urlB = 'https://feeds.example.org/b.xml';
+    const tables = baseTables(
+      feed({
+        id: 'feed-a',
+        url: urlA,
+        last_fetched_at: new Date(base - 48 * hour).toISOString(),
+        last_status: 'ok',
+      }),
+    );
+    tables.rss_feeds.push(
+      feed({
+        id: 'feed-b',
+        url: urlB,
+        last_fetched_at: new Date(base - 24 * hour).toISOString(),
+        last_status: 'ok',
+      }),
+    );
+    const fake = createFakeAdmin(tables, { failInsert: true });
+    const fetched: string[] = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      fetched.push(String(input));
+      return new Response(rssBody([{ guid: 'one', title: 'One' }]));
+    });
+    const runAt = (at: number) =>
+      runRssImport({
+        admin: fake.admin as unknown as AdminSupabaseClient,
+        now: () => new Date(at),
+        log: () => undefined,
+        fetchOptions: {
+          fetch: fetchMock as unknown as typeof fetch,
+          lookup: async () => ['93.184.216.34'],
+        },
+      });
+
+    for (const hours of [0, 1, 2, 3]) {
+      expect(await runAt(base + hours * hour)).toMatchObject({
+        feeds: 1,
+        failed: 1,
+        extraFeeds: 1,
+        inserted: 0,
+      });
+    }
+    expect(fetched).toEqual([urlA, urlB, urlA, urlB]);
+    expect(fake.tables.rss_feeds.map((row) => row.error_count)).toEqual([0, 0]);
   });
 
   it('records a failure by raising error_count and keeping the feed running', async () => {
@@ -966,42 +1207,176 @@ describe('GET /api/cron/rss', () => {
   });
 
   it('takes the 60 feeds fetched longest ago, never-fetched first, and leaves the rest', async () => {
-    const tables = baseTables();
-    tables.rss_feeds = Array.from({ length: 65 }, (_, index) =>
-      feed({
-        id: `feed-${String(index).padStart(2, '0')}`,
-        url: `https://feeds.example.org/${index}.xml`,
-        // Feed 64 has never been fetched; the others were fetched index hours ago.
-        last_fetched_at:
-          index === 64 ? null : new Date(Date.now() - index * 3600_000).toISOString(),
-        last_status: 'ok',
-      }),
-    );
+    const tables = memberTables(65, (index) => ({
+      // Feed 64 has never been fetched; the others were fetched index hours ago.
+      last_fetched_at: index === 64 ? null : new Date(Date.now() - index * 3600_000).toISOString(),
+      last_status: 'ok',
+    }));
     const fake = createFakeAdmin(tables);
-    const handlers = Object.fromEntries(
-      tables.rss_feeds.map((row) => [row.url as string, () => new Response(null, { status: 304 })]),
-    );
-    const { requests } = stubFetch(handlers);
+    const { requests } = stubNotModified(tables);
 
     const { body } = await run(fake);
-    expect(body).toMatchObject({ feeds: 60, notModified: 60, deferred: 5 });
-    expect(requests[0].url).toBe('https://feeds.example.org/64.xml');
-    expect(requests[1].url).toBe('https://feeds.example.org/63.xml');
+    expect(body).toMatchObject({ feeds: 60, notModified: 60, extraFeeds: 0, deferred: 5 });
+    expect(requests[0].url).toBe(memberFeedUrl(64));
+    expect(requests[1].url).toBe(memberFeedUrl(63));
     const fetched = new Set(requests.map((request) => request.url));
-    for (const index of [0, 1, 2, 3, 4]) {
-      expect(fetched.has(`https://feeds.example.org/${index}.xml`)).toBe(false);
+    for (const index of [0, 1, 2, 3, 4]) expect(fetched.has(memberFeedUrl(index))).toBe(false);
+  });
+
+  it.each([
+    {
+      total: 2150,
+      maxRows: 1000,
+      pages: [
+        [0, 999, 1000],
+        [1000, 1999, 1000],
+        [2000, 2999, 150],
+      ],
+    },
+    {
+      total: 2000,
+      maxRows: 1000,
+      pages: [
+        [0, 999, 1000],
+        [1000, 1999, 1000],
+        [2000, 2999, 0],
+      ],
+    },
+    {
+      // A project whose max rows is set below the page size: the first page is cut, not the end.
+      total: 1050,
+      maxRows: 400,
+      pages: [
+        [0, 999, 400],
+        [400, 1399, 400],
+        [800, 1799, 250],
+      ],
+    },
+    {
+      total: 3,
+      maxRows: 1000,
+      pages: [
+        [0, 999, 3],
+        [3, 1002, 0],
+      ],
+    },
+  ])(
+    'reads all $total feeds in id order, a page at a time, under max rows of $maxRows',
+    async ({ total, maxRows, pages }) => {
+      // Every feed was fetched an hour ago but the one with the last id, which never was: it goes
+      // first only when the read reaches the last page.
+      const hourAgo = new Date(Date.now() - 3600_000).toISOString();
+      const tables = memberTables(total, (index) => ({
+        last_fetched_at: index === total - 1 ? null : hourAgo,
+        last_status: 'ok',
+      }));
+      const fake = createFakeAdmin(tables, { maxRows });
+      const { requests } = stubNotModified(tables);
+
+      const { body } = await run(fake);
+      const reads = feedReads(fake);
+      expect(reads.map((call) => [...(call.range ?? []), call.returned])).toEqual(pages);
+      expect(reads.every((call) => call.order === 'id')).toBe(true);
+      const fetchedCount = Math.min(total, FEEDS_PER_RUN);
+      expect(body).toMatchObject({
+        feeds: fetchedCount,
+        notModified: fetchedCount,
+        skipped: 0,
+        extraFeeds: 0,
+        deferred: total - fetchedCount,
+      });
+      expect(requests[0].url).toBe(memberFeedUrl(total - 1));
+    },
+  );
+
+  it('gives an organization one feed a run however many rows it holds', async () => {
+    // One member holds 100 feed rows that were never fetched; five others hold one each, fetched
+    // an hour ago. Before, the 100 rows took all 60 places and the five waited.
+    const hourAgo = new Date(Date.now() - 3600_000).toISOString();
+    const tables = memberTables(5, () => ({ last_fetched_at: hourAgo, last_status: 'ok' }));
+    const many = '99999999-9999-4999-8999-999999999999';
+    const manyUrl = (index: number) => `https://many.example.org/${pad(index)}.xml`;
+    tables.organizations.push(organization(many, 'Many feeds'));
+    tables.memberships.push(membership(many, 'active'));
+    for (let index = 0; index < 100; index++) {
+      tables.rss_feeds.push(feed({ id: `many-${pad(index)}`, org_id: many, url: manyUrl(index) }));
     }
+    const fake = createFakeAdmin(tables);
+    const { requests } = stubNotModified(tables);
+
+    const first = await run(fake);
+    expect(first.body).toMatchObject({ feeds: 6, notModified: 6, extraFeeds: 99, deferred: 0 });
+    expect(requests.map((request) => request.url)).toEqual([
+      manyUrl(0),
+      ...[0, 1, 2, 3, 4].map(memberFeedUrl),
+    ]);
+
+    // The next hour the member's next feed waits longest and again takes one place.
+    const second = await run(fake);
+    expect(second.body).toMatchObject({ feeds: 6, extraFeeds: 99, deferred: 0 });
+    expect(requests.slice(6).map((request) => request.url)).toEqual([
+      manyUrl(1),
+      ...[0, 1, 2, 3, 4].map(memberFeedUrl),
+    ]);
+  });
+
+  it('counts one place per organization before the cap of 60', async () => {
+    // 70 organizations with two never-fetched feeds each: 60 organizations go, one feed each.
+    const tables = memberTables(70);
+    for (let index = 0; index < 70; index++) {
+      tables.rss_feeds.push(
+        feed({
+          id: `second-${pad(index)}`,
+          org_id: `org-${pad(index)}`,
+          url: `https://second.example.org/${pad(index)}.xml`,
+        }),
+      );
+    }
+    const fake = createFakeAdmin(tables);
+    const { requests } = stubNotModified(tables);
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ feeds: 60, skipped: 0, extraFeeds: 70, deferred: 10 });
+    const orgs = requests.map((request) => request.url.match(/(\d{5})\.xml$/)?.[1]);
+    expect(new Set(orgs).size).toBe(60);
+  });
+
+  it("takes an organization's next feed when its longest waiting one is paused", async () => {
+    const tables = baseTables(
+      feed({ last_fetched_at: isoDaysAgo(3), last_status: 'paused: HTTP 500', error_count: 10 }),
+    );
+    const second = 'https://feeds.example.org/second.xml';
+    const third = 'https://feeds.example.org/third.xml';
+    tables.rss_feeds.push(
+      feed({ id: 'feed-second', url: second, last_fetched_at: isoDaysAgo(2), last_status: 'ok' }),
+      feed({ id: 'feed-third', url: third, last_fetched_at: isoDaysAgo(1), last_status: 'ok' }),
+    );
+    const fake = createFakeAdmin(tables);
+    const { requests } = stubNotModified(tables);
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ feeds: 1, skipped: 1, extraFeeds: 1, deferred: 0 });
+    expect(requests.map((request) => request.url)).toEqual([second]);
   });
 });
 
 describe('runRssImport', () => {
   const lookup = async () => ['93.184.216.34'];
 
+  it('keeps the first feed of each organization in the order given', () => {
+    const at = (id: string, orgId: string) =>
+      toMemberFeed({ id, org_id: orgId, url: `https://feeds.example.org/${id}.xml` }) as MemberFeed;
+    const feeds = [
+      at('c', 'one'),
+      at('a', 'two'),
+      at('b', 'one'),
+      at('d', 'three'),
+      at('e', 'two'),
+    ];
+    expect(firstFeedPerOrganization(feeds).map((feed) => feed.id)).toEqual(['c', 'a', 'd']);
+    expect(firstFeedPerOrganization([])).toEqual([]);
+  });
+
   it('starts no feed once the time budget has passed and leaves the rest for the next run', async () => {
-    const tables = baseTables();
-    tables.rss_feeds = Array.from({ length: 4 }, (_, index) =>
-      feed({ id: `feed-${index}`, url: `https://feeds.example.org/${index}.xml` }),
-    );
+    const tables = memberTables(4);
     const fake = createFakeAdmin(tables);
     const fetchMock = vi.fn(async () => new Response(null, { status: 304 }));
     // Every call to now() moves the clock a minute; the budget is two and a half minutes.
@@ -1067,9 +1442,10 @@ describe('runRssImport', () => {
       baseTables(feed({ last_fetched_at: isoDaysAgo(1), last_status: 'ok', error_count: 2 })),
       { failFeedUpdate: true },
     );
+    const log = vi.fn();
     const result = await runRssImport({
       admin: fake.admin as unknown as AdminSupabaseClient,
-      log: () => undefined,
+      log,
       fetchOptions: {
         fetch: (async () => new Response(null, { status: 304 })) as unknown as typeof fetch,
         lookup,
@@ -1078,6 +1454,13 @@ describe('runRssImport', () => {
     expect(result).toMatchObject({ feeds: 1, failed: 1, notModified: 0 });
     expect(result.errors).toEqual([`${FEED_ID}: Could not update the feed: write refused`]);
     expect(fake.tables.rss_feeds[0].error_count).toBe(2);
+    // Recording the turn is tried too; when that write is refused as well it is only logged.
+    const updates = fake.calls.filter((call) => call.table === 'rss_feeds' && call.op === 'update');
+    expect(updates).toHaveLength(2);
+    expect(Object.keys(updates[1].payload as Row)).toEqual(['last_fetched_at']);
+    expect(log).toHaveBeenCalledWith(
+      `feed ${FEED_ID}: Could not record the feed's turn: write refused`,
+    );
   });
 
   it('pauses a feed whose organization has no claimant without sending anything', async () => {

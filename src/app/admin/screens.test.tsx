@@ -7,12 +7,14 @@ const mocks = vi.hoisted(() => ({
   createAdminClient: vi.fn(),
   revalidatePath: vi.fn(),
   redirect: vi.fn(),
+  forgetMatchCandidates: vi.fn(),
 }));
 
 vi.mock('server-only', () => ({}));
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock('@/lib/auth/session', () => ({ requireAdmin: mocks.requireAdmin }));
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: mocks.createAdminClient }));
+vi.mock('@/lib/admin/match-cache', () => ({ forgetMatchCandidates: mocks.forgetMatchCandidates }));
 vi.mock('@/lib/claims/review', () => ({
   approveClaim: vi.fn(),
   rejectClaim: vi.fn(),
@@ -1228,6 +1230,7 @@ describe('Donor Match', () => {
     );
     expect(refused.fieldErrors.featured_max_slots).toMatch(/at least one organic result/);
     expect(fake.writes()).toEqual([]);
+    expect(mocks.forgetMatchCandidates).not.toHaveBeenCalled();
 
     const saved = await saveMatchSettings(
       IDLE_STATE,
@@ -1251,6 +1254,30 @@ describe('Donor Match', () => {
       { key: 'featured.cap_per_cause', value: 4 },
     ]);
     expect(fake.writes()).toEqual(['upsert settings']);
+    // The next quiz on this server reads the Donor Match candidates again.
+    expect(mocks.forgetMatchCandidates).toHaveBeenCalledTimes(1);
+    expect(mocks.forgetMatchCandidates).toHaveBeenCalledWith();
+  });
+
+  it('keeps the cached candidates when the settings were not saved', async () => {
+    fakeWith((call) =>
+      isQuery(call, 'settings', 'upsert') ? { error: { message: 'permission denied' } } : undefined,
+    );
+    const state = await saveMatchSettings(
+      IDLE_STATE,
+      form({
+        results_count: '3',
+        featured_max_slots: '1',
+        featured_min_score: '0.35',
+        city_penalty: '0.5',
+        cap_per_cause: '',
+      }),
+    );
+    expect(state).toMatchObject({
+      status: 'error',
+      message: 'The settings were not saved: permission denied',
+    });
+    expect(mocks.forgetMatchCandidates).not.toHaveBeenCalled();
   });
 
   it('clears the cap by removing its row', async () => {
@@ -1266,6 +1293,7 @@ describe('Donor Match', () => {
     );
     expect(saved.status).toBe('ok');
     expect(fake.writes()).toEqual(['upsert settings', 'delete settings']);
+    expect(mocks.forgetMatchCandidates).toHaveBeenCalledTimes(1);
     const removal = fake.calls.find(
       (call): call is RecordedQuery => call.kind === 'query' && call.action === 'delete',
     );

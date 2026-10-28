@@ -152,15 +152,27 @@ export const MEMBER_NEWS_UPDATE_COLUMNS = [
 
 /**
  * The write that starts a member's RSS feed over (Save and Resume on the dashboard), the only change
- * to the fetch columns rss_feeds_guard_member_write (20261028000300) lets a member make. A new
- * address may also clear etag. A member keeps one feed per organization: a second insert fails with
- * UNIQUE_VIOLATION.
+ * to the fetch columns rss_feeds_guard_member_write (20261028000300, last_modified added in
+ * 20261028000400) lets a member make. A new address may also clear RSS_FEED_VALIDATOR_COLUMNS. A
+ * member keeps one feed per organization: a second insert fails with UNIQUE_VIOLATION.
  */
 export const RSS_FEED_MEMBER_RESET = {
   error_count: 0,
   last_status: null,
   last_fetched_at: null,
 } as const satisfies Partial<RssFeed>;
+
+/**
+ * The conditional request validators the hourly import stores from the feed server's response
+ * (ETag, and Last-Modified sent back as If-Modified-Since). Only the import writes them; a member
+ * may clear them to null, and only beside a new feed address, since they belong to the old
+ * address's server (rss_feeds_guard_member_write, 20261028000400). A new feed arrives without them.
+ */
+export const RSS_FEED_VALIDATOR_COLUMNS = [
+  'etag',
+  'last_modified',
+] as const satisfies readonly (keyof RssFeed)[];
+export type RssFeedValidatorColumn = (typeof RSS_FEED_VALIDATOR_COLUMNS)[number];
 
 /**
  * The organization columns only an admin or the service role may change: a hide sets admin_hidden,

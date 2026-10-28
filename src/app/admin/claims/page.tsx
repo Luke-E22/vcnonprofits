@@ -12,6 +12,7 @@ import {
   type AdminClaimRow,
 } from '@/lib/admin/claims';
 import { getAdminContext } from '@/lib/admin/guard';
+import { hostName } from '@/lib/claims/domain';
 import { formatDateCard, formatEin } from '@/lib/data/format';
 import { decideClaim } from './actions';
 
@@ -20,7 +21,42 @@ export const metadata: Metadata = {
   description: 'Review pending profile claims with their evidence, and see recent decisions.',
 };
 
-function OrganizationCell({ claim }: { claim: AdminClaimRow }) {
+/** The id of the line that says why Approve will be refused, named by the Approve button. */
+function approvalNoteId(claim: AdminClaimRow): string {
+  return `approval-note-${claim.id}`;
+}
+
+/**
+ * Why Approve will be refused on a pending claim: approveClaim refuses an organization an admin
+ * hid or merged into another (organization_hidden). A rejection still goes through.
+ */
+function ApprovalNote({ claim }: { claim: AdminClaimRow }) {
+  if (claim.approvalBlock === 'merged' && claim.mergedInto) {
+    const target = claim.mergedInto.name ?? 'another organization';
+    return (
+      <span id={approvalNoteId(claim)} className="t-caption block text-gold">
+        Merged into{' '}
+        <Link
+          href={`/admin/organizations/${claim.mergedInto.id}`}
+          className="text-link underline underline-offset-2"
+        >
+          {target}
+        </Link>
+        , so Approve will be refused. Reject the claim.
+      </span>
+    );
+  }
+  if (claim.approvalBlock) {
+    return (
+      <span id={approvalNoteId(claim)} className="t-caption block text-gold">
+        Hidden from the site, so Approve will be refused. Unhide it first, or reject the claim.
+      </span>
+    );
+  }
+  return null;
+}
+
+function OrganizationCell({ claim, pending }: { claim: AdminClaimRow; pending?: boolean }) {
   if (!claim.organization) return <>Organization removed</>;
   return (
     <>
@@ -36,6 +72,33 @@ function OrganizationCell({ claim }: { claim: AdminClaimRow }) {
       {claim.dispute ? (
         <span className="t-caption block text-gold">Dispute: already claimed by someone else</span>
       ) : null}
+      {pending ? <ApprovalNote claim={claim} /> : null}
+    </>
+  );
+}
+
+/**
+ * The method, and for an email domain claim whether the claimant's email (profiles.email) is at
+ * the organization's website domain by the claim page's rule. A pending domain claim that does not
+ * match today either never passed that check or its email or website changed since.
+ */
+function MethodCell({ claim }: { claim: AdminClaimRow }) {
+  const website = hostName(claim.organization?.website);
+  return (
+    <>
+      {CLAIM_METHOD_LABELS[claim.method] ?? claim.method}
+      {claim.domainMatched === null ? null : (
+        <>
+          {claim.domainMatched ? (
+            <span className="t-caption block text-kelp">Domain matched</span>
+          ) : (
+            <span className="t-caption block text-gold">Domain does not match</span>
+          )}
+          <span className="t-caption block break-all text-ink-muted">
+            {website ? `Website ${website}` : 'No website on file'}
+          </span>
+        </>
+      )}
     </>
   );
 }
@@ -88,7 +151,7 @@ export default async function AdminClaimsPage() {
               {pending.map((claim) => (
                 <tr key={claim.id}>
                   <AdminRowHeader>
-                    <OrganizationCell claim={claim} />
+                    <OrganizationCell claim={claim} pending />
                   </AdminRowHeader>
                   <AdminCell className="break-all">
                     {claim.claimantEmail ?? 'No email on file'}
@@ -96,7 +159,9 @@ export default async function AdminClaimsPage() {
                       Sent {formatDateCard(claim.createdAt)}
                     </span>
                   </AdminCell>
-                  <AdminCell>{CLAIM_METHOD_LABELS[claim.method] ?? claim.method}</AdminCell>
+                  <AdminCell>
+                    <MethodCell claim={claim} />
+                  </AdminCell>
                   <AdminCell className="min-w-48 whitespace-pre-line">
                     {claim.note ?? 'None'}
                   </AdminCell>
@@ -124,6 +189,7 @@ export default async function AdminClaimsPage() {
                     <ClaimDecisionForm
                       claimId={claim.id}
                       organizationName={claim.organization?.name ?? 'this organization'}
+                      approveDescribedBy={claim.approvalBlock ? approvalNoteId(claim) : undefined}
                     />
                   </AdminCell>
                 </tr>

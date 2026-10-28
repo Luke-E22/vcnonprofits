@@ -3,6 +3,7 @@
  */
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SitemapRecords } from '@/lib/data';
 import type { NewsFixtureRow } from '@/lib/data/fixtures';
 import type { DataSource } from '@/lib/data/types';
 import type { Organization, PolicyPosition } from '@/lib/supabase/types';
@@ -252,14 +253,7 @@ import {
   taxPeriodLabel,
 } from './[slug]/profile';
 import { countLine, DIRECTORY_DESCRIPTION, DIRECTORY_LEAD } from './copy';
-import {
-  hasSitemapReads,
-  listAllOrganizations,
-  organizationSitemapEntries,
-  readRemainingPages,
-  SITEMAP_READ_CONCURRENCY,
-  type SitemapRecords,
-} from './sitemap-entries';
+import { newestModified, recordEntries } from './sitemap-entries';
 import { searchDirectory } from './search';
 
 // Vitest runs without globals, so Testing Library cannot register its own cleanup.
@@ -760,60 +754,59 @@ describe('profile helpers', () => {
 });
 
 describe('sitemap and robots', () => {
-  it('lists the static routes and every active profile with its updated_at', async () => {
-    const lookup = vi.spyOn(data, 'getOrganizationBySlug');
-    try {
-      const entries = await sitemap();
-      const urls = entries.map((entry) => entry.url);
-      for (const route of ['', '/match', '/directory', '/news', '/join', '/about']) {
-        expect(urls).toContain(`${origin}${route}`);
-      }
-      expect(urls).toContain(`${origin}/directory/harbor-arts-foundation-ventura`);
-      expect(urls).not.toContain(`${origin}/directory/closed-shelter-ventura`);
-      expect(urls.filter((url) => url.includes('/directory/'))).toHaveLength(7);
-      const harbor = entries.find((entry) => entry.url.endsWith('/harbor-arts-foundation-ventura'));
-      expect(harbor?.lastModified).toEqual(new Date('2026-10-21T00:00:00Z'));
-      const piru = entries.find((entry) => entry.url.endsWith('/piru-river-park-alliance-piru'));
-      expect(piru?.lastModified).toEqual(new Date('2026-10-02T00:00:00Z'));
-      const index = entries.find((entry) => entry.url === `${origin}/directory`);
-      expect(index?.lastModified).toEqual(new Date('2026-10-21T00:00:00Z'));
-      // updated_at comes on the search rows, so no profile is read one by one.
-      expect(lookup).not.toHaveBeenCalled();
-    } finally {
-      lookup.mockRestore();
-    }
-  });
+  /** The six static routes, in the order the sitemap lists them first. */
+  const STATIC_URLS = ['', '/match', '/directory', '/news', '/join', '/about'].map(
+    (route) => `${origin}${route}`,
+  );
 
-  it('takes lastModified from the search row and leaves a bad date out', async () => {
-    const rowsWithDates = [
-      { slug: 'dated', updated_at: '2026-10-09T00:00:00Z' },
-      { slug: 'undated', updated_at: 'not a date' },
-    ].map((row) => ({
-      id: row.slug,
-      name: row.slug,
-      city_normalized: null,
-      revenue_band: null,
-      cause_areas: [],
-      mission: null,
-      verified: false,
-      featured: false,
-      ...row,
-    }));
-    const searchOrganizations = vi.fn<DataSource['searchOrganizations']>(async (params) => ({
-      items: (params.page ?? 1) === 1 ? rowsWithDates : [],
-      total: rowsWithDates.length,
-      page: params.page ?? 1,
-      perPage: params.perPage ?? 24,
-    }));
-    const source = { searchOrganizations } as unknown as DataSource;
-    expect(await organizationSitemapEntries(source, { origin: 'https://vcn.example/' })).toEqual([
-      {
-        url: 'https://vcn.example/directory/dated',
-        lastModified: new Date('2026-10-09T00:00:00Z'),
-      },
-      { url: 'https://vcn.example/directory/undated' },
-    ]);
-    expect(searchOrganizations).toHaveBeenCalledTimes(1);
+  /** A FixtureDataSource over the shared rows plus `seed`, for the rules the data layer applies. */
+  async function fixtureWith(seed: {
+    news?: Record<string, unknown>[];
+    policyPositions?: Record<string, unknown>[];
+  }) {
+    const { FixtureDataSource } = await import('@/lib/data/fixtures');
+    return new FixtureDataSource({
+      organizations: rows.organizations as unknown as Organization[],
+      news: [...rows.news, ...(seed.news ?? [])] as unknown as NewsFixtureRow[],
+      policyPositions: [
+        ...rows.policyPositions,
+        ...(seed.policyPositions ?? []),
+      ] as unknown as PolicyPosition[],
+      signOns: [],
+      settings: {},
+      stats: rows.stats,
+      now: () => new Date('2026-10-28T12:00:00Z'),
+      log: { warn: () => {} },
+    });
+  }
+
+  function newsRow(seed: Record<string, unknown> & { id: string; slug: string }) {
+    return {
+      ...rows.news[0],
+      headline: `Story ${seed.slug}`,
+      excerpt: null,
+      body: 'A story for the sitemap tests.',
+      ...seed,
+    };
+  }
+
+  function positionRow(seed: Record<string, unknown> & { id: string; slug: string }) {
+    return { ...rows.policyPositions[0], title: `Position ${seed.slug}`, ...seed };
+  }
+
+  it('lists the static routes and every public profile with its updated_at', async () => {
+    const entries = await sitemap();
+    const urls = entries.map((entry) => entry.url);
+    expect(urls.slice(0, STATIC_URLS.length)).toEqual(STATIC_URLS);
+    expect(urls).toContain(`${origin}/directory/harbor-arts-foundation-ventura`);
+    expect(urls).not.toContain(`${origin}/directory/closed-shelter-ventura`);
+    expect(urls.filter((url) => url.includes('/directory/'))).toHaveLength(7);
+    const harbor = entries.find((entry) => entry.url.endsWith('/harbor-arts-foundation-ventura'));
+    expect(harbor?.lastModified).toEqual(new Date('2026-10-21T00:00:00Z'));
+    const piru = entries.find((entry) => entry.url.endsWith('/piru-river-park-alliance-piru'));
+    expect(piru?.lastModified).toEqual(new Date('2026-10-02T00:00:00Z'));
+    const index = entries.find((entry) => entry.url === `${origin}/directory`);
+    expect(index?.lastModified).toEqual(new Date('2026-10-21T00:00:00Z'));
   });
 
   it('lists member stories and published positions, never a draft', async () => {
@@ -831,12 +824,93 @@ describe('sitemap and robots', () => {
     expect(new Set(urls).size).toBe(urls.length);
   });
 
+  it('leaves out RSS items, drafts, moderated stories, hidden profiles and archived positions', async () => {
+    const source = await fixtureWith({
+      news: [
+        newsRow({
+          id: '0f0f0f0f-0000-4000-8000-000000000011',
+          slug: 'coalition-announcement-2026-10-14',
+          org_slug: null,
+          source: 'coalition',
+          category: 'Coalition',
+          featured: true,
+          updated_at: '2026-10-14T16:00:00Z',
+        }),
+        newsRow({
+          id: '0f0f0f0f-0000-4000-8000-000000000012',
+          slug: 'imported-from-the-feed-2026-10-15-abcd1234',
+          source: 'rss',
+          external: true,
+          url: 'https://harborarts.example.org/news/1',
+          rss_guid: 'harbor-1',
+        }),
+        newsRow({
+          id: '0f0f0f0f-0000-4000-8000-000000000013',
+          slug: 'a-draft-story',
+          status: 'draft',
+        }),
+        newsRow({
+          id: '0f0f0f0f-0000-4000-8000-000000000014',
+          slug: 'hidden-by-an-admin',
+          moderated: true,
+        }),
+        newsRow({
+          id: '0f0f0f0f-0000-4000-8000-000000000015',
+          slug: 'from-a-closed-shelter',
+          org_slug: 'closed-shelter-ventura',
+        }),
+      ],
+      policyPositions: [
+        positionRow({
+          id: '0e0e0e0e-0000-4000-8000-000000000011',
+          slug: 'an-adopted-position',
+          status: 'adopted',
+          updated_at: '2026-10-07T00:00:00Z',
+        }),
+        positionRow({
+          id: '0e0e0e0e-0000-4000-8000-000000000012',
+          slug: 'an-archived-position',
+          status: 'archived',
+        }),
+      ],
+    });
+    const records = vi
+      .spyOn(data, 'listSitemapRecords')
+      .mockImplementation(() => source.listSitemapRecords());
+    try {
+      const urls = (await sitemap()).map((entry) => entry.url);
+      expect(records).toHaveBeenCalledTimes(1);
+      expect(urls.filter((url) => url.includes('/news/')).sort()).toEqual([
+        `${origin}/news/coalition-announcement-2026-10-14`,
+        `${origin}/news/harbor-arts-spring-concert-2026-10-12`,
+      ]);
+      expect(urls.filter((url) => url.includes('/about/policy/')).sort()).toEqual([
+        `${origin}/about/policy/an-adopted-position`,
+        `${origin}/about/policy/keep-the-parks-open`,
+      ]);
+      expect(urls).not.toContain(`${origin}/directory/closed-shelter-ventura`);
+    } finally {
+      records.mockRestore();
+    }
+  });
+
+  it('lists no noindex page: legal drafts, the styleguide, sign-in, results and member areas', async () => {
+    const urls = (await sitemap()).map((entry) => entry.url);
+    const statics = urls.filter((url) => !/\/(directory|news|about\/policy)\//.test(url));
+    expect(statics).toEqual(STATIC_URLS);
+    for (const path of ['/privacy', '/terms', '/styleguide', '/login', '/claim', '/dashboard']) {
+      expect(urls.some((url) => url.startsWith(`${origin}${path}`))).toBe(false);
+    }
+    expect(urls.some((url) => url.includes('/match/results'))).toBe(false);
+    expect(urls.some((url) => url.includes('/join/'))).toBe(false);
+  });
+
   it('caches the sitemap for an hour once its reads leave cookies alone', () => {
     expect(sitemapRevalidate).toBe(3600);
   });
 
-  it('reads every record through listSitemapRecords when the data layer offers it', async () => {
-    // 12,500 stories: more than the paged fallback's 200 pages of 60, which counts RSS imports too.
+  it('reads every record through one listSitemapRecords call and no paged read', async () => {
+    // 12,500 stories: past the newest 12,000 the old paged News fallback could reach.
     const records: SitemapRecords = {
       organizations: [
         { slug: 'harbor-arts-foundation-ventura', updated_at: '2026-10-21T00:00:00Z' },
@@ -850,19 +924,15 @@ describe('sitemap and robots', () => {
       })),
       positions: [{ slug: 'keep-the-parks-open', updated_at: '2026-10-05T00:00:00Z' }],
     };
-    const source = data as typeof data & { listSitemapRecords?: () => Promise<SitemapRecords> };
-    const listSitemapRecords = vi.fn(async () => records);
-    source.listSitemapRecords = listSitemapRecords;
+    const read = vi.spyOn(data, 'listSitemapRecords').mockResolvedValue(records);
     const search = vi.spyOn(data, 'searchOrganizations');
     const news = vi.spyOn(data, 'listNews');
     const positions = vi.spyOn(data, 'listPolicyPositions');
+    const lookup = vi.spyOn(data, 'getOrganizationBySlug');
     try {
-      expect(hasSitemapReads(data)).toBe(true);
       const entries = await sitemap();
-      expect(listSitemapRecords).toHaveBeenCalledTimes(1);
-      expect(search).not.toHaveBeenCalled();
-      expect(news).not.toHaveBeenCalled();
-      expect(positions).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledTimes(1);
+      for (const paged of [search, news, positions, lookup]) expect(paged).not.toHaveBeenCalled();
       const urls = entries.map((entry) => entry.url);
       expect(urls.filter((url) => url.includes('/directory/'))).toEqual([
         `${origin}/directory/harbor-arts-foundation-ventura`,
@@ -876,65 +946,57 @@ describe('sitemap and robots', () => {
       const index = entries.find((entry) => entry.url === `${origin}/directory`);
       expect(index?.lastModified).toEqual(new Date('2026-10-21T00:00:00Z'));
     } finally {
-      delete source.listSitemapRecords;
-      search.mockRestore();
-      news.mockRestore();
-      positions.mockRestore();
+      for (const spy of [read, search, news, positions, lookup]) spy.mockRestore();
     }
-    expect(hasSitemapReads(data)).toBe(false);
   });
 
-  it('pages the Directory with at most six reads in flight when there is no narrow read', async () => {
-    const total = 3855;
-    let inFlight = 0;
-    let peak = 0;
-    const searchOrganizations = vi.fn<DataSource['searchOrganizations']>(async (params) => {
-      inFlight += 1;
-      peak = Math.max(peak, inFlight);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      inFlight -= 1;
-      const page = params.page ?? 1;
-      const perPage = params.perPage ?? 24;
-      const start = (page - 1) * perPage;
-      const items = Array.from(
-        { length: Math.max(0, Math.min(perPage, total - start)) },
-        (_, i) => ({
-          id: `org-${start + i}`,
-          slug: `org-${start + i}`,
-          name: `Org ${start + i}`,
-          city_normalized: null,
-          revenue_band: null,
-          cause_areas: [],
-          mission: null,
-          verified: false,
-          featured: false,
-          updated_at: '2026-10-01T00:00:00Z',
-        }),
-      );
-      return { items, total, page, perPage };
-    });
-    const source = { searchOrganizations } as unknown as DataSource;
-    const organizations = await listAllOrganizations(source);
-    expect(organizations).toHaveLength(total);
-    expect(organizations.at(-1)?.slug).toBe('org-3854');
-    expect(searchOrganizations).toHaveBeenCalledTimes(81);
-    expect(peak).toBeLessThanOrEqual(SITEMAP_READ_CONCURRENCY);
-    expect(SITEMAP_READ_CONCURRENCY).toBe(6);
+  it('lists only the static routes, undated, when there are no records', async () => {
+    const read = vi
+      .spyOn(data, 'listSitemapRecords')
+      .mockResolvedValue({ organizations: [], stories: [], positions: [] });
+    try {
+      expect(await sitemap()).toEqual(STATIC_URLS.map((url) => ({ url })));
+    } finally {
+      read.mockRestore();
+    }
   });
 
-  it('reads the remaining pages in order, a batch at a time', async () => {
-    const started: number[] = [];
-    const pages = await readRemainingPages(
-      9,
-      async (page) => {
-        started.push(page);
-        return page * 10;
+  it('takes lastModified from updated_at, leaves a bad date out and encodes the slug', () => {
+    expect(
+      recordEntries(
+        [
+          { slug: 'dated', updated_at: '2026-10-09T00:00:00Z' },
+          { slug: 'undated', updated_at: 'not a date' },
+          { slug: 'blank-date', updated_at: '  ' },
+          { slug: 'dated', updated_at: '2026-10-10T00:00:00Z' },
+          { slug: '', updated_at: '2026-10-11T00:00:00Z' },
+          { slug: 'a b/c', updated_at: null },
+        ],
+        'https://vcn.example/',
+        '/directory',
+      ),
+    ).toEqual([
+      {
+        url: 'https://vcn.example/directory/dated',
+        lastModified: new Date('2026-10-09T00:00:00Z'),
       },
-      3,
-    );
-    expect(pages).toEqual([20, 30, 40, 50, 60, 70, 80, 90]);
-    expect(started).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
-    expect(await readRemainingPages(1, async (page) => page)).toEqual([]);
+      { url: 'https://vcn.example/directory/undated' },
+      { url: 'https://vcn.example/directory/blank-date' },
+      { url: 'https://vcn.example/directory/a%20b%2Fc' },
+    ]);
+  });
+
+  it('dates the Directory index from the newest profile entry', () => {
+    expect(
+      newestModified([
+        { url: 'a', lastModified: new Date('2026-10-02T00:00:00Z') },
+        { url: 'b', lastModified: '2026-10-21T00:00:00Z' },
+        { url: 'c', lastModified: 'not a date' },
+        { url: 'd' },
+      ]),
+    ).toEqual(new Date('2026-10-21T00:00:00Z'));
+    expect(newestModified([{ url: 'a' }])).toBeUndefined();
+    expect(newestModified([])).toBeUndefined();
   });
 
   it('keeps private and signed-in areas out of search and points at the sitemap', () => {

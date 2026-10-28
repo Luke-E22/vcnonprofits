@@ -14,6 +14,7 @@ import {
   MEMBER_NEWS_UPDATE_COLUMNS,
   MEMBER_PINNED_VECTOR_KEYS,
   RSS_FEED_MEMBER_RESET,
+  RSS_FEED_VALIDATOR_COLUMNS,
   UNIQUE_VIOLATION,
 } from '@/lib/supabase/types';
 
@@ -97,7 +98,7 @@ function policyDefinition(sql: string, policy: string, table: string): string {
 const PURE_JOIN_TABLES = new Set<string>([]);
 
 describe('migration files', () => {
-  it('are the ten expected files in order', () => {
+  it('are the eleven expected files in order', () => {
     expect(migrationFiles).toEqual([
       '20261027000100_extensions.sql',
       '20261027000200_tables.sql',
@@ -109,6 +110,7 @@ describe('migration files', () => {
       '20261028000100_integration.sql',
       '20261028000200_search_cause_labels.sql',
       '20261028000300_member_write_guards.sql',
+      '20261028000400_followups.sql',
     ]);
   });
 
@@ -669,8 +671,9 @@ describe('20261028000100_integration.sql', () => {
     expect(bySlug).toMatch(/where o\.slug = organization_by_slug\.slug\s+and not o\.admin_hidden/);
     expect(bySlug).toMatch(/\nsecurity invoker\n/);
 
-    const candidates = lastFunctionDefinition(allSql, 'match_candidates');
-    expect(integration).toContain(candidates);
+    // The integration file's own definition; 20261028000400 recreates it with verified and the
+    // same filters (tested below).
+    const candidates = lastFunctionDefinition(integration, 'match_candidates');
     expect(candidates).toMatch(/where o\.irs_status = 'active'\s+and not o\.admin_hidden/);
     expect(candidates).toMatch(/\nsecurity definer\nset search_path = public\n/);
     // Same signatures, so the 0400 grants carry over; match_candidates stays service role only.
@@ -925,7 +928,8 @@ describe('20261028000300_member_write_guards.sql', () => {
     expect(guards).toMatch(
       /create trigger rss_feeds_guard_member_write\s+before insert or update on public\.rss_feeds\s+for each row execute function public\.rss_feeds_guard_member_write\(\);/,
     );
-    const fn = lastFunctionDefinition(allSql, 'rss_feeds_guard_member_write');
+    // This file's own definition; 20261028000400 adds last_modified to it (tested below).
+    const fn = lastFunctionDefinition(guards, 'rss_feeds_guard_member_write');
     expect(fn).toMatch(/if auth\.uid\(\) is null or public\.is_admin\(\) then\s+return new;/);
     expect(fn).toMatch(/if new\.url !~\* '\^https\?:\/\/' then/);
     // One feed: concurrent saves for one organization take turns, then the count is read.
@@ -1131,7 +1135,169 @@ describe('20261028000300_member_write_guards.sql', () => {
   });
 });
 
+describe('20261028000400_followups.sql', () => {
+  const followups = migrations[10].sql;
+  const guards = migrations[9].sql;
+  const integration = migrations[7].sql;
+  /** The file without its comments, for assertions about what it runs. */
+  const statements = followups.replace(/--.*$/gm, '');
+
+  /** The column list of a returns table (...) clause, one entry per line. */
+  function returnColumns(definition: string): string[] {
+    const list = definition.match(/returns table \(\n([\s\S]*?)\n\)/)?.[1] ?? '';
+    return list
+      .split('\n')
+      .map((line) => line.trim().replace(/,$/, ''))
+      .filter(Boolean);
+  }
+
+  /** The from and where clauses of a sql function body, up to the closing semicolon. */
+  function fromWhere(definition: string): string {
+    return definition.match(/\n\s+from public\.organizations o\n[\s\S]*?;\n/)?.[0] ?? '';
+  }
+
+  it('touches only rss_feeds.last_modified, its guard and match_candidates', () => {
+    // Top-level statements start at column 0; function bodies are indented.
+    const heads = [
+      ...statements.matchAll(
+        /^(alter table|comment on column|create (?:or replace )?function|drop function|create trigger|drop trigger|create policy|drop policy|create (?:unique )?index|revoke|grant|update|insert|delete)\b[^\n]*/gm,
+      ),
+    ].map((m) => m[0]);
+    expect(heads).toEqual([
+      'alter table public.rss_feeds',
+      'comment on column public.rss_feeds.last_modified is',
+      'create or replace function public.rss_feeds_guard_member_write()',
+      'drop function public.match_candidates();',
+      'create function public.match_candidates()',
+      'revoke execute on function public.match_candidates() from public;',
+      'revoke execute on function public.match_candidates() from anon, authenticated;',
+      'grant execute on function public.match_candidates() to service_role;',
+    ]);
+  });
+
+  it('adds rss_feeds.last_modified as nullable text with no default, described for the next reader', () => {
+    expect(followups).toMatch(/alter table public\.rss_feeds\s+add column last_modified text;/);
+    expect(followups).toMatch(
+      /comment on column public\.rss_feeds\.last_modified is\s+'The Last-Modified header the feed server sent/,
+    );
+    // Not in the 0200 table: a column of its own, added once.
+    expect(allSql.match(/add column last_modified\b/g)).toHaveLength(1);
+    expect(migrations[1].sql).not.toContain('last_modified');
+  });
+
+  it('gives last_modified the etag rule in rss_feeds_guard_member_write and changes nothing else', () => {
+    const final = lastFunctionDefinition(allSql, 'rss_feeds_guard_member_write');
+    expect(followups).toContain(final);
+    // The trigger from the 0300 file calls the function by name, so it is not created again.
+    expect(guards).toMatch(
+      /create trigger rss_feeds_guard_member_write\s+before insert or update on public\.rss_feeds\s+for each row execute function public\.rss_feeds_guard_member_write\(\);/,
+    );
+    expect(statements).not.toMatch(/(create|drop) trigger/);
+
+    // A member's update may name the reset columns and both validators, nothing more.
+    const columns = final.match(/v_member_columns constant text\[\] := array\[([\s\S]*?)\];/)?.[1];
+    expect([...(columns ?? '').matchAll(/'(\w+)'/g)].map((m) => m[1])).toEqual([
+      'url',
+      ...Object.keys(RSS_FEED_MEMBER_RESET),
+      ...RSS_FEED_VALIDATOR_COLUMNS,
+      'updated_at',
+    ]);
+    for (const column of RSS_FEED_VALIDATOR_COLUMNS) {
+      // A new feed arrives without it.
+      expect(final, column).toMatch(
+        new RegExp(
+          `if tg_op = 'INSERT' then[\\s\\S]*?or new\\.${column} is not null[\\s\\S]*?then`,
+        ),
+      );
+      // A member changes it only to null, and only beside a new address.
+      expect(final, column).toMatch(
+        new RegExp(
+          `new\\.${column} is distinct from old\\.${column}\\s+and \\(new\\.${column} is not null or new\\.url is not distinct from old\\.url\\)`,
+        ),
+      );
+    }
+
+    // With the last_modified lines taken out, the 0300 guard comes back character for character:
+    // the exceptions, error codes, the one-feed lock and the reset rules are unchanged.
+    const before = lastFunctionDefinition(guards, 'rss_feeds_guard_member_write');
+    const stripped = final
+      .replace("'etag', 'last_modified', 'updated_at'", "'etag', 'updated_at'")
+      .replace(/\n\s+or new\.last_modified is not null(?=\n)/, '')
+      .replace(
+        /\n\s+or \(\n\s+new\.last_modified is distinct from old\.last_modified\n\s+and \(new\.last_modified is not null or new\.url is not distinct from old\.url\)\n\s+\)(?=\n)/,
+        '',
+      );
+    expect(stripped).toBe(before);
+  });
+
+  it('recreates match_candidates with verified, the same filters and the same definer settings', () => {
+    const drop = followups.indexOf('drop function public.match_candidates();');
+    const create = followups.indexOf('create function public.match_candidates()');
+    expect(drop).toBeGreaterThan(0);
+    expect(create).toBeGreaterThan(drop);
+
+    const final = lastFunctionDefinition(allSql, 'match_candidates');
+    const earlier = lastFunctionDefinition(integration, 'match_candidates');
+    expect(followups).toContain(final);
+    expect(returnColumns(final)).toEqual([...returnColumns(earlier), 'verified boolean']);
+    expect(final).toMatch(/as featured_active,\n\s+o\.verified\n\s+from public\.organizations o/);
+    // Every earlier select item is still selected, in order.
+    const selected = (definition: string) =>
+      definition.match(/select\n([\s\S]*?)\n\s+from public\.organizations o/)?.[1] ?? '';
+    expect(selected(earlier)).toMatch(/^\s+o\.id,\n[\s\S]*as featured_active$/);
+    expect(selected(final)).toContain(selected(earlier));
+    // The same filters: active, not hidden or merged, in Donor Match, with a vector.
+    expect(fromWhere(earlier)).toMatch(/where o\.irs_status = 'active'/);
+    expect(fromWhere(final)).toBe(fromWhere(earlier));
+    expect(final).toMatch(/\nlanguage sql\nstable\nsecurity definer\nset search_path = public\n/);
+  });
+
+  it('runs the recreated match_candidates for the service role only', () => {
+    const create = followups.indexOf('create function public.match_candidates()');
+    const grants = followups.slice(create);
+    expect(grants).toMatch(/revoke execute on function public\.match_candidates\(\) from public;/);
+    expect(grants).toMatch(
+      /revoke execute on function public\.match_candidates\(\) from anon, authenticated;/,
+    );
+    expect(grants).toMatch(
+      /grant execute on function public\.match_candidates\(\) to service_role;/,
+    );
+    expect(statements).not.toMatch(
+      /grant execute on function public\.match_candidates\(\) to [^;]*\b(anon|authenticated)\b/,
+    );
+  });
+
+  it('is listed in supabase/README.md with what it does', () => {
+    expect(readme).toMatch(/20261028000400_followups\.sql\s+rss_feeds\.last_modified/);
+    expect(readme).toContain('`last_modified`');
+  });
+});
+
 describe('database.types.ts', () => {
+  it('declares rss_feeds.last_modified and the verified column match_candidates returns (20261028000400)', () => {
+    const feeds = typesSource.slice(
+      typesSource.indexOf('      rss_feeds: {'),
+      typesSource.indexOf('      settings: {'),
+    );
+    const row = feeds.slice(feeds.indexOf('Row: {'), feeds.indexOf('Insert: {'));
+    const insert = feeds.slice(feeds.indexOf('Insert: {'), feeds.indexOf('Update: {'));
+    const update = feeds.slice(feeds.indexOf('Update: {'));
+    expect(row).toMatch(/\n {10}last_modified: string \| null;/);
+    expect(insert).toMatch(/\n {10}last_modified\?: string \| null;/);
+    expect(update).toMatch(/\n {10}last_modified\?: string \| null;/);
+
+    const candidates = typesSource.slice(
+      typesSource.indexOf('      match_candidates: {'),
+      typesSource.indexOf('}[];', typesSource.indexOf('      match_candidates: {')),
+    );
+    const declared = [...candidates.matchAll(/\n {10}(\w+): /g)].map((m) => m[1]);
+    const final = lastFunctionDefinition(allSql, 'match_candidates');
+    const list = final.match(/returns table \(\n([\s\S]*?)\n\)/)?.[1] ?? '';
+    const returned = [...list.matchAll(/^\s+(\w+) /gm)].map((m) => m[1]);
+    expect(declared).toEqual(returned);
+    expect(candidates).toMatch(/\n {10}verified: boolean;/);
+  });
+
   it('declares the integration columns: required in Row once every row builder sets them, optional in Insert and Update', () => {
     const block = (from: string, to: string) =>
       typesSource.slice(

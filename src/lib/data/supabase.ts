@@ -6,14 +6,19 @@
 // the migrations grant nothing else: match_candidates (service_role only) and quiz_results, which
 // has no public policy by design. The service role never reaches the browser: this module imports
 // 'server-only'. Where the migrations define a SQL function, it is called through rpc. A read that
-// needs every row (the Donor Match candidates) pages by id, because PostgREST cuts each response
-// at the project's max rows setting.
+// needs every row (the Donor Match candidates, a position's sign-ons, the sitemap) pages by id,
+// because PostgREST cuts each response at the project's max rows setting. The sitemap reads through
+// a third client, the anon key with no session (createAnonClient), so it sends no cookies and the
+// route can be cached.
 
 import 'server-only';
 
+import { createClient as createSupabaseClient, type SupabaseClient } from '@supabase/supabase-js';
+
 import { createAdminClient, type AdminSupabaseClient } from '@/lib/supabase/admin';
+import { getSupabaseEnv, isSupabaseConfigured } from '@/lib/supabase/env';
 import { createClient, type ServerSupabaseClient } from '@/lib/supabase/server';
-import type { Organization, PolicyPosition, QuizResult } from '@/lib/supabase/types';
+import type { Database, Organization, PolicyPosition, QuizResult } from '@/lib/supabase/types';
 import type { OrgCandidate } from '@/lib/match/types';
 import type { MatchCandidate as MatchCandidateRow } from '@/lib/supabase/types';
 
@@ -55,14 +60,24 @@ import {
   type QuizResultInput,
   type SearchOrganizationsParams,
   type SignedOrganization,
+  type SitemapRecord,
+  type SitemapRecords,
   type StatsData,
 } from './types';
+
+/** A client with the anon key and no session (createAnonClient). */
+export type AnonSupabaseClient = SupabaseClient<Database>;
 
 export interface SupabaseDataSourceOptions {
   /** The request-scoped client for public reads. Defaults to src/lib/supabase/server.ts. */
   getClient?: () => Promise<ServerSupabaseClient | null>;
   /** The service role client for quiz results and match candidates. Defaults to admin.ts. */
   getAdminClient?: () => AdminSupabaseClient | null;
+  /**
+   * The anon client with no session for reads that must send no cookies (the sitemap), or null
+   * when Supabase is not configured. Defaults to createAnonClient.
+   */
+  getPublicClient?: () => AnonSupabaseClient | null;
   now?: () => Date;
   /** How long one read of the Donor Match candidates is reused. Defaults to MATCH_CANDIDATES_TTL_MS. */
   candidatesTtlMs?: number;
@@ -70,8 +85,9 @@ export interface SupabaseDataSourceOptions {
 
 /**
  * How long one read of the Donor Match candidates serves later quizzes in the same server
- * instance. A full read is about 2.6 MB in six sequential requests (four pages of match_candidates
- * and two of verified ids), and every quiz needs the same list, so it is read at most once a
+ * instance. A full read is about 2.6 MB in four sequential requests (four pages of
+ * match_candidates for the October 2026 IRS file; a database from before 20261028000400 adds two
+ * more for the verified ids), and every quiz needs the same list, so it is read at most once a
  * minute per instance. A Featured change, an admin hide or a member's vector edit reaches Donor
  * Match within this time.
  */
@@ -94,6 +110,12 @@ const RESULT_ORG_SELECT =
 
 /** Member and coalition stories are the only ones with a page (SPEC 3, 5.6). */
 const STORY_SOURCES = ['member', 'coalition'] as const;
+
+/**
+ * The sitemap's News columns: the slug and date it lists, what hasStoryPage checks, and the
+ * embedded organization the public filters null out when the organization is hidden.
+ */
+const SITEMAP_NEWS_SELECT = 'id, slug, updated_at, source, external, organizations(slug)' as const;
 
 /**
  * The filters every public News read adds to a news_items query that embeds organizations:
@@ -161,49 +183,82 @@ async function readAllById<Row extends { id: string }>(
 }
 
 /**
+ * A match_candidates row. Since 20261028000400_followups the function returns verified beside the
+ * other columns; a database from before that migration returns rows without it.
+ */
+type MatchCandidateRowWithVerified = MatchCandidateRow & { verified?: boolean | null };
+
+/** True when a match_candidates row carries the verified flag (20261028000400 and later). */
+function carriesVerified(row: MatchCandidateRowWithVerified): boolean {
+  return typeof row.verified === 'boolean';
+}
+
+/**
+ * The ids of the public verified organizations, a page at a time by id. Only a database whose
+ * match_candidates predates 20261028000400 needs this read. The rows are public: the filters say
+ * what the public organizations policy says.
+ */
+async function readVerifiedIds(supabase: ServerSupabaseClient): Promise<Set<string>> {
+  const rows = await readAllById('verified organizations', (afterId, limit) => {
+    const page = supabase
+      .from('organizations')
+      .select('id')
+      .eq('verified', true)
+      .eq('irs_status', 'active')
+      .eq('admin_hidden', false)
+      .order('id', { ascending: true })
+      .limit(limit);
+    return afterId ? page.gt('id', afterId) : page;
+  });
+  return new Set(rows.map((row) => row.id));
+}
+
+/**
  * Every organization Donor Match may score. match_candidates (service role only) leaves out hidden
  * profiles. It returns more rows than a hosted project's default max rows (3,291 for the October
  * 2026 IRS file), so it is read in pages by id and every candidate is scored, in an order that
- * does not depend on the scan. It does not return verified, which breaks ties in the ranking, so
- * the verified ids are read beside it through readClient unless a row already carries the flag.
- * Those rows are public: the data source passes the request client, and the filters say what the
- * public policy says. The admin Donor Match preview may pass its service role client for both.
+ * does not depend on the scan. Each row carries verified, which breaks ties in the ranking, so
+ * the read is match_candidates alone. A database from before 20261028000400 returns rows without
+ * it; then, and only then, the verified ids are read beside it through readClient (the data source
+ * passes the request client; the admin Donor Match preview may pass its service role client).
  */
 export async function readMatchCandidates(
   admin: AdminSupabaseClient,
   readClient: () => Promise<ServerSupabaseClient>,
 ): Promise<OrgCandidate[]> {
-  const rows = await readAllById<MatchCandidateRow & { verified?: boolean | null }>(
+  const rows = await readAllById<MatchCandidateRowWithVerified>(
     'match_candidates',
     (afterId, limit) => {
       const page = admin.rpc('match_candidates').order('id', { ascending: true }).limit(limit);
       return afterId ? page.gt('id', afterId) : page;
     },
   );
-  if (rows.length === 0) return [];
-  let verifiedIds: Set<string> | null = null;
-  if (!rows.every((row) => typeof row.verified === 'boolean')) {
-    const supabase = await readClient();
-    const verified = await readAllById('verified organizations', (afterId, limit) => {
-      const page = supabase
-        .from('organizations')
-        .select('id')
-        .eq('verified', true)
-        .eq('irs_status', 'active')
-        .eq('admin_hidden', false)
-        .order('id', { ascending: true })
-        .limit(limit);
-      return afterId ? page.gt('id', afterId) : page;
-    });
-    verifiedIds = new Set(verified.map((row) => row.id));
+  if (rows.every(carriesVerified)) {
+    return rows.map((row) => toOrgCandidate(row, row.featured_active, row.verified === true));
   }
-  return rows.map((row) =>
-    toOrgCandidate(
-      row,
-      row.featured_active,
-      verifiedIds ? verifiedIds.has(row.id) : row.verified === true,
-    ),
-  );
+  const verifiedIds = await readVerifiedIds(await readClient());
+  return rows.map((row) => toOrgCandidate(row, row.featured_active, verifiedIds.has(row.id)));
+}
+
+/**
+ * A client with the anon key and no session, or null when Supabase is not configured. It sends no
+ * cookies, so a route that reads only through it can be cached (src/app/sitemap.ts exports
+ * revalidate), and row level security shows it what the public policies show anyone. It holds no
+ * secret and no session, so it is safe in any server code; it is still not the request client,
+ * which carries the signed-in person.
+ */
+export function createAnonClient(): AnonSupabaseClient | null {
+  if (!isSupabaseConfigured()) return null;
+  const { url, anonKey } = getSupabaseEnv();
+  return createSupabaseClient<Database>(url, anonKey, {
+    auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
+  });
+}
+
+/** The embedded organization PostgREST returns: an object, a one-element array, or null. */
+function hasEmbeddedRow(value: unknown): boolean {
+  const row = Array.isArray(value) ? value[0] : value;
+  return typeof row === 'object' && row !== null;
 }
 
 /**
@@ -226,6 +281,7 @@ function likeText(value: string): string {
 export class SupabaseDataSource implements DataSource {
   private readonly getClient: () => Promise<ServerSupabaseClient | null>;
   private readonly getAdminClient: () => AdminSupabaseClient | null;
+  private readonly getPublicClient: () => AnonSupabaseClient | null;
   private readonly now: () => Date;
   private readonly candidatesTtlMs: number;
   /** The last candidate read and when it started; shared by every request in this instance. */
@@ -234,6 +290,7 @@ export class SupabaseDataSource implements DataSource {
   constructor(options: SupabaseDataSourceOptions = {}) {
     this.getClient = options.getClient ?? createClient;
     this.getAdminClient = options.getAdminClient ?? createAdminClient;
+    this.getPublicClient = options.getPublicClient ?? createAnonClient;
     this.now = options.now ?? (() => new Date());
     this.candidatesTtlMs = options.candidatesTtlMs ?? MATCH_CANDIDATES_TTL_MS;
   }
@@ -252,6 +309,14 @@ export class SupabaseDataSource implements DataSource {
       throw new Error('The service role is not configured. Set SUPABASE_SERVICE_ROLE_KEY.');
     }
     return admin;
+  }
+
+  private publicClient(): AnonSupabaseClient {
+    const supabase = this.getPublicClient();
+    if (!supabase) {
+      throw new Error('Supabase is not configured. Set the NEXT_PUBLIC_SUPABASE_* variables.');
+    }
+    return supabase;
   }
 
   // Organizations
@@ -629,5 +694,62 @@ export class SupabaseDataSource implements DataSource {
 
   async getStats(): Promise<StatsData> {
     return statsFromSettings(await this.getPublicSettings(STATS_KEYS));
+  }
+
+  // Sitemap
+
+  /**
+   * The sitemap's three lists, each read in pages by id through the anon client (no cookies), so
+   * no list stops at PostgREST's max rows. Row level security for anon already limits each table
+   * to its public rows; the filters say the same in the query, and the News rows are checked again
+   * as listNews checks them.
+   */
+  async listSitemapRecords(): Promise<SitemapRecords> {
+    const supabase = this.publicClient();
+    const nowIso = this.now().toISOString();
+    const [organizations, stories, positions] = await Promise.all([
+      readAllById('organizations for the sitemap', (afterId, limit) => {
+        const page = supabase
+          .from('organizations')
+          .select('id, slug, updated_at')
+          .eq('irs_status', 'active')
+          .eq('admin_hidden', false)
+          .order('id', { ascending: true })
+          .limit(limit);
+        return afterId ? page.gt('id', afterId) : page;
+      }),
+      readAllById('news_items for the sitemap', (afterId, limit) => {
+        const page = publicNewsFilters(supabase.from('news_items').select(SITEMAP_NEWS_SELECT))
+          .eq('external', false)
+          .in('source', [...STORY_SOURCES])
+          .not('slug', 'is', null)
+          .not('published_at', 'is', null)
+          .lte('published_at', nowIso)
+          .order('id', { ascending: true })
+          .limit(limit);
+        return afterId ? page.gt('id', afterId) : page;
+      }),
+      readAllById('policy_positions for the sitemap', (afterId, limit) => {
+        const page = supabase
+          .from('policy_positions')
+          .select('id, slug, updated_at')
+          .in('status', policyStatuses(false))
+          .order('id', { ascending: true })
+          .limit(limit);
+        return afterId ? page.gt('id', afterId) : page;
+      }),
+    ]);
+    const record = (row: { slug: string | null; updated_at: string | null }): SitemapRecord[] =>
+      row.slug ? [{ slug: row.slug, updated_at: row.updated_at }] : [];
+    return {
+      organizations: organizations.flatMap(record),
+      stories: stories
+        .filter(
+          (row) =>
+            hasStoryPage(row) && (row.source === 'coalition' || hasEmbeddedRow(row.organizations)),
+        )
+        .flatMap(record),
+      positions: positions.flatMap(record),
+    };
   }
 }

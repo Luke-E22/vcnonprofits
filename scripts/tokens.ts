@@ -33,16 +33,27 @@ interface TypeStyle {
   sample: string;
   usage: string;
 }
+export type FontFamily = 'serif' | 'sans' | 'mono';
+
 interface TypeGroup {
   name: string;
-  family: 'serif' | 'sans' | 'mono';
+  family: FontFamily;
   note: string;
   styles: TypeStyle[];
 }
 
+/** A self-hosted font file. src/app/fonts.ts loads each one through next/font/local. */
+interface FontFile {
+  family: string;
+  file: string;
+  weight: string;
+  style: string;
+}
+
 export interface DesignTokens {
   color: { tokens: ColorToken[] };
-  type: { groups: TypeGroup[] };
+  /** families holds one CSS font stack per family, faces in double quotes as tokens.json writes them. */
+  type: { fonts: FontFile[]; families: Record<FontFamily, string>; groups: TypeGroup[] };
   spacing: { tokens: ValueToken[] };
   radius: { tokens: ValueToken[] };
   shadow: { tokens: ShadowToken[] };
@@ -62,6 +73,19 @@ const NARROW_SCREEN_STYLES: ReadonlyArray<[string, { fontSize: string; lineHeigh
   ['display', { fontSize: '32px', lineHeight: '38px' }],
 ];
 const NARROW_SCREEN_QUERY = '@media (max-width: 639px)';
+
+/** The font stacks, in the order the @theme inline block declares them. */
+export const FONT_FAMILIES: readonly FontFamily[] = ['serif', 'sans', 'mono'];
+
+/**
+ * next/font/local (src/app/fonts.ts) loads the two brand faces under generated names and exposes
+ * each through a CSS variable, so a stack that named "Newsreader" itself would never reach the
+ * self-hosted file. The generator puts the variable where tokens.json names the face.
+ */
+export const FONT_FACE_VARIABLES: Readonly<Record<string, string>> = {
+  Newsreader: 'font-newsreader',
+  'Public Sans': 'font-public-sans',
+};
 
 const ALIAS = /^\{([a-z0-9-]+)\}$/;
 
@@ -101,6 +125,43 @@ function cssRule(selector: string, declarations: Declaration[], indent = ''): st
     ...declarations.map(([property, value]) => `${indent}  ${property}: ${value};`),
     `${indent}}`,
   ];
+}
+
+/** One family's stack from tokens.json, with each brand face swapped for its next/font variable. */
+function fontStack(stack: string, swapped: Set<string>): string {
+  return stack
+    .split(',')
+    .map((part) => {
+      const entry = part.trim();
+      const face = entry.replace(/^"(.*)"$/, '$1');
+      const variable = FONT_FACE_VARIABLES[face];
+      if (!variable) return entry;
+      swapped.add(face);
+      return `var(--${variable})`;
+    })
+    .join(', ');
+}
+
+function fontDeclarations(tokens: DesignTokens): Declaration[] {
+  const families = tokens.type.families;
+  if (!families) throw new Error('tokens.json has no type.families');
+  const swapped = new Set<string>();
+  const declarations = FONT_FAMILIES.map((family): Declaration => {
+    const stack = families[family];
+    if (typeof stack !== 'string' || stack.trim() === '') {
+      throw new Error(`tokens.json type.families has no "${family}" stack`);
+    }
+    return [`font-${family}`, fontStack(stack, swapped)];
+  });
+  // A face that no stack names any more would leave src/app/fonts.ts loading a file nothing uses.
+  for (const face of Object.keys(FONT_FACE_VARIABLES)) {
+    if (!swapped.has(face)) {
+      throw new Error(
+        `tokens.json type.families no longer names "${face}"; update FONT_FACE_VARIABLES and src/app/fonts.ts`,
+      );
+    }
+  }
+  return declarations;
 }
 
 function typeStyleDeclarations(group: TypeGroup, style: TypeStyle): Declaration[] {
@@ -151,6 +212,7 @@ export function generateTokensCss(tokens: DesignTokens): string {
     ...colors.map((t): Declaration => [`color-${t.name}`, `var(--${t.name})`]),
     ...spacing.map(([name]): Declaration => [`spacing-${name}`, `var(--${name})`]),
     ...radius,
+    ...fontDeclarations(tokens),
   ];
   lines.push(...block('@theme inline', theme));
   lines.push('');

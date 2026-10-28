@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import type { ReactNode } from 'react';
 import tokens from '@/design/tokens.json';
 import { Container, Section } from '@/components/site';
@@ -82,6 +83,22 @@ export default function StyleguidePage() {
           <div className="vcn-row vcn-plate vcn-on-navy mx-space-4 mb-space-4">
             <Button>Sign the letter</Button>
             <Button variant="secondary">See who signed</Button>
+          </div>
+          <div className="vcn-col" id="sg-button-prose">
+            <h3 className="t-heading-3">Inside running text</h3>
+            <div className="t-body vcn-prose flex flex-col items-start gap-space-3">
+              <p>
+                Find your organization in the <Link href="/directory">Directory</Link>, then claim
+                the profile. Links in running text are underlined in the link color. A Button that
+                is a link keeps its own colors and no underline.
+              </p>
+              <div className="flex flex-wrap gap-space-3">
+                <Button href="/claim">Claim your profile</Button>
+                <Button variant="secondary" href="/join">
+                  Join the coalition
+                </Button>
+              </div>
+            </div>
           </div>
         </Block>
 
@@ -263,7 +280,7 @@ export default function StyleguidePage() {
             <h3 className="t-heading-3">EmptyState</h3>
             <EmptyState
               title="No organizations match"
-              body="Try fewer filters or another city. Every nonprofit in the county is in the Directory."
+              body="Try a wider search or a different city."
               action={{ label: 'Clear filters', href: '/directory' }}
             />
           </div>

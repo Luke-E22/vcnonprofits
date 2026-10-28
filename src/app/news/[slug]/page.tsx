@@ -26,6 +26,15 @@ import { readStory, type Story } from './story';
 /** How many other stories the "More from" list shows. */
 const MORE_LIMIT = 5;
 
+/**
+ * The source line's profile link stays one 26px line of body-strong, so the metadata row stays
+ * compact. An invisible ::before box centered on the link, at least 44px each way, is its touch
+ * target (BRAND.md Accessibility), as button.vcn-tag does for filter chips in ui.css. Nothing else
+ * in the row is interactive, so the 9px it reaches past the line covers no other target.
+ */
+const SOURCE_LINK_CLASS =
+  't-body-strong relative before:absolute before:top-1/2 before:left-1/2 before:h-11 before:w-full before:min-w-11 before:-translate-x-1/2 before:-translate-y-1/2';
+
 interface StoryPageProps {
   params: Promise<{ slug: string }>;
 }
@@ -106,7 +115,7 @@ export default async function StoryPage({ params }: StoryPageProps) {
         <article className="vcn-prose">
           <div className="t-body-sm flex flex-wrap items-center gap-x-space-3 gap-y-space-2 text-ink-muted">
             {profileSlug ? (
-              <Link className="t-body-strong" href={`/directory/${profileSlug}`}>
+              <Link className={SOURCE_LINK_CLASS} href={`/directory/${profileSlug}`}>
                 {sourceName}
               </Link>
             ) : (

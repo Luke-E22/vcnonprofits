@@ -4,14 +4,9 @@
 @import '../components/form/form.css' layer(components);
 @import '../components/content/content.css' layer(components);
 
-/* Font stacks: tokens.json type.families, with "Newsreader" and "Public Sans" swapped for the
-   next/font/local variables in src/app/fonts.ts (next/font renames the faces). tokens.css does not
-   carry them yet, and src/design/font-stacks.test.ts fails when these drift from tokens.json. */
-@theme inline {
-  --font-serif: var(--font-newsreader), Georgia, 'Times New Roman', serif;
-  --font-sans: var(--font-public-sans), system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-}
+/* The font stacks (--font-serif, --font-sans, --font-mono) come from tokens.json type.families
+   through the @theme inline block scripts/tokens.ts writes into tokens.css, with the two brand
+   faces swapped for the next/font/local variables in src/app/fonts.ts. Do not declare them here. */
 
 @layer base {
   html,
@@ -82,11 +77,12 @@
     }
   }
 
-  /* Running text never exceeds prose-max. Links in it are underlined in the link color. */
+  /* Running text never exceeds prose-max. Links in it are underlined in the link color. A Button
+     rendered as a link (.vcn-btn) keeps its own colors and no underline, even inside prose. */
   .vcn-prose {
     max-width: var(--prose-max);
   }
-  .vcn-prose a {
+  .vcn-prose a:not(.vcn-btn) {
     color: var(--link);
     text-decoration: underline;
     text-underline-offset: 3px;

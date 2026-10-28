@@ -23,6 +23,7 @@ import {
   type ActionState,
   type TestFetchState,
 } from '../_lib/state';
+import { TEST_FETCH_LIMITED_MESSAGE, testFetchRateLimiter } from '../_lib/test-fetch-limit';
 import { profileVisibility } from '../_lib/visibility';
 
 const RSS_PATH = '/dashboard/rss';
@@ -162,7 +163,11 @@ export async function resumeFeed(): Promise<ActionState> {
   return actionSuccess('Your feed is resumed. The next hourly check tries it again.');
 }
 
-/** Fetch and parse the feed at the typed address and report what is there. Writes nothing. */
+/**
+ * Fetch and parse the feed at the typed address and report what is there. Writes nothing. Five a
+ * minute per organization (testFetchRateLimiter); an address refused before the fetch does not
+ * count, since only the fetch reaches another server.
+ */
 export async function testFetch(
   _previous: TestFetchState,
   formData: FormData,
@@ -174,6 +179,10 @@ export async function testFetch(
   const read = readFeedUrl(formData);
   if (!read.ok) return read.state;
   const url = read.url;
+
+  if (!testFetchRateLimiter().check(resolved.member.orgId).allowed) {
+    return actionError(TEST_FETCH_LIMITED_MESSAGE, {}, { url });
+  }
 
   const result = await fetchFeed(url);
   if (result.status === 'not-modified') {

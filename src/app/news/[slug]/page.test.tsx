@@ -197,6 +197,34 @@ describe('/news/[slug]', () => {
     expect(within(article).getByText('November').tagName).toBe('STRONG');
   });
 
+  it('gives the source link a 44px target without making the metadata row taller', async () => {
+    await renderStory(MEMBER.slug as string);
+    const link = within(screen.getByRole('article')).getByRole('link', { name: 'Startup Ventura' });
+    // An invisible ::before box, h-11 and min-w-11 (44px) and centered on the link, is the target,
+    // the way button.vcn-tag extends a filter chip in ui.css.
+    expect(link).toHaveClass(
+      't-body-strong',
+      'relative',
+      'before:absolute',
+      'before:top-1/2',
+      'before:left-1/2',
+      'before:h-11',
+      'before:w-full',
+      'before:min-w-11',
+      'before:-translate-x-1/2',
+      'before:-translate-y-1/2',
+    );
+    // The link stays one line of text, so neither it nor its row grows to 44px.
+    expect(link).not.toHaveClass('min-h-11');
+    expect(link).not.toHaveClass('inline-flex');
+    const row = link.parentElement as HTMLElement;
+    expect(row).toHaveClass('t-body-sm', 'flex', 'items-center', 'gap-y-space-2');
+    expect(row.className).not.toMatch(/\bmin-h-|\bh-11\b|\bpy-/);
+    // The date and the category Tag beside it are not links or buttons.
+    expect(within(row).getAllByRole('link')).toEqual([link]);
+    expect(within(row).queryByRole('button')).toBeNull();
+  });
+
   it('lists up to five other published stories from the organization', async () => {
     await renderStory(MEMBER.slug as string);
     const more = screen.getByRole('region', { name: 'More from Startup Ventura' });

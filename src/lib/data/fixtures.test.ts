@@ -1044,6 +1044,75 @@ describe('FixtureDataSource policy positions', () => {
   });
 });
 
+describe('FixtureDataSource listSitemapRecords', () => {
+  it('lists every public profile, story page and published position, each in id order', async () => {
+    const hiddenStory: NewsFixtureRow = {
+      ...makeNewsItem({
+        id: '77777777-7777-4777-8777-777777777777',
+        headline: 'From a hidden organization',
+        slug: 'from-a-hidden-organization-2026-10-19',
+        published_at: '2026-10-19T16:00:00Z',
+      }),
+      org_slug: HIDDEN.slug,
+      org_name: HIDDEN.name,
+    };
+    const moderatedStory: NewsFixtureRow = {
+      ...makeNewsItem({
+        id: '88888888-8888-4888-8888-888888888888',
+        headline: 'Moderated by an admin',
+        slug: 'moderated-by-an-admin-2026-10-21',
+        published_at: '2026-10-21T16:00:00Z',
+        moderated: true,
+      }),
+      org_slug: 'startup-ventura-ventura',
+    };
+    const records = await source({
+      organizations: [...ORGANIZATIONS, HIDDEN, MERGED],
+      news: [...NEWS, hiddenStory, moderatedStory],
+    }).listSitemapRecords();
+
+    // Active and not hidden or merged; Donor Match eligibility and a vector do not matter here.
+    expect(records.organizations).toEqual(
+      [FOOD_SHARE, LAND_CONSERVANCY, YOUTH_MUSIC, STARTUP_VENTURA, FOOD_PANTRY, NO_VECTOR].map(
+        (org) => ({ slug: org.slug, updated_at: org.updated_at }),
+      ),
+    );
+    // The coalition announcement and the published member story; never an RSS item, a scheduled
+    // story, a draft, a moderated story or a story from a hidden organization.
+    expect(records.stories).toEqual([
+      { slug: 'coalition-announcement-2026-10-06', updated_at: '2026-10-10T16:00:00Z' },
+      { slug: 'startup-ventura-member-story-2026-10-13', updated_at: '2026-10-10T16:00:00Z' },
+    ]);
+    expect(records.positions).toEqual([
+      { slug: 'an-adopted-position', updated_at: '2026-10-01T00:00:00Z' },
+      { slug: 'fund-the-organizations-already-doing-the-work', updated_at: '2026-10-01T00:00:00Z' },
+    ]);
+  });
+
+  it('lists the same profiles the Directory does, and a row without updated_at with a null date', async () => {
+    const undated = {
+      ...FOOD_SHARE,
+      updated_at: undefined,
+    } as unknown as Organization;
+    const data = source({ organizations: [undated, LAND_CONSERVANCY, REVOKED] });
+    const records = await data.listSitemapRecords();
+    const directory = await data.searchOrganizations({ perPage: DIRECTORY_MAX_PAGE_SIZE });
+    expect(records.organizations.map((record) => record.slug).sort()).toEqual(
+      directory.items.map((org) => org.slug).sort(),
+    );
+    expect(records.organizations[0]).toEqual({ slug: FOOD_SHARE.slug, updated_at: null });
+  });
+
+  it('reads nothing but the fixtures, so the sitemap needs no database', async () => {
+    const empty = await source({
+      organizations: [],
+      news: [],
+      policyPositions: [],
+    }).listSitemapRecords();
+    expect(empty).toEqual({ organizations: [], stories: [], positions: [] });
+  });
+});
+
 describe('FixtureDataSource settings and stats', () => {
   it('returns only the requested public keys', async () => {
     const settings = await source().getPublicSettings([
@@ -1301,6 +1370,18 @@ describe('the committed fixtures in data/fixtures', () => {
     expect(await data.getPublicSettings(['match.results_count'])).toEqual({
       'match.results_count': 3,
     });
+    // The sitemap lists the two sample stories with a page, no position (the first is a draft)
+    // and every profile the Directory lists.
+    const records = await data.listSitemapRecords();
+    expect(records.stories.map((record) => record.slug).sort()).toEqual([
+      'sample-coalition-announcement-the-directory-and-donor-match-2026-10-06',
+      'sample-member-story-how-a-post-from-the-dashboard-appears-in-2026-10-13',
+    ]);
+    expect(records.positions).toEqual([]);
+    expect(records.organizations).toHaveLength((await data.searchOrganizations({})).total);
+    expect(new Set(records.organizations.map((record) => record.slug)).size).toBe(
+      records.organizations.length,
+    );
   });
 });
 

@@ -141,6 +141,9 @@
   --radius-md: 8px;
   --radius-lg: 16px;
   --radius-pill: 999px;
+  --font-serif: var(--font-newsreader), Georgia, "Times New Roman", serif;
+  --font-sans: var(--font-public-sans), system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
 .t-display-xl {

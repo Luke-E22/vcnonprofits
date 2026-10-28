@@ -27,6 +27,17 @@ export interface AdminTabListProps {
 }
 
 /**
+ * The hover ground of each tab. The tab you are on is pacific text, which holds 4.5:1 only on
+ * surface, surface-raised and pacific-soft (tokens.json), so it steps to pacific-soft, the ground
+ * behind pacific text; on surface-sunken it fell to 4.47:1 in light. The other tabs are ink, which
+ * holds on the quiet surface-sunken step.
+ */
+export const ADMIN_TAB_HOVER = {
+  current: 'hover:bg-pacific-soft',
+  other: 'hover:bg-surface-sunken',
+} as const;
+
+/**
  * The admin section links as a row of tabs. Plain markup with aria-current on the section you are
  * in, the same pattern as the primary navigation; AdminTabs adds the current path.
  */
@@ -42,8 +53,10 @@ export function AdminTabList({ current }: AdminTabListProps) {
                 href={tab.href}
                 aria-current={active ? 'page' : undefined}
                 className={cx(
-                  't-body-strong inline-flex min-h-11 items-center border-b-2 px-space-3 no-underline transition-colors duration-150 ease-out hover:bg-surface-sunken',
-                  active ? 'border-pacific text-pacific' : 'border-transparent text-ink',
+                  't-body-strong inline-flex min-h-11 items-center border-b-2 px-space-3 no-underline transition-colors duration-150 ease-out',
+                  active
+                    ? `border-pacific text-pacific ${ADMIN_TAB_HOVER.current}`
+                    : `border-transparent text-ink ${ADMIN_TAB_HOVER.other}`,
                 )}
               >
                 {tab.label}

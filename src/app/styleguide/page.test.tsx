@@ -1,6 +1,8 @@
 /**
  * @vitest-environment jsdom
  */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -64,6 +66,33 @@ describe('StyleguidePage', () => {
     expect(card?.querySelector('.vcn-org-head')).toHaveClass('vcn-org-head-wrap');
     expect(within(card as HTMLElement).getByText('Verified')).toHaveClass('vcn-tag-kelp');
     expect(within(card as HTMLElement).getByText('Featured')).toHaveClass('vcn-tag-gold');
+  });
+
+  it('shows link Buttons inside running text, which the prose link rule leaves alone', () => {
+    const { container } = render(<StyleguidePage />);
+    const sample = container.querySelector('#sg-button-prose');
+    expect(sample).not.toBeNull();
+    const prose = sample?.querySelector('.vcn-prose') as HTMLElement;
+    expect(within(prose).getByRole('link', { name: 'Directory' })).not.toHaveClass('vcn-btn');
+    for (const name of ['Claim your profile', 'Join the coalition']) {
+      expect(within(prose).getByRole('link', { name })).toHaveClass('vcn-btn');
+    }
+    // The running-text rule skips .vcn-btn, so the Buttons keep their own colors and no underline.
+    const globals = readFileSync(path.resolve(__dirname, '../globals.css'), 'utf8');
+    expect(globals).toMatch(/\.vcn-prose a:not\(\.vcn-btn\) \{[^}]*color: var\(--link\);/);
+    expect(globals).not.toMatch(/\.vcn-prose a\s*[{,]/);
+  });
+
+  it('shows the Directory empty state in the words SPEC 5.4 gives it', () => {
+    render(<StyleguidePage />);
+    const content = block('Content');
+    expect(
+      within(content).getByRole('heading', { level: 2, name: 'No organizations match' }),
+    ).toBeInTheDocument();
+    expect(within(content).getByText('Try a wider search or a different city.')).toHaveClass(
+      'vcn-prose',
+    );
+    expect(within(content).queryByText(/every nonprofit/i)).toBeNull();
   });
 
   it('has one h1', () => {

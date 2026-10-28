@@ -304,8 +304,9 @@ export function toOrgPick(row: OrgPickSource): OrgPick {
 /**
  * A match_candidates row, or an organizations row with featured_active decided by the caller, as
  * the OrgCandidate src/lib/match scores. The stored jsonb is coerced to a complete vector. verified
- * is read when the row carries it (an organizations row does; a match_candidates row does not, so
- * the caller passes it), and breaks ties in the ranking.
+ * is read when the row carries it (an organizations row does, and so does a match_candidates row
+ * since 20261028000400; readMatchCandidates passes it either way, from its own read of the
+ * verified ids on an older database), and breaks ties in the ranking.
  */
 export function toOrgCandidate(
   row: Pick<

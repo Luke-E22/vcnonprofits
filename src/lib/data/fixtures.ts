@@ -65,6 +65,8 @@ import {
   type QuizResultInput,
   type SearchOrganizationsParams,
   type SignedOrganization,
+  type SitemapRecord,
+  type SitemapRecords,
   type StatsData,
 } from './types';
 
@@ -495,6 +497,20 @@ function similarityScore(doc: SearchDocument, queryTrigrams: Set<string>): numbe
 }
 
 // ---------------------------------------------------------------------------
+// Sitemap helpers
+// ---------------------------------------------------------------------------
+
+/** Rows in id order, as the Supabase backend pages them; a new array. */
+function inIdOrder<T extends { id: string }>(rows: readonly T[]): T[] {
+  return [...rows].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/** A sitemap record, or none for a row without a slug. */
+function sitemapRecord(row: { slug: string | null; updated_at?: string | null }): SitemapRecord[] {
+  return row.slug ? [{ slug: row.slug, updated_at: row.updated_at ?? null }] : [];
+}
+
+// ---------------------------------------------------------------------------
 // The data source
 // ---------------------------------------------------------------------------
 
@@ -921,5 +937,25 @@ export class FixtureDataSource implements DataSource {
 
   async getStats(): Promise<StatsData> {
     return statsFromSettings(await this.getPublicSettings(STATS_KEYS));
+  }
+
+  // Sitemap
+
+  /**
+   * The sitemap's three lists, in id order: every public organization, every public story with a
+   * page of its own (publishedNews, then hasStoryPage, the rule getNewsBySlug applies) and every
+   * published or adopted position.
+   */
+  async listSitemapRecords(): Promise<SitemapRecords> {
+    const { organizations } = await this.load();
+    const [stories, positions] = await Promise.all([
+      this.publishedNews(),
+      this.readablePositions({}),
+    ]);
+    return {
+      organizations: inIdOrder(organizations.filter(isPublicOrganization)).flatMap(sitemapRecord),
+      stories: inIdOrder(stories.filter(hasStoryPage)).flatMap(sitemapRecord),
+      positions: inIdOrder(positions).flatMap(sitemapRecord),
+    };
   }
 }

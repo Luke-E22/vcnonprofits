@@ -1,11 +1,12 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 // The font stacks are tokens (tokens.json type.families), but next/font/local renames the two
 // brand faces, so the CSS names them through the variables src/app/fonts.ts declares. scripts/tokens.ts
-// does not emit the stacks yet, so globals.css carries them. These tests tie every --font-* declaration
-// in globals.css and tokens.css to tokens.json, so a token change cannot silently miss the site.
+// writes the stacks into the @theme inline block of tokens.css with that swap made. These tests derive
+// each stack from tokens.json on their own, check tokens.css carries it, and check no other stylesheet
+// declares a stack by hand, so a token change cannot silently miss the site.
 
 const ROOT = path.resolve(__dirname, '../..');
 const read = (file: string) => readFileSync(path.join(ROOT, file), 'utf8');
@@ -51,7 +52,19 @@ function declarations(css: string, family: keyof Families): string[] {
   return [...css.matchAll(pattern)].map((match) => normalize(match[1] ?? ''));
 }
 
-const STYLESHEETS = ['src/app/globals.css', 'src/design/tokens.css'];
+/** The body of the @theme inline block scripts/tokens.ts writes into tokens.css. */
+function themeInline(css: string): string {
+  const match = /\n@theme inline \{\n([\s\S]*?)\n\}\n/.exec(css);
+  if (!match?.[1]) throw new Error('tokens.css has no @theme inline block');
+  return match[1];
+}
+
+const TOKENS_CSS = 'src/design/tokens.css';
+/** Every other stylesheet under src, which must leave the stacks to tokens.css. */
+const HAND_WRITTEN = readdirSync(path.join(ROOT, 'src'), { recursive: true, encoding: 'utf8' })
+  .map((file) => path.posix.join('src', ...file.split(path.sep)))
+  .filter((file) => file.endsWith('.css') && file !== TOKENS_CSS)
+  .sort();
 const FAMILIES: Array<keyof Families> = ['serif', 'sans', 'mono'];
 
 describe('font stacks', () => {
@@ -64,13 +77,23 @@ describe('font stacks', () => {
   });
 
   it.each(FAMILIES)(
-    'declares --font-%s from tokens.json wherever the CSS declares it',
+    'declares --font-%s once, from tokens.json, in the @theme inline block of tokens.css',
     (family) => {
-      const found = STYLESHEETS.flatMap((file) => declarations(read(file), family));
-      expect(found.length).toBeGreaterThan(0);
-      for (const value of found) expect(value).toBe(expectedStack(family));
+      const css = read(TOKENS_CSS);
+      expect(declarations(css, family)).toEqual([expectedStack(family)]);
+      expect(declarations(themeInline(css), family)).toEqual([expectedStack(family)]);
     },
   );
+
+  it('finds the hand-written stylesheets, globals.css among them', () => {
+    expect(HAND_WRITTEN).toContain('src/app/globals.css');
+  });
+
+  it.each(HAND_WRITTEN)('leaves the stacks to tokens.css in %s', (file) => {
+    const css = read(file);
+    for (const family of FAMILIES) expect(declarations(css, family)).toEqual([]);
+    expect(css).not.toMatch(/\bNewsreader\b|Public Sans/);
+  });
 
   it('uses the variables src/app/fonts.ts declares for the two faces', () => {
     const fonts = read('src/app/fonts.ts');

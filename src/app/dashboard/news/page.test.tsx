@@ -77,13 +77,14 @@ afterEach(() => {
 async function renderNews(
   organization = dashboardOrganization(),
   membership: Record<string, unknown> = MEMBERSHIP,
+  imports: unknown[] = [],
 ) {
   const supabase = createFakeSupabase({
     responses: {
       'memberships.select': { data: membership },
       'news_items.select': (query) =>
         query.filters.some(([, column, value]) => column === 'source' && value === 'rss')
-          ? { data: [] }
+          ? { data: imports }
           : { data: STORIES },
     },
     rpc: { news_quota_used: { data: 3 } },
@@ -164,6 +165,32 @@ describe('News tab', () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/^The coalition has hidden your profile\./)).toBeInTheDocument();
     expect(within(row('Clinic adds Saturday hours')).queryByRole('link')).toBeNull();
+  });
+
+  it('says an imported story opens in a new tab, and a member story does not', async () => {
+    await renderNews(dashboardOrganization(), MEMBERSHIP, [
+      story('33333333-3333-4333-8333-000000000006', 'Second warehouse opens', {
+        source: 'rss',
+        external: true,
+        slug: null,
+        url: 'https://foodshare.example.org/news/second-warehouse',
+      }),
+    ]);
+    const imported = within(row('Second warehouse opens')).getByRole('link', {
+      name: 'Second warehouse opens (opens in a new tab)',
+    });
+    expect(imported).toHaveAttribute('href', 'https://foodshare.example.org/news/second-warehouse');
+    expect(imported).toHaveAttribute('target', '_blank');
+    expect(imported).toHaveAttribute('rel', 'noopener noreferrer');
+    // Visually hidden, with the space before it outside the hidden text.
+    const cue = within(imported).getByText('(opens in a new tab)');
+    expect(cue).toHaveClass('sr-only');
+    expect(imported.textContent).toBe('Second warehouse opens (opens in a new tab)');
+
+    const member = within(row('Clinic adds Saturday hours')).getByRole('link');
+    expect(member).toHaveAccessibleName('Clinic adds Saturday hours');
+    expect(member).not.toHaveAttribute('target');
+    expect(within(member).queryByText(/opens in a new tab/)).toBeNull();
   });
 
   it('shows no hidden profile notice for a public profile', async () => {

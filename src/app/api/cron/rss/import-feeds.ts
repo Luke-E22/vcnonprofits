@@ -8,15 +8,29 @@
 // IRS lists it as active (SPEC 7.3 and 12: a revoked or unknown profile is hidden) and no admin has
 // hidden it or merged it into another (admin_hidden, SPEC 5.12), the rule the public organizations
 // policy applies. Nothing new is imported for a hidden profile, since none of it could be shown.
-// Feeds paused after ten failures in a row are left out too. Oldest last_fetched_at first,
-// never-fetched feeds before all others, at most FEEDS_PER_RUN a run, and no new feed is started
-// once RUN_TIME_BUDGET_MS has passed, so a run of slow feeds ends inside the route's five minutes
-// and the rest go first next hour.
+// Feeds paused after ten failures in a row are left out too. The whole rss_feeds table is read, a
+// page at a time, then ordered oldest last_fetched_at first, never-fetched feeds before all others.
+// Each organization gets one feed a run, its longest waiting, however many rows it holds, so one
+// member cannot take the run with many feed rows; its other feeds take their turn in later runs.
+// Every feed the run takes has its turn written to last_fetched_at, also when one of our own
+// database writes fails partway through its import, so a feed that keeps failing on our side moves
+// back in the queue like any other and never holds its organization's place hour after hour.
+// At most FEEDS_PER_RUN feeds a run, and no new feed is started once RUN_TIME_BUDGET_MS has passed,
+// so a run of slow feeds ends inside the route's five minutes and the rest go first next hour.
 //
 // Conditional requests (SPEC 9) send back the validators the feed server gave on the last import
-// that read the whole feed: its ETag as If-None-Match and its Last-Modified, exactly as written,
-// as If-Modified-Since. A date from this site's own clock is never sent, since a server compares
-// the header with its own Last-Modified.
+// that read the whole feed: its ETag as If-None-Match and its Last-Modified, exactly as written and
+// kept in rss_feeds.last_modified, as If-Modified-Since. A date from this site's own clock is never
+// sent, since a server compares the header with its own Last-Modified.
+//
+// rss_feeds.last_modified is read and written directly, with no runtime check for the column: no
+// database is kept working without it. 20261028000400_followups.sql adds it, and supabase/README.md
+// lists that file among the migrations to run in filename order, by hand or with the Supabase CLI.
+// Nothing ties that step to a deployment, so this code can reach a database from before it. Such a
+// database fails the feed list read with an error that names the column: the route answers 500
+// before any feed is fetched or written, and every hourly run does the same until the migration is
+// applied. That loud stop is chosen over importing quietly without If-Modified-Since, so apply
+// 20261028000400 before this code is deployed.
 
 import 'server-only';
 
@@ -48,18 +62,18 @@ const MEMBERSHIP_ID_CHUNK = 100;
 export const RSS_CONFLICT_COLUMNS = 'org_id,rss_guid';
 /** last_status values a successful run writes (planImport and planNotModified). */
 const SUCCESS_STATUSES = new Set(['ok', 'not-modified']);
-
 /**
- * The rss_feeds column that keeps the feed server's Last-Modified. The feed list reads every column
- * (*), so a row carries it once the migration that adds it has run; a row without the key means
- * the column is not there yet, and the import then neither sends If-Modified-Since nor writes it.
+ * rss_feeds rows asked for per request. PostgREST cuts every response at the project's max rows
+ * setting, 1000 on a hosted Supabase project unless it is changed, so one plain read would leave
+ * every feed past the thousandth out of the oldest-first order for good.
  */
-export const LAST_MODIFIED_COLUMN = 'last_modified';
+export const FEED_PAGE_SIZE = 1000;
 
-/** A stored Last-Modified sent as a header: printable ASCII, no line breaks, of a sane length. */
+/** A Last-Modified kept and sent as a header: printable ASCII, no line breaks, of a sane length. */
 const HEADER_VALUE = /^[\x20-\x7e]{1,100}$/;
 
-const FEED_SELECT = '*, organizations(name, cause_areas, claimed_by, irs_status, admin_hidden)';
+const FEED_SELECT =
+  'id, org_id, url, last_fetched_at, last_status, etag, last_modified, error_count, organizations(name, cause_areas, claimed_by, irs_status, admin_hidden)';
 
 export interface FeedOrganization {
   name: string;
@@ -76,12 +90,15 @@ export type MemberFeed = FeedRecord & {
   organization: FeedOrganization | null;
   /**
    * The feed server's Last-Modified from the last import that read the whole feed, as the server
-   * wrote it, or null when it sent none. Undefined while rss_feeds has no last_modified column.
+   * wrote it, or null when it sent none (rss_feeds.last_modified).
    */
-  last_modified?: string | null;
+  last_modified: string | null;
 };
 
-/** The rss_feeds update a run writes: the planner's columns plus the stored Last-Modified. */
+/**
+ * The rss_feeds update a run writes: the planner's columns, plus the server's Last-Modified after
+ * a run that read the whole feed. A 304 and a failure leave last_modified out and keep it.
+ */
 export type MemberFeedUpdate = FeedUpdate & { last_modified?: string | null };
 
 export interface RssCronCounts {
@@ -102,6 +119,11 @@ export interface RssCronCounts {
    * hidden because its IRS status is not active or an admin hid or merged it.
    */
   skipped: number;
+  /**
+   * Feeds left for a later run because another feed of the same organization, the one waiting
+   * longest, takes the organization's one place in this run.
+   */
+  extraFeeds: number;
   /** Feeds left for the next run by the per-run cap or the time budget. */
   deferred: number;
 }
@@ -163,7 +185,7 @@ export function toMemberFeed(raw: unknown): MemberFeed | null {
     etag: text(raw.etag),
     error_count: typeof raw.error_count === 'number' ? raw.error_count : 0,
     organization: toFeedOrganization(raw.organizations),
-    ...(LAST_MODIFIED_COLUMN in raw ? { last_modified: text(raw[LAST_MODIFIED_COLUMN]) } : {}),
+    last_modified: text(raw.last_modified),
   };
 }
 
@@ -176,6 +198,22 @@ function fetchedAt(feed: MemberFeed): number {
 /** Never-fetched feeds first, then the longest since a fetch; ties by id so the order is stable. */
 export function oldestFirst(feeds: readonly MemberFeed[]): MemberFeed[] {
   return [...feeds].sort((a, b) => fetchedAt(a) - fetchedAt(b) || a.id.localeCompare(b.id));
+}
+
+/**
+ * The first feed of each organization, in the order given. Called on the oldest-first list of
+ * feeds the run may fetch, it keeps each organization's longest waiting feed, so an organization
+ * takes one place a run however many rss_feeds rows it holds (a member adds one, an admin merge
+ * can move more onto it) and its other feeds take their turn in later runs. The turns move on
+ * because every feed a run takes gets a new last_fetched_at, whatever the outcome (markTurnTaken).
+ */
+export function firstFeedPerOrganization(feeds: readonly MemberFeed[]): MemberFeed[] {
+  const seen = new Set<string>();
+  return feeds.filter((feed) => {
+    if (seen.has(feed.org_id)) return false;
+    seen.add(feed.org_id);
+    return true;
+  });
 }
 
 /** The organization's first cause area as a News category, or null when it lists none. */
@@ -191,26 +229,26 @@ export function primaryCategory(causeAreas: readonly string[]): NewsCategory | n
  * Last-Modified, so our time could get a 304 for an item the server stamped a moment earlier on a
  * slower clock, and a server that wants an exact match would never answer 304 to it. A 304 and a
  * failed run keep the stored value, as they keep the ETag, so it is sent after a failure too: it
- * still names the last version this site read in full. Null, and no header, when nothing is stored,
- * the column does not exist yet, or the value could not be a header.
+ * still names the last version this site read in full. Null, and no header, when nothing is stored
+ * or the value could not be a header.
  */
 export function ifModifiedSince(feed: Pick<MemberFeed, 'last_modified'>): string | null {
-  const value = feed.last_modified?.trim();
-  return value && HEADER_VALUE.test(value) ? value : null;
+  return headerValue(feed.last_modified);
 }
 
 /**
- * The last_modified write for a run that read the whole feed: the server's Last-Modified, or null
- * when it sent none, so an old date is never sent back. Nothing while rss_feeds has no
- * last_modified column (the row came back without the key), so the update still succeeds before
- * the migration that adds it has run. A 304 or a failure writes nothing here and keeps the value.
+ * The rss_feeds.last_modified a run that read the whole feed stores: the Last-Modified the server
+ * sent with it, as it sent it, or null when it sent none or sent a value that could not go back as
+ * a header, so an older date is never sent back. A 304 or a failure stores nothing and keeps the
+ * value.
  */
-export function lastModifiedUpdate(
-  feed: Pick<MemberFeed, 'last_modified'>,
-  lastModified: string | null | undefined,
-): Pick<MemberFeedUpdate, 'last_modified'> {
-  if (feed.last_modified === undefined) return {};
-  return { last_modified: lastModified?.trim() || null };
+export function lastModifiedToStore(lastModified: string | null | undefined): string | null {
+  return headerValue(lastModified);
+}
+
+function headerValue(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed && HEADER_VALUE.test(trimmed) ? trimmed : null;
 }
 
 /**
@@ -249,15 +287,42 @@ function errorMessage(error: unknown): string {
 class RssStore {
   constructor(private readonly admin: AdminSupabaseClient) {}
 
+  /**
+   * Every rss_feeds row with its organization, FEED_PAGE_SIZE rows a request in id order, so
+   * PostgREST's max rows never drops a feed. Each page starts after the rows already read, counted
+   * as they came back, so a project whose max rows is set below FEED_PAGE_SIZE still gets every
+   * row. The read ends on a short page: empty, or shorter than the fullest page before it, which
+   * can only be the last. A short first page is not taken as the end, since max rows may have cut
+   * it, and a page that brings no new row ends the read rather than asking again. A feed added or
+   * removed between two pages can shift the rest by one place: a row read twice is kept once, and
+   * a row passed over waits for the next hour.
+   */
   async listFeeds(): Promise<MemberFeed[]> {
-    const { data, error } = await this.admin
-      .from('rss_feeds')
-      .select(FEED_SELECT)
-      .order('last_fetched_at', { ascending: true, nullsFirst: true });
-    if (error) throw new Error(`Could not read rss_feeds: ${error.message}`);
-    return ((data ?? []) as unknown[])
-      .map(toMemberFeed)
-      .filter((feed): feed is MemberFeed => feed !== null);
+    const feeds: MemberFeed[] = [];
+    const seen = new Set<string>();
+    let fullest = 0;
+    for (let from = 0; ;) {
+      const { data, error } = await this.admin
+        .from('rss_feeds')
+        .select(FEED_SELECT)
+        .order('id', { ascending: true })
+        .range(from, from + FEED_PAGE_SIZE - 1);
+      if (error) throw new Error(`Could not read rss_feeds: ${error.message}`);
+      const page = (data ?? []) as unknown[];
+      let fresh = 0;
+      for (const raw of page) {
+        const id = isRow(raw) ? text(raw.id) : null;
+        if (id !== null && seen.has(id)) continue;
+        if (id !== null) seen.add(id);
+        fresh += 1;
+        const feed = toMemberFeed(raw);
+        if (feed) feeds.push(feed);
+      }
+      if (page.length === 0 || page.length < fullest || fresh === 0) break;
+      fullest = page.length;
+      from += page.length;
+    }
+    return feeds;
   }
 
   /** Whether each organization may post right now (the membership_in_good_standing rule). */
@@ -316,13 +381,25 @@ class RssStore {
   }
 
   async updateFeed(feedId: string, update: MemberFeedUpdate): Promise<void> {
-    // Typed as the planner's FeedUpdate: last_modified is written only when the row read showed
-    // the column (lastModifiedUpdate), which src/lib/supabase/database.types.ts may not list yet.
+    const { error } = await this.admin.from('rss_feeds').update(update).eq('id', feedId);
+    if (error) throw new Error(`Could not update the feed: ${error.message}`);
+  }
+
+  /**
+   * Record that a feed had its turn when one of our own database writes failed partway through its
+   * import: last_fetched_at only. The feed was checked at that time, so the dashboard's Last
+   * checked stays true. last_status, error_count, the ETag and last_modified are left as they were,
+   * since the failure is not the feed's: the member is not told the feed failed, and its next turn
+   * sends the feed the same conditional request and gets the same items. A feed on its first import
+   * stays on it (isFirstImport): one never fetched or saved again from the dashboard also has no
+   * last_status, and no success status is written here.
+   */
+  async markTurnTaken(feedId: string, at: Date): Promise<void> {
     const { error } = await this.admin
       .from('rss_feeds')
-      .update(update as FeedUpdate)
+      .update({ last_fetched_at: at.toISOString() })
       .eq('id', feedId);
-    if (error) throw new Error(`Could not update the feed: ${error.message}`);
+    if (error) throw new Error(`Could not record the feed's turn: ${error.message}`);
   }
 
   async email(userId: string): Promise<string | null> {
@@ -355,6 +432,7 @@ export async function runRssImport(options: RssCronOptions): Promise<RssCronResu
     failed: 0,
     paused: 0,
     skipped: 0,
+    extraFeeds: 0,
     deferred: 0,
     errors: [],
   };
@@ -364,8 +442,11 @@ export async function runRssImport(options: RssCronOptions): Promise<RssCronResu
   const standing = await store.standing([...new Set(candidates.map((feed) => feed.org_id))], now());
   const eligible = candidates.filter((feed) => standing.get(feed.org_id) === true);
   result.skipped = all.length - eligible.length;
-  const batch = eligible.slice(0, Math.max(0, cap));
-  result.deferred = eligible.length - batch.length;
+  // One feed per organization before the cap, so many rows of one member never fill the run.
+  const queue = firstFeedPerOrganization(eligible);
+  result.extraFeeds = eligible.length - queue.length;
+  const batch = queue.slice(0, Math.max(0, cap));
+  result.deferred = queue.length - batch.length;
 
   async function notifyPaused(feed: MemberFeed): Promise<void> {
     const claimant = feed.organization?.claimed_by;
@@ -407,8 +488,7 @@ export async function runRssImport(options: RssCronOptions): Promise<RssCronResu
     }
   }
 
-  async function importFeed(feed: MemberFeed): Promise<void> {
-    const at = now();
+  async function importFeed(feed: MemberFeed, at: Date): Promise<void> {
     const fetched = await fetchFeed(feed.url, {
       ...options.fetchOptions,
       etag: feed.etag,
@@ -450,7 +530,7 @@ export async function runRssImport(options: RssCronOptions): Promise<RssCronResu
     result.inserted += await store.insertItems(rows);
     await store.updateFeed(feed.id, {
       ...plan.feedUpdate,
-      ...lastModifiedUpdate(feed, fetched.lastModified),
+      last_modified: lastModifiedToStore(fetched.lastModified),
     });
     result.fetched += 1;
   }
@@ -463,13 +543,22 @@ export async function runRssImport(options: RssCronOptions): Promise<RssCronResu
     }
     const feed = batch[index];
     result.feeds += 1;
+    const at = now();
     try {
-      await importFeed(feed);
+      await importFeed(feed, at);
     } catch (error) {
       // A database write failed. The feed's error_count is left alone: this is not the feed's fault.
       result.failed += 1;
       result.errors.push(`${feed.id}: ${errorMessage(error)}`);
       log(`feed ${feed.id} failed: ${errorMessage(error)}`);
+      // Its turn is still recorded, or a write that fails every time would keep this feed first in
+      // the queue and its organization's other feeds would never run. A second failure here is
+      // logged only; the feed is already counted once.
+      try {
+        await store.markTurnTaken(feed.id, at);
+      } catch (markError) {
+        log(`feed ${feed.id}: ${errorMessage(markError)}`);
+      }
     }
   }
 
