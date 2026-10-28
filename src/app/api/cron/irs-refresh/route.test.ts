@@ -16,8 +16,11 @@ vi.mock('@/lib/email', async (importOriginal) => ({
   sendEmail: sendEmailMock,
 }));
 
+import { notifyHiddenProfile } from '@/lib/irs/notify';
 import { SupabaseImportStore, type HiddenOrganization } from '@/lib/irs/run-import';
-import { GET, maxDuration, notifyHiddenProfile } from './route';
+import * as route from './route';
+
+const { GET, maxDuration } = route;
 
 const ENV_KEYS = ['CRON_SECRET', 'NEXT_PUBLIC_SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'] as const;
 const original = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
@@ -118,6 +121,10 @@ describe('GET /api/cron/irs-refresh', () => {
     expect(options.notify).toBe(notifyHiddenProfile);
   });
 
+  it('exports only route fields, with the notice in src/lib/irs/notify.ts', () => {
+    expect(Object.keys(route).sort()).toEqual(['GET', 'maxDuration']);
+  });
+
   it('returns 500 with the message when the run fails', async () => {
     setEnv({
       CRON_SECRET: 's3cret',
@@ -133,44 +140,5 @@ describe('GET /api/cron/irs-refresh', () => {
       error: 'Download of eo_ca.csv failed: 503',
     });
     errorSpy.mockRestore();
-  });
-});
-
-describe('notifyHiddenProfile', () => {
-  const organization: HiddenOrganization = {
-    ein: '100000001',
-    name: 'Oxnard Learning Center',
-    email: 'director@example.org',
-    reason: 'revoked',
-  };
-
-  beforeEach(() => {
-    sendEmailMock.mockReset();
-  });
-
-  it('sends the SPEC 12 notice to the member and reports whether it went out', async () => {
-    sendEmailMock.mockResolvedValueOnce({ sent: true, id: 'em_1' });
-    expect(await notifyHiddenProfile(organization)).toBe(true);
-    expect(sendEmailMock).toHaveBeenCalledTimes(1);
-    const message = sendEmailMock.mock.calls[0][0] as {
-      to: string;
-      subject: string;
-      text: string;
-      html: string;
-    };
-    expect(message.to).toBe('director@example.org');
-    expect(message.subject).toBe('Your profile for Oxnard Learning Center is hidden for now');
-    expect(message.text).toContain('no longer lists Oxnard Learning Center as active');
-    expect(message.text).toContain('Nothing was deleted');
-
-    sendEmailMock.mockResolvedValueOnce({ skipped: true, reason: 'RESEND_API_KEY is not set' });
-    expect(await notifyHiddenProfile(organization)).toBe(false);
-    sendEmailMock.mockResolvedValueOnce({ error: 'boom' });
-    expect(await notifyHiddenProfile(organization)).toBe(false);
-  });
-
-  it('sends nothing when the member has no email', async () => {
-    expect(await notifyHiddenProfile({ ...organization, email: null })).toBe(false);
-    expect(sendEmailMock).not.toHaveBeenCalled();
   });
 });

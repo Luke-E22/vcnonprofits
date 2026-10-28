@@ -17,7 +17,7 @@ import {
 } from '@/lib/stripe/checkout';
 import { featuredCausesFull } from '@/lib/stripe/featured';
 
-import { SAVE_FAILED_MESSAGE } from '../_lib/errors';
+import { SAVE_FAILED_MESSAGE, isUniqueViolation } from '../_lib/errors';
 import { requestFeaturedCapStore } from '../_lib/featured-cap';
 import { resolveActionMember } from '../_lib/member';
 import {
@@ -25,7 +25,6 @@ import {
   FEATURED_DECLINED_MESSAGE,
   FEATURED_NOT_ON_SALE_MESSAGE,
   NO_BILLING_MESSAGE,
-  holdsFeaturedWithoutAddon,
 } from '../_lib/membership';
 import { featuredConfirmSchema, waitlistSchema } from '../_lib/schemas';
 import {
@@ -115,32 +114,22 @@ export async function addFeatured(
 
   const { data: membership, error } = await supabase
     .from('memberships')
-    .select('status, featured_addon')
+    .select('tier, status, featured_addon')
     .eq('org_id', orgId)
     .maybeSingle();
   if (error) return actionError(SAVE_FAILED_MESSAGE);
   if (membership?.featured_addon) return actionSuccess('Featured is already on your membership.');
+  // A founding membership includes Featured (SPEC 8.1), as the tab itself shows it. It is comped,
+  // with no subscription to add to, so it is answered here before the active check below.
+  if (membership?.tier === 'founding') return actionSuccess(FEATURED_ALREADY_GRANTED_MESSAGE);
   if (membership?.status !== 'active' && membership?.status !== 'trialing') {
     return actionError('The Featured add-on needs an active membership.');
   }
 
-  // Founding partners and organizations with an admin comp are Featured already. Stripe knows
-  // nothing about either, so the check is made here, before the card is charged.
-  const { data: organization, error: orgError } = await supabase
-    .from('organizations')
-    .select('featured_comped, founding_partner')
-    .eq('id', orgId)
-    .maybeSingle();
-  if (orgError || !organization) return actionError(SAVE_FAILED_MESSAGE);
-  if (
-    holdsFeaturedWithoutAddon({
-      featured_comped: organization.featured_comped === true,
-      founding_partner: organization.founding_partner === true,
-    })
-  ) {
-    return actionSuccess(FEATURED_ALREADY_GRANTED_MESSAGE);
-  }
-
+  // An active paid membership can still belong to an organization that is Featured already, through
+  // an admin comp or founding partner status. Stripe knows nothing about either, so
+  // addFeaturedToMembership refuses it with already_featured before it reads Stripe or charges
+  // anything, and the tab never offers it the add-on.
   try {
     const result = await addFeaturedToMembership({ orgId });
     revalidatePath(MEMBERSHIP_PATH);
@@ -154,6 +143,9 @@ export async function addFeatured(
       return actionError('Stripe did not answer. Nothing changed. Try again in a minute.');
     }
     switch (featuredError.code) {
+      case 'already_featured':
+        revalidatePath(MEMBERSHIP_PATH);
+        return actionSuccess(FEATURED_ALREADY_GRANTED_MESSAGE);
       case 'payment_failed':
         return actionError(FEATURED_DECLINED_MESSAGE);
       case 'featured_cap_reached': {
@@ -202,14 +194,17 @@ export async function joinFeaturedWaitlist(
     return actionError(SAVE_FAILED_MESSAGE, {}, values);
   }
 
+  // One insert per cause area. The unique index on (org_id, cause_area, lower(email)) answers a
+  // repeat join with 23505, which means the address is already on the list for that cause: it is
+  // recorded, so it counts as joined and does not stop the other causes from being recorded. A
+  // retry after a failure records only what is still missing.
   const causes: Array<string | null> = full.length > 0 ? full : [null];
-  const rows = causes.map((cause) => ({
-    org_id: orgId,
-    email: parsed.data.email,
-    cause_area: cause,
-  }));
-  const { error } = await supabase.from('featured_waitlist').insert(rows);
-  if (error) return actionError(SAVE_FAILED_MESSAGE, {}, values);
+  for (const cause of causes) {
+    const { error } = await supabase
+      .from('featured_waitlist')
+      .insert({ org_id: orgId, email: parsed.data.email, cause_area: cause });
+    if (error && !isUniqueViolation(error)) return actionError(SAVE_FAILED_MESSAGE, {}, values);
+  }
 
   return actionSuccess(
     full.length > 0

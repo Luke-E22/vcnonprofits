@@ -1,7 +1,7 @@
 'use server';
 
-// News moderation (SPEC 5.12, 9): hide any published item and unhide it, feature coalition
-// announcements, change a category, and post a coalition announcement.
+// News moderation (SPEC 5.12, 9): hide any story that is not a draft and unhide it, feature
+// coalition announcements, change a category, and post a coalition announcement.
 
 import { revalidatePath } from 'next/cache';
 
@@ -36,10 +36,11 @@ async function readItem(admin: AdminSupabaseClient, id: string) {
 }
 
 /**
- * Hide a published item, or unhide a hidden one. Only a published story can be hidden, so a hidden
- * story was always published before and unhiding puts it back as it was. A draft is the member's
- * own and is never published from here. Each write names the status it expects, so a story that
- * changed since the page was drawn is left alone.
+ * Hide a story, or lift the hide (SPEC 9 moderation). The admin hide is news_items.moderated and
+ * nothing else: status stays the member's, so a draft is never published from here and a story the
+ * member hid stays hidden when the admin hide is lifted. A member cannot edit, unhide or delete a
+ * moderated story. A draft is not on the feed and is left to the member. Each write names the
+ * moderation it expects, so a story that changed since the page was drawn is left alone.
  */
 export async function setNewsVisibility(
   _state: AdminActionState,
@@ -52,24 +53,35 @@ export async function setNewsVisibility(
   if (!isUuid(id) || (visibility !== 'hide' && visibility !== 'unhide')) {
     return actionError('This story could not be found.');
   }
-  const [from, to] = visibility === 'hide' ? ['published', 'hidden'] : ['hidden', 'published'];
-  const { data, error } = await context.admin
+  const hide = visibility === 'hide';
+  let query = context.admin
     .from('news_items')
-    .update({ status: to })
+    .update({ moderated: hide })
     .eq('id', id)
-    .eq('status', from)
-    .select('id');
+    .eq('moderated', !hide);
+  if (hide) query = query.neq('status', 'draft');
+  const { data, error } = await query.select('id, status');
   if (error) return actionError(`The story was not changed: ${error.message}`);
-  if (!data || data.length === 0) {
+  const rows = (data ?? []) as Array<{ id: string; status: string }>;
+  if (rows.length === 0) {
     refreshNews();
     return actionError(
-      visibility === 'hide'
-        ? 'Only a published story can be hidden. This one is a draft or already hidden.'
-        : 'This story is not hidden, so there is nothing to unhide.',
+      hide
+        ? 'This story is a draft or already hidden by an admin, so there is nothing to hide.'
+        : 'This story is not hidden by an admin, so there is nothing to unhide.',
     );
   }
   refreshNews();
-  return actionOk(visibility === 'hide' ? 'Story hidden.' : 'Story published again.');
+  if (hide) return actionOk('Story hidden.');
+  const status = rows[0].status;
+  if (status === 'published') return actionOk('Admin hide lifted.');
+  // The row shows the new status but not that the story stays off the feed. That goes in the
+  // details, which the quiet row form still shows (ActionMessage).
+  return actionOk('Admin hide lifted.', [
+    status === 'hidden'
+      ? 'The member hid it too, so it stays off the feed.'
+      : 'It is still a draft, so it stays off the feed.',
+  ]);
 }
 
 /** Feature or unfeature a coalition announcement. Member and RSS items are refused. */

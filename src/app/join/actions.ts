@@ -9,6 +9,12 @@
 // joinFeaturedWaitlist records an email for a full cause area in featured_waitlist through the
 // request client. The table's policy (featured_waitlist_public_insert) lets anon and authenticated
 // insert, so no privileged client is needed, and the dashboard's waitlist insert does the same.
+// The unique index featured_waitlist_org_cause_email_key keeps one row per organization, cause
+// area and email, whatever its case, so a repeat request for an organization fails with a unique
+// violation that means the person is on the list already. It answers with the same success as the
+// first, which also keeps the form from saying whether an address was on the list before. The
+// index treats a null org_id as distinct, so a request whose organization id was dropped (it no
+// longer matches an active profile) is recorded again on every repeat.
 
 import { redirect } from 'next/navigation';
 import { z } from 'zod';
@@ -127,6 +133,9 @@ export async function startCheckout(
 
 const emailSchema = z.email().max(254);
 
+/** Postgres unique_violation, which PostgREST passes through as the error code. */
+const UNIQUE_VIOLATION = '23505';
+
 export async function joinFeaturedWaitlist(
   _previous: WaitlistState,
   formData: FormData,
@@ -163,7 +172,8 @@ export async function joinFeaturedWaitlist(
     const { error } = await supabase
       .from('featured_waitlist')
       .insert({ email, cause_area: cause, org_id: orgId });
-    if (error) throw new Error(error.message);
+    // Already on the list for this organization and cause: nothing more to record.
+    if (error && error.code !== UNIQUE_VIOLATION) throw new Error(error.message);
   } catch (error) {
     logFailure('Could not add to the Featured waitlist', error);
     return {

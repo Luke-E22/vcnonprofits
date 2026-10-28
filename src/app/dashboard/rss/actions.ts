@@ -23,6 +23,7 @@ import {
   type ActionState,
   type TestFetchState,
 } from '../_lib/state';
+import { profileVisibility } from '../_lib/visibility';
 
 const RSS_PATH = '/dashboard/rss';
 const PREVIEW_ITEMS = 3;
@@ -62,10 +63,10 @@ async function savedMessage(member: ActionMember): Promise<string> {
       .select('status, status_changed_at, featured_addon')
       .eq('org_id', orgId)
       .maybeSingle(),
-    supabase.from('organizations').select('irs_status').eq('id', orgId).maybeSingle(),
+    supabase.from('organizations').select('irs_status, admin_hidden').eq('id', orgId).maybeSingle(),
   ]);
   if (membership.error || organization.error || !organization.data) return 'Your feed is saved.';
-  const stopped = importStoppedNotice(membership.data, organization.data.irs_status);
+  const stopped = importStoppedNotice(membership.data, profileVisibility(organization.data));
   return stopped ? `Your feed is saved. ${stopped.title}` : FEED_SAVED_MESSAGE;
 }
 
@@ -89,12 +90,13 @@ export async function saveFeed(_previous: ActionState, formData: FormData): Prom
   const existing = feeds?.[0] ?? null;
 
   if (existing) {
-    // A new address starts over: no ETag, never fetched, so the first-import rules apply to it.
-    // The same address saved again only clears a failure streak.
-    const update =
-      existing.url === url
-        ? { error_count: 0, last_status: null }
-        : { url, etag: null, last_fetched_at: null, last_status: null, error_count: 0 };
+    // Every save starts the feed over: no failure streak, no last status and never fetched, so a
+    // paused feed resumes, the next hourly run takes it first, and the 90 day first-import window
+    // applies (isFirstImport). A new address also drops the old ETag, which belongs to the old
+    // feed; the same address keeps it, and dedupe on rss_guid keeps stored items from coming in
+    // twice.
+    const reset = { error_count: 0, last_status: null, last_fetched_at: null };
+    const update = existing.url === url ? reset : { ...reset, url, etag: null };
     const { error } = await supabase
       .from('rss_feeds')
       .update(update)
@@ -118,7 +120,9 @@ export async function removeFeed(): Promise<ActionState> {
   const { error } = await supabase.from('rss_feeds').delete().eq('org_id', orgId);
   if (error) return actionError(SAVE_FAILED_MESSAGE);
   revalidatePath(RSS_PATH);
-  return actionSuccess('Your feed is removed. Stories already imported stay on News.');
+  // Whether those stories are on News depends on the profile being public, so say only that they
+  // are kept.
+  return actionSuccess('Your feed is removed. Stories it already imported are kept.');
 }
 
 /** Clear the failure streak of a paused feed (isFeedPaused). Reads nothing from the form. */

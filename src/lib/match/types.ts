@@ -130,6 +130,11 @@ export interface OrgCandidate {
   donor_match_eligible: boolean;
   /** 'active' | 'revoked' | 'unknown' */
   irs_status: string;
+  /**
+   * A claimed, verified profile (SPEC 5.10). It only breaks ties in the ranking (rankScored), never
+   * changes a score. Left out, it counts as false.
+   */
+  verified?: boolean;
   vector: MatchVector;
 }
 

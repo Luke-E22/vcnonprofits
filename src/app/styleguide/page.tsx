@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import tokens from '@/design/tokens.json';
 import { Container, Section } from '@/components/site';
-import { Button, NewsItem, OrgCard, Stat, Tag } from '@/components/ui';
+import { Button, NewsItem, OrgCard, SearchField, Stat, Tag } from '@/components/ui';
 import { Notice } from '@/components/form';
 import { EmptyState, Markdown, Pagination } from '@/components/content';
 import { FormDemo, QuizOptionDemo, SearchFieldDemo, TagChipsDemo } from './demos';
@@ -69,6 +69,15 @@ export default function StyleguidePage() {
               Find your match
             </Button>
             <Button disabled>Submitting</Button>
+            <Button
+              variant="secondary"
+              href="https://apps.irs.gov/app/eos/"
+              target="_blank"
+              rel="noopener"
+            >
+              Check exempt status
+              <span className="sr-only"> (opens in a new tab)</span>
+            </Button>
           </div>
           <div className="vcn-row vcn-plate vcn-on-navy mx-space-4 mb-space-4">
             <Button>Sign the letter</Button>
@@ -85,13 +94,34 @@ export default function StyleguidePage() {
               Verified
             </Tag>
             <Tag tone="alert">Revoked</Tag>
-            <TagChipsDemo />
+          </div>
+          <div className="vcn-col">
+            <h3 className="t-heading-3">Filter chips</h3>
+            <p className="t-body-sm vcn-prose text-ink-muted">
+              A Tag with onClick is a button that reports aria-pressed. The pill stays 26px tall and
+              the touch target around it is 44px. The second list draws each target as a dashed
+              outline at the narrowest card width, where the chips wrap onto several rows.
+            </p>
+            <div className="grid gap-space-6 md:grid-cols-2 md:items-start">
+              <TagChipsDemo label="Cause area" />
+              <div className="w-[var(--card-min)] max-w-full">
+                <TagChipsDemo label="Cause area, touch targets shown" showTargets />
+              </div>
+            </div>
           </div>
         </Block>
 
         <Block id="sg-search" title="SearchField">
-          <div className="vcn-col">
+          <div className="vcn-col gap-space-6">
             <SearchFieldDemo />
+            <SearchField
+              id="styleguide-search-error"
+              label="Find your organization"
+              placeholder="Name or EIN"
+              hint="Search by name or by the nine-digit EIN, then choose your organization."
+              defaultValue="Food Share"
+              error="Choose your organization from the results."
+            />
           </div>
         </Block>
 
@@ -126,6 +156,25 @@ export default function StyleguidePage() {
               featured
               href="#sg-org"
             />
+          </div>
+          <div className="vcn-col">
+            <h3 className="t-heading-3">Verified and Featured at the narrowest width</h3>
+            <p className="t-body-sm vcn-prose text-ink-muted">
+              With both status Tags the card head wraps, so the Tags move below a name that needs
+              the room. Hover keeps the gold top rule.
+            </p>
+            <div className="w-[var(--card-min)] max-w-full [&>.vcn-org]:min-w-0">
+              <OrgCard
+                name="Food Share of Ventura County"
+                city="Oxnard"
+                revenueBand="Revenue over $10M"
+                causes={['Food security', 'Human services']}
+                mission="The regional food bank, distributing food to a network of partner agencies across the county."
+                verified
+                featured
+                href="#sg-org"
+              />
+            </div>
           </div>
         </Block>
 

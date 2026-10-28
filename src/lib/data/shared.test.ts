@@ -4,7 +4,10 @@ import {
   causeKeyOf,
   compareNewsNewestFirst,
   einDigits,
+  hasPublicSource,
   hasStoryPage,
+  isPublicNews,
+  isPublicOrganization,
   isPublicSettingKey,
   isPublishedNews,
   isUuid,
@@ -12,10 +15,12 @@ import {
   normalizeSearchParams,
   orderByIds,
   pageRange,
+  placesForCityFilter,
   policyStatuses,
   revenueBandOf,
   toMatchResultOrganization,
   toNewsItemWithOrg,
+  toOrgCandidate,
   toOrganizationRef,
   uniqueUuids,
   visibleOrganization,
@@ -51,6 +56,7 @@ describe('normalizeSearchParams', () => {
       q: '',
       causes: [],
       city: null,
+      cities: null,
       verifiedOnly: false,
       size: null,
       page: 1,
@@ -73,6 +79,7 @@ describe('normalizeSearchParams', () => {
       q: 'food',
       causes: ['environment', 'youth'],
       city: 'Ojai',
+      cities: ['Ojai', 'Ojai Valley'],
       verifiedOnly: true,
       size: 'Over $10M',
       page: 1,
@@ -93,11 +100,32 @@ describe('normalizeSearchParams', () => {
   });
 });
 
+describe('placesForCityFilter', () => {
+  it('maps a city option to every place it covers', () => {
+    expect(placesForCityFilter('Thousand Oaks')).toEqual([
+      'Thousand Oaks',
+      'Newbury Park (Thousand Oaks)',
+      'Westlake Village',
+    ]);
+    expect(placesForCityFilter(' Ventura ')).toEqual(['Ventura']);
+    expect(placesForCityFilter('Unincorporated Ventura County')).toContain('Piru');
+  });
+
+  it('reads any other value as one city_normalized place, and blank as no filter', () => {
+    expect(placesForCityFilter('Ojai Valley')).toEqual(['Ojai Valley']);
+    expect(placesForCityFilter('Piru')).toEqual(['Piru']);
+    expect(placesForCityFilter('  ')).toBeNull();
+    expect(placesForCityFilter(null)).toBeNull();
+    expect(placesForCityFilter(undefined)).toBeNull();
+  });
+});
+
 describe('normalizeNewsParams and pageRange', () => {
   it('applies the defaults and caps', () => {
     expect(normalizeNewsParams({})).toEqual({
       category: null,
       city: null,
+      cities: null,
       coalitionOnly: false,
       page: 1,
       perPage: NEWS_PAGE_SIZE,
@@ -106,6 +134,7 @@ describe('normalizeNewsParams and pageRange', () => {
       'Coalition',
     );
     expect(normalizeNewsParams({ perPage: 999 }).perPage).toBe(NEWS_MAX_PAGE_SIZE);
+    expect(normalizeNewsParams({ city: 'Ojai' }).cities).toEqual(['Ojai', 'Ojai Valley']);
   });
 
   it('turns a page into a PostgREST range', () => {
@@ -139,6 +168,28 @@ describe('news predicates', () => {
     expect(hasStoryPage({ source: 'rss', external: true, slug: 'a' })).toBe(false);
     expect(hasStoryPage({ source: 'member', external: true, slug: 'a' })).toBe(false);
     expect(hasStoryPage({ source: 'member', external: false, slug: null })).toBe(false);
+  });
+
+  it('hasPublicSource keeps coalition items and items whose organization is public', () => {
+    const org = { name: 'A', slug: 'a', city_normalized: null };
+    expect(hasPublicSource({ source: 'coalition', organization: null })).toBe(true);
+    expect(hasPublicSource({ source: 'member', organization: org })).toBe(true);
+    expect(hasPublicSource({ source: 'member', organization: null })).toBe(false);
+    expect(hasPublicSource({ source: 'rss', organization: null })).toBe(false);
+  });
+
+  it('isPublicNews also leaves out a story an admin moderated, whatever its status', () => {
+    const org = { name: 'A', slug: 'a', city_normalized: null };
+    const story = {
+      ...makeNewsItem({ id: 'a', headline: 'a', published_at: '2026-10-01T00:00:00Z' }),
+      organization: org,
+    };
+    expect(isPublicNews(story, now)).toBe(true);
+    expect(isPublicNews({ ...story, moderated: true }, now)).toBe(false);
+    expect(isPublicNews({ ...story, organization: null }, now)).toBe(false);
+    expect(isPublicNews({ ...story, source: 'coalition', organization: null }, now)).toBe(true);
+    expect(isPublicNews({ ...story, status: 'hidden' }, now)).toBe(false);
+    expect(isPublicNews({ ...story, published_at: '2026-11-01T00:00:00Z' }, now)).toBe(false);
   });
 
   it('compareNewsNewestFirst orders by published_at, then created_at, then id', () => {
@@ -191,6 +242,31 @@ describe('row shaping', () => {
     expect(visibleOrganization(null)).toBeNull();
   });
 
+  it('visibleOrganization and isPublicOrganization leave out a row an admin hid or merged', () => {
+    const active = makeOrganization({ ein: '123456789', slug: 'a', name: 'A' });
+    expect(isPublicOrganization(active)).toBe(true);
+    expect(isPublicOrganization({ ...active, admin_hidden: true })).toBe(false);
+    expect(visibleOrganization({ ...active, admin_hidden: true, verified: true })).toBeNull();
+    expect(
+      visibleOrganization({
+        ...active,
+        admin_hidden: true,
+        merged_into: '22222222-2222-4222-8222-222222222222',
+      }),
+    ).toBeNull();
+  });
+
+  it('toOrgCandidate reads verified from the row unless the caller passes it', () => {
+    const org = makeOrganization({ ein: '123456789', slug: 'a', name: 'A', verified: true });
+    expect(toOrgCandidate(org, false).verified).toBe(true);
+    expect(toOrgCandidate({ ...org, verified: false }, false).verified).toBe(false);
+    expect(toOrgCandidate(org, false, false).verified).toBe(false);
+    // A match_candidates row carries no verified column.
+    const candidateRow = { ...org, verified: undefined };
+    expect(toOrgCandidate(candidateRow, true).verified).toBe(false);
+    expect(toOrgCandidate(candidateRow, true, true).verified).toBe(true);
+  });
+
   it('toMatchResultOrganization keeps the card columns and what Why this matched needs', () => {
     const org = makeOrganization({
       ein: '123456789',
@@ -211,12 +287,14 @@ describe('row shaping', () => {
       mission: null,
       verified: false,
       featured: false,
+      updated_at: '2026-10-01T00:00:00Z',
       match_vector: { 'cause.youth': 1 },
       countywide: true,
       cities_served: ['Ojai'],
       founding_partner: false,
       donor_match_eligible: true,
       irs_status: 'active',
+      revenue_source: 'irs_bmf',
     });
   });
 });

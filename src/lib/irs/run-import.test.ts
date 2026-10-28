@@ -6,7 +6,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CITIES } from '@/data/cities';
 import { FOUNDING_PARTNER_VECTORS, seedVectorFromNtee } from '@/lib/match/vectors';
 import type { Database } from '@/lib/supabase/database.types';
-import type { Organization } from '@/lib/supabase/types';
+import {
+  ADMIN_ONLY_NEWS_COLUMNS,
+  ADMIN_ONLY_ORGANIZATION_COLUMNS,
+  type Organization,
+} from '@/lib/supabase/types';
 import { BMF_FILE_NAME } from './download';
 import { BMF_COLUMNS, type BmfRow } from './parse-bmf';
 import {
@@ -170,6 +174,7 @@ const ZERO_COUNTS = {
 
 /** Every organizations column, as database.types.ts declares the Row. */
 const ROW_COLUMNS = [
+  'admin_hidden',
   'cause_areas',
   'cities_served',
   'city',
@@ -190,6 +195,7 @@ const ROW_COLUMNS = [
   'irs_status',
   'logo_path',
   'match_vector',
+  'merged_into',
   'mission',
   'name',
   'ntee_code',
@@ -305,6 +311,8 @@ describe('runImport', () => {
     expect(learning.verified).toBe(false);
     expect(learning.featured).toBe(false);
     expect(learning.cities_served).toEqual([]);
+    expect(learning.admin_hidden).toBe(false);
+    expect(learning.merged_into).toBeNull();
 
     const newWest = store.get(NEW_WEST) as Organization;
     expect(newWest.slug).toBe('new-west-symphony-association-thousand-oaks');
@@ -319,6 +327,8 @@ describe('runImport', () => {
     expect(newWest.source).toBe('manual');
     expect(newWest.revenue_amount).toBe(1_916_153);
     expect(newWest.revenue_tax_period).toBe('202412');
+    expect(newWest.admin_hidden).toBe(false);
+    expect(newWest.merged_into).toBeNull();
 
     const startupVentura = store.get(STARTUP_VENTURA) as Organization;
     expect(startupVentura.slug).toBe('startup-ventura-ventura');
@@ -553,6 +563,67 @@ describe('runImport', () => {
     const listed = await store.listIrsOrganizations();
     expect(listed.some((row) => row.ein === NEW_WEST)).toBe(false);
     expect(listed.some((row) => row.ein === STARTUP_VENTURA)).toBe(false);
+  });
+
+  it('keeps an admin hide and a merge through every refresh and never sends the admin-only columns', async () => {
+    const store = new FakeImportStore(() => NOW);
+    await run(ALL_ROWS, store);
+    const target = store.get('111111234') as Organization;
+    // A merge: the source is hidden and points at the organization it was merged into.
+    store.organizations.set('222221234', {
+      ...(store.get('222221234') as Organization),
+      admin_hidden: true,
+      merged_into: target.id,
+    });
+    // A plain hide.
+    store.organizations.set('100000001', {
+      ...(store.get('100000001') as Organization),
+      admin_hidden: true,
+    });
+    // A merge whose source the next file no longer lists.
+    store.organizations.set('333331234', {
+      ...(store.get('333331234') as Organization),
+      admin_hidden: true,
+      merged_into: target.id,
+    });
+
+    const refreshed: object[] = [];
+    const updateRefreshFields = store.updateRefreshFields.bind(store);
+    store.updateRefreshFields = async (rows) => {
+      refreshed.push(...rows);
+      return updateRefreshFields(rows);
+    };
+    const later = new Date('2026-11-27T12:00:00.000Z');
+    const renamed = bmf({ ...ROWS.learning, NAME: 'OXNARD LEARNING CENTER INC' });
+    const rows = ALL_ROWS.map((row) => (row.EIN === '100000001' ? renamed : row)).filter(
+      (row) => row.EIN !== '333331234',
+    );
+    const result = await run(rows, store, { mode: 'refresh', now: later });
+
+    expect(refreshed).toHaveLength(9);
+    const adminOnly: string[] = [...ADMIN_ONLY_ORGANIZATION_COLUMNS, ...ADMIN_ONLY_NEWS_COLUMNS];
+    for (const row of refreshed) {
+      for (const column of adminOnly) expect(row, column).not.toHaveProperty(column);
+    }
+    const merged = store.get('222221234') as Organization;
+    expect(merged.admin_hidden).toBe(true);
+    expect(merged.merged_into).toBe(target.id);
+    // The IRS still lists it, so its status stays active; the hide, not the status, keeps it off the site.
+    expect(merged.irs_status).toBe('active');
+    expect(merged.irs_last_seen_at).toBe(later.toISOString());
+    const hidden = store.get('100000001') as Organization;
+    expect(hidden.admin_hidden).toBe(true);
+    expect(hidden.merged_into).toBeNull();
+    expect(hidden.name).toBe('Oxnard Learning Center Inc');
+    expect(store.get('111111234')?.admin_hidden).toBe(false);
+    // A hidden, merged organization that left the file is marked unknown as before, and the
+    // absent-from-file check leaves its hide and its merge target as the admin set them.
+    expect(result.counts.dropped).toBe(1);
+    expect(store.get('333331234')).toMatchObject({
+      irs_status: 'unknown',
+      admin_hidden: true,
+      merged_into: target.id,
+    });
   });
 
   it('refreshes a founding partner that seed.sql inserted without touching its source or flags', async () => {
@@ -834,6 +905,8 @@ describe('runImport', () => {
       expect(row.search_tsv).toBeNull();
       expect(row.claimed_by).toBeNull();
       expect(row.mission).toBeNull();
+      expect(row.admin_hidden).toBe(false);
+      expect(row.merged_into).toBeNull();
     }
     const newWest = organizations.find((row) => row.ein === NEW_WEST) as Organization;
     expect(newWest.founding_partner).toBe(true);
@@ -991,6 +1064,19 @@ describe('refreshUpdateFor', () => {
     revenue_source: 'irs_bmf',
     revenue_tax_period: '202312',
   };
+
+  it('never carries an admin-only column', () => {
+    const shapes = [
+      { source: 'irs_bmf', revenue_source: 'irs_bmf', revenue_tax_period: null },
+      { source: 'manual', revenue_source: 'propublica', revenue_tax_period: '202412' },
+    ];
+    for (const current of shapes) {
+      const keys = Object.keys(refreshUpdateFor(current, full));
+      for (const column of ['admin_hidden', 'merged_into', 'moderated']) {
+        expect(keys).not.toContain(column);
+      }
+    }
+  });
 
   it('sends every column for a plain IRS row', () => {
     expect(

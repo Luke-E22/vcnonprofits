@@ -1,19 +1,19 @@
 // Whose name a News story goes out under (SPEC 5.6, 12). A coalition announcement is the
-// coalition's own. A member story or an imported RSS item goes out under its organization, and
-// only while the public can see that organization: row level security hides a profile whose IRS
-// status is not active, so its stories come back with org_id set and no organization. Those are
-// left out of the feed, the RSS output and the story pages, never shown under the coalition's name.
+// coalition's own. A member story or an imported RSS item goes out under its organization.
+//
+// Which stories the public may see is the data layer's rule, not this file's: every public News
+// read leaves out a story an admin moderated, and a member or imported story whose organization
+// the public cannot see (an IRS status that is not active, or an admin hide or merge). This only
+// names the source, the way newsToItemProps does on the cards, and never falls back to the
+// coalition's name for a story that is not the coalition's.
 
+import { site } from '@/config/site';
 import type { NewsItemWithOrg } from '@/lib/data/types';
 
 type SourceFields = Pick<NewsItemWithOrg, 'source' | 'organization'>;
 
-/** True for a coalition item, or a story whose organization the public can see. */
-export function hasVisibleSource(item: SourceFields): boolean {
-  return item.source === 'coalition' || item.organization !== null;
-}
-
-/** The stories that can be shown under their own source, in the order given. */
-export function withVisibleSource<T extends SourceFields>(items: readonly T[]): T[] {
-  return items.filter(hasVisibleSource);
+/** The coalition's name for its own announcements, else the organization's, else null. */
+export function newsSourceName(item: SourceFields): string | null {
+  if (item.source === 'coalition') return site.name;
+  return item.organization?.name ?? null;
 }

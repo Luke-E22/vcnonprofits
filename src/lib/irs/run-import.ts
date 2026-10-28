@@ -14,7 +14,9 @@
 // so mission, description, website, donate_url, logo, cause_areas, match_vector, cities_served,
 // countywide, verified, featured, founding partner flags and the slug are never overwritten. A row
 // whose source is 'manual' (the founding partners from seed.sql) keeps that source too, so it never
-// joins the absent-from-file check.
+// joins the absent-from-file check. An admin hide or merge (admin_hidden, merged_into, the
+// 20261028000100 migration) is never written by a refresh, so it outlives every run; the
+// absent-from-file check may still mark a hidden row unknown, which the public never sees.
 //
 // Safety: a file that parses but yields far fewer county rows than the last one (a truncated
 // download, a reorganized extract, a ZIP list edit) is refused before anything is written, so one
@@ -499,6 +501,9 @@ export function seedRowFrom(
     countywide: false,
     source: org.source,
     irs_last_seen_at: org.irs_last_seen_at,
+    // Admin-only columns, at their table defaults: a first insert is never hidden or merged.
+    admin_hidden: false,
+    merged_into: null,
   };
 }
 
@@ -522,6 +527,8 @@ export function applyFoundingPartner(row: OrganizationSeedRow): OrganizationSeed
     cities_served: [...CITIES],
     countywide: true,
     source: 'manual',
+    admin_hidden: false,
+    merged_into: null,
   };
 }
 
@@ -580,6 +587,8 @@ export function completeOrganizationRow(
     countywide: insert.countywide ?? false,
     source: insert.source ?? 'irs_bmf',
     irs_last_seen_at: insert.irs_last_seen_at ?? null,
+    admin_hidden: insert.admin_hidden ?? false,
+    merged_into: insert.merged_into ?? null,
     search_tsv: null,
     created_at: insert.created_at ?? timestamp,
     updated_at: insert.updated_at ?? timestamp,

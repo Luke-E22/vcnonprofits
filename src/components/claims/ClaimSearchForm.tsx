@@ -1,7 +1,4 @@
-'use client';
-
 import Form from 'next/form';
-import { useState } from 'react';
 
 import { Button, SearchField } from '@/components/ui';
 
@@ -11,11 +8,11 @@ export interface ClaimSearchFormProps {
 }
 
 /**
- * The organization search on /claim: a GET form to /claim?q=. SearchField has no name prop, so a
- * hidden input carries the typed value as q.
+ * The organization search on /claim: a GET form to /claim?q=. The search box itself submits as q,
+ * so the search works before the page hydrates and without JavaScript. The page keys this form by
+ * the query, so Back and Forward show the query the results are for.
  */
 export function ClaimSearchForm({ defaultQuery }: ClaimSearchFormProps) {
-  const [query, setQuery] = useState(defaultQuery);
   return (
     <Form
       action="/claim"
@@ -25,13 +22,12 @@ export function ClaimSearchForm({ defaultQuery }: ClaimSearchFormProps) {
     >
       <SearchField
         id="claim-search"
+        name="q"
         label="Find your organization"
         hint="Search by name, or by EIN with or without the dash."
         placeholder="Organization name or EIN"
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
+        defaultValue={defaultQuery}
       />
-      <input type="hidden" name="q" value={query} />
       <div className="vcn-form-actions">
         <Button type="submit" variant="secondary">
           Search

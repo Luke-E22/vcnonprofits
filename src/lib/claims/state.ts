@@ -7,11 +7,25 @@ import type { ClaimMethod, ClaimStatus, Organization, ProfileRole } from '@/lib/
 import { emailDomain, registrableDomain, websiteDomain } from './domain';
 import { DISPUTE_NOTE } from './validate';
 
-/** The organization fields the claim flow reads. */
+/**
+ * The organization fields the claim flow reads. admin_hidden is optional so a read that leaves it
+ * out (the public reads already drop hidden rows) still fits; isHiddenFromClaims treats it as
+ * shown.
+ */
 export type ClaimOrganization = Pick<
   Organization,
   'id' | 'slug' | 'name' | 'ein' | 'city_normalized' | 'website' | 'claimed_by' | 'verified'
->;
+> &
+  Partial<Pick<Organization, 'admin_hidden'>>;
+
+/**
+ * True when an admin has hidden the organization or merged it into another (admin_hidden). Its
+ * profile is not public, and no claim on it goes ahead: not from the claim page, not by email
+ * domain, not from the admin queue.
+ */
+export function isHiddenFromClaims(org: Pick<ClaimOrganization, 'admin_hidden'>): boolean {
+  return org.admin_hidden === true;
+}
 
 /** One of the viewer's own claims on this organization. */
 export interface ViewerClaim {

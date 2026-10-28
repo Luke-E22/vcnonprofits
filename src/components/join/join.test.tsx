@@ -9,7 +9,7 @@ vi.mock('@/app/join/actions', () => ({
 }));
 
 import { startCheckout } from '@/app/join/actions';
-import { checkoutErrorState, ORG_REQUIRED } from '@/app/join/_lib/messages';
+import { ALREADY_FEATURED, checkoutErrorState, ORG_REQUIRED } from '@/app/join/_lib/messages';
 import type { OrgPick } from '@/lib/data/types';
 import type { DisplayPrice } from '@/lib/stripe/prices';
 import { formatPrice, PAID_TIERS, TIERS, type PriceKey } from '@/lib/stripe/tiers';
@@ -364,25 +364,42 @@ describe('OrgPicker', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it('shows an error under the list, linked to the list and to the search box', () => {
+  it('shows an error once, under the search box, linked to the search box and to the list', () => {
     render(<OrgPicker initial={FOOD_BANK} error="Choose your organization." idPrefix="t" />);
+    expect(screen.getAllByText('Choose your organization.')).toHaveLength(1);
     const error = screen.getByText('Choose your organization.').closest('p');
-    expect(error).toHaveAttribute('id', 't-error');
+    expect(error).toHaveAttribute('id', 't-search-error');
     expect(error).toHaveClass('vcn-form-error');
-    expect(screen.getByRole('radiogroup')).toHaveAttribute('aria-invalid', 'true');
-    expect(screen.getByRole('radiogroup')).toHaveAttribute('aria-describedby', 't-error');
     const search = screen.getByLabelText('Find your organization');
-    expect(search).toHaveAttribute('aria-describedby', 't-search-hint t-error');
+    expect(search.closest('.vcn-field')).toContainElement(error);
+    expect(search).toHaveAttribute('aria-describedby', 't-search-hint t-search-error');
     expect(search).toHaveAttribute('aria-invalid', 'true');
     expect(search).toHaveAccessibleDescription(/Choose your organization\./);
+    const group = screen.getByRole('radiogroup');
+    expect(group).toHaveAttribute('aria-invalid', 'true');
+    expect(group).toHaveAttribute('aria-describedby', 't-search-error');
+    expect(group).toHaveAccessibleDescription('Choose your organization.');
   });
 
-  it('unlinks the error from the search box once it is gone', () => {
-    const { rerender } = render(<OrgPicker error="Choose your organization." idPrefix="t" />);
-    rerender(<OrgPicker error={null} idPrefix="t" />);
+  it('shows the error with no organization listed', () => {
+    render(<OrgPicker error="Choose your organization." idPrefix="t" />);
+    expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Choose your organization.')).toHaveLength(1);
+    expect(screen.getByLabelText('Find your organization')).toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('unlinks the error from the search box and the list once it is gone', () => {
+    const { rerender } = render(
+      <OrgPicker initial={FOOD_BANK} error="Choose your organization." idPrefix="t" />,
+    );
+    rerender(<OrgPicker initial={FOOD_BANK} error={null} idPrefix="t" />);
+    expect(screen.queryByText('Choose your organization.')).not.toBeInTheDocument();
     const search = screen.getByLabelText('Find your organization');
     expect(search).toHaveAttribute('aria-describedby', 't-search-hint');
     expect(search).not.toHaveAttribute('aria-invalid');
+    const group = screen.getByRole('radiogroup');
+    expect(group).not.toHaveAttribute('aria-describedby');
+    expect(group).not.toHaveAttribute('aria-invalid');
   });
 
   it('describes an organization without a city', () => {
@@ -406,7 +423,7 @@ describe('JoinStartForm', () => {
     const search = screen.getByLabelText('Find your organization');
     await waitFor(() => expect(search).toHaveFocus());
     expect(search).toHaveAttribute('aria-invalid', 'true');
-    expect(search.getAttribute('aria-describedby')?.split(' ')).toContain('join-org-error');
+    expect(search.getAttribute('aria-describedby')?.split(' ')).toContain('join-org-search-error');
     expect(search).toHaveAccessibleDescription(new RegExp(ORG_REQUIRED.replace('.', '\\.')));
   });
 
@@ -423,6 +440,39 @@ describe('JoinStartForm', () => {
     await user.click(button);
     await waitFor(() => expect(startCheckout).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(search).toHaveFocus());
+  });
+
+  it('shows the Notice for an organization that is Featured already next to the button', async () => {
+    vi.mocked(startCheckout).mockResolvedValueOnce(
+      checkoutErrorState('already_featured', {
+        values: { orgId: FOOD_BANK.id, featured: true },
+      }),
+    );
+    const user = userEvent.setup();
+    render(
+      <JoinStartForm
+        tier="monthly"
+        initialOrganization={FOOD_BANK}
+        featuredPriceText="$123.45 a year"
+      />,
+    );
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Add Featured placement in Donor Match' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Continue to payment' }));
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent(ALREADY_FEATURED);
+    expect(status).toHaveTextContent('Clear the Featured box to continue with your plan alone.');
+    expect(status).toHaveClass('vcn-notice-gold');
+    // Placement: the JoinNotice wrapper sits directly before the row that holds the button.
+    expect(status.parentElement?.nextElementSibling).toContainElement(
+      screen.getByRole('button', { name: 'Continue to payment' }),
+    );
+    expect(
+      screen.getByRole('checkbox', { name: 'Add Featured placement in Donor Match' }),
+    ).toBeChecked();
+    expect(screen.queryByRole('heading', { name: 'Featured waitlist' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Find your organization')).not.toHaveAttribute('aria-invalid');
   });
 
   it('shows the Featured checkbox only when the Featured price exists', () => {

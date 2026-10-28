@@ -1,10 +1,12 @@
 // The site-wide RSS output (SPEC 5.6, 9): News rows from the data layer as an RSS 2.0 document.
 // Member and coalition stories link to their page on this site; RSS imports link to the member's
-// own site, as they do in the feed on /news. A story whose organization the public cannot see is
-// left out (src/components/news/source.ts), never credited to the coalition.
+// own site, as they do in the feed on /news. The rows come from a public News read, which already
+// leaves out a moderated story and a member or imported story whose organization the public cannot
+// see, and an item is credited to the coalition only when it is the coalition's own
+// (src/components/news/source.ts).
 
 import { newsHref } from '@/components/news/filters';
-import { withVisibleSource } from '@/components/news/source';
+import { newsSourceName } from '@/components/news/source';
 import { site } from '@/config/site';
 import type { NewsCategory } from '@/data/cause-areas';
 import { hasStoryPage } from '@/lib/data/shared';
@@ -47,7 +49,7 @@ export function newsToRssItem(item: NewsItemWithOrg, base: string): RssItem {
     pubDate: validDate(item.published_at),
     description: excerpt ? escapeHtml(excerpt) : null,
     category: item.category,
-    creator: item.organization?.name ?? (item.source === 'coalition' ? site.name : null),
+    creator: newsSourceName(item),
   };
 }
 
@@ -76,8 +78,7 @@ export function newsFeedXml({
   base = siteBase(),
   now = new Date(),
 }: NewsFeedInput) {
-  const shown = withVisibleSource(items);
-  const newest = shown
+  const newest = items
     .map((item) => validDate(item.published_at))
     .filter((date): date is Date => date !== null)
     .reduce<Date | null>((latest, date) => (!latest || date > latest ? date : latest), null);
@@ -90,6 +91,6 @@ export function newsFeedXml({
       lastBuildDate: newest ?? now,
       selfUrl: feedUrl(base, category),
     },
-    shown.map((item) => newsToRssItem(item, base)),
+    items.map((item) => newsToRssItem(item, base)),
   );
 }

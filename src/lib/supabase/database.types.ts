@@ -177,6 +177,9 @@ export type Database = {
           featured: boolean;
           headline: string;
           id: string;
+          // Not null default false in the 20261028000100 migration. Optional here until every
+          // NewsItem row builder in the News, home and data tests sets it; then drop the ?.
+          moderated?: boolean;
           org_id: string | null;
           published_at: string | null;
           rss_guid: string | null;
@@ -195,6 +198,7 @@ export type Database = {
           featured?: boolean;
           headline: string;
           id?: string;
+          moderated?: boolean;
           org_id?: string | null;
           published_at?: string | null;
           rss_guid?: string | null;
@@ -213,6 +217,7 @@ export type Database = {
           featured?: boolean;
           headline?: string;
           id?: string;
+          moderated?: boolean;
           org_id?: string | null;
           published_at?: string | null;
           rss_guid?: string | null;
@@ -298,6 +303,7 @@ export type Database = {
       };
       organizations: {
         Row: {
+          admin_hidden: boolean;
           cause_areas: string[];
           cities_served: string[];
           city: string | null;
@@ -318,6 +324,7 @@ export type Database = {
           irs_status: string;
           logo_path: string | null;
           match_vector: Json | null;
+          merged_into: string | null;
           mission: string | null;
           name: string;
           ntee_code: string | null;
@@ -345,6 +352,7 @@ export type Database = {
           zip: string | null;
         };
         Insert: {
+          admin_hidden?: boolean;
           cause_areas?: string[];
           cities_served?: string[];
           city?: string | null;
@@ -365,6 +373,7 @@ export type Database = {
           irs_status?: string;
           logo_path?: string | null;
           match_vector?: Json | null;
+          merged_into?: string | null;
           mission?: string | null;
           name: string;
           ntee_code?: string | null;
@@ -391,6 +400,7 @@ export type Database = {
           zip?: string | null;
         };
         Update: {
+          admin_hidden?: boolean;
           cause_areas?: string[];
           cities_served?: string[];
           city?: string | null;
@@ -411,6 +421,7 @@ export type Database = {
           irs_status?: string;
           logo_path?: string | null;
           match_vector?: Json | null;
+          merged_into?: string | null;
           mission?: string | null;
           name?: string;
           ntee_code?: string | null;
@@ -441,6 +452,13 @@ export type Database = {
             columns: ['claimed_by'];
             isOneToOne: false;
             referencedRelation: 'profiles';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'organizations_merged_into_fkey';
+            columns: ['merged_into'];
+            isOneToOne: false;
+            referencedRelation: 'organizations';
             referencedColumns: ['id'];
           },
         ];
@@ -535,6 +553,9 @@ export type Database = {
           id: string;
           question_bank_version: number;
           result_org_ids: string[];
+          // Added by the 20261028000100 migration. Optional here until every QuizResult row
+          // builder in the Donor Match tests sets it; then drop the ?.
+          shown_count?: number | null;
           updated_at: string;
         };
         Insert: {
@@ -546,6 +567,7 @@ export type Database = {
           id?: string;
           question_bank_version: number;
           result_org_ids?: string[];
+          shown_count?: number | null;
           updated_at?: string;
         };
         Update: {
@@ -557,6 +579,7 @@ export type Database = {
           id?: string;
           question_bank_version?: number;
           result_org_ids?: string[];
+          shown_count?: number | null;
           updated_at?: string;
         };
         Relationships: [];
@@ -731,6 +754,7 @@ export type Database = {
       organization_by_slug: {
         Args: { slug: string };
         Returns: {
+          admin_hidden: boolean;
           cause_areas: string[];
           cities_served: string[];
           city: string | null;
@@ -751,6 +775,7 @@ export type Database = {
           irs_status: string;
           logo_path: string | null;
           match_vector: Json | null;
+          merged_into: string | null;
           mission: string | null;
           name: string;
           ntee_code: string | null;
@@ -786,11 +811,14 @@ export type Database = {
         Args: Record<PropertyKey, never>;
         Returns: number;
       };
+      // cities (20261028000100) takes every place a city option covers; a row in city or in any of
+      // cities matches. Admin-hidden organizations never come back.
       search_organizations: {
         Args: {
           q?: string;
           causes?: string[];
           city?: string;
+          cities?: string[];
           verified_only?: boolean;
           size?: string;
           page?: number;
@@ -806,6 +834,7 @@ export type Database = {
           mission: string | null;
           verified: boolean;
           featured: boolean;
+          updated_at: string;
           total_count: number;
         }[];
       };

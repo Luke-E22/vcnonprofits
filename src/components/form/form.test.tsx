@@ -7,6 +7,9 @@ import { useFormStatus } from 'react-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CheckboxField,
+  describedBy,
+  FieldError,
+  FieldHint,
   Fieldset,
   FileField,
   FormMessage,
@@ -15,6 +18,7 @@ import {
   SubmitButton,
   TextArea,
   TextField,
+  type TextFieldProps,
 } from '@/components/form';
 
 // useFormStatus only reports pending inside a running form action, so the tests set it directly.
@@ -72,6 +76,69 @@ describe('TextField', () => {
       'aria-describedby',
       'city-note city-hint',
     );
+  });
+});
+
+describe('TextField types', () => {
+  it('renders every input type a form in the site needs', () => {
+    const types: Array<NonNullable<TextFieldProps['type']>> = [
+      'datetime-local',
+      'date',
+      'number',
+      'url',
+      'email',
+      'tel',
+      'search',
+    ];
+    render(
+      <>
+        {types.map((type) => (
+          <TextField key={type} id={`field-${type}`} label={`Field ${type}`} type={type} />
+        ))}
+      </>,
+    );
+    for (const type of types) {
+      expect(screen.getByLabelText(`Field ${type}`)).toHaveAttribute('type', type);
+    }
+  });
+
+  it('takes a datetime-local value for a scheduled post', () => {
+    render(
+      <TextField
+        id="schedule_at"
+        label="Publish at"
+        type="datetime-local"
+        defaultValue="2026-11-02T09:00"
+        hint="Pacific time."
+      />,
+    );
+    const input = screen.getByLabelText('Publish at');
+    expect(input).toHaveValue('2026-11-02T09:00');
+    expect(input).toHaveAccessibleDescription('Pacific time.');
+  });
+});
+
+describe('field helpers', () => {
+  it('exports describedBy, which joins the ids it is given and skips empty ones', () => {
+    expect(describedBy('a-hint', false, null, undefined, '', 'a-error')).toBe('a-hint a-error');
+    expect(describedBy(false, undefined)).toBeUndefined();
+  });
+
+  it('exports FieldHint and FieldError for a custom control', () => {
+    render(
+      <div>
+        <input aria-label="Schedule" aria-describedby={describedBy('s-hint', 's-error')} />
+        <FieldHint id="s-hint">Pacific time.</FieldHint>
+        <FieldError id="s-error">Choose a time in the future.</FieldError>
+      </div>,
+    );
+    expect(screen.getByRole('textbox', { name: 'Schedule' })).toHaveAccessibleDescription(
+      'Pacific time. Choose a time in the future.',
+    );
+    expect(screen.getByText('Pacific time.')).toHaveClass('vcn-form-hint');
+    const error = screen.getByText('Choose a time in the future.').closest('p');
+    expect(error).toHaveClass('vcn-form-error');
+    expect(error?.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
   });
 });
 
@@ -155,6 +222,57 @@ describe('Fieldset', () => {
   });
 });
 
+describe('Fieldset error', () => {
+  it('shows the error under the legend and describes the group by its hint and error', () => {
+    render(
+      <Fieldset
+        id="cause_areas"
+        legend="Cause areas"
+        hint="Choose up to five."
+        error="Choose five or fewer."
+      >
+        <CheckboxField id="cause-arts" name="cause_areas" value="arts_culture" label="Arts" />
+      </Fieldset>,
+    );
+    const group = screen.getByRole('group', { name: 'Cause areas' });
+    expect(group).toHaveAttribute('id', 'cause_areas');
+    expect(group).toHaveAttribute('aria-describedby', 'cause_areas-hint cause_areas-error');
+    expect(group).toHaveAccessibleDescription('Choose up to five. Choose five or fewer.');
+    const error = screen.getByText('Choose five or fewer.').closest('p');
+    expect(error).toHaveAttribute('id', 'cause_areas-error');
+    expect(error).toHaveClass('vcn-form-error');
+    // Legend, hint, error, then the fields.
+    const children = Array.from(group.children);
+    expect(children[0]?.tagName).toBe('LEGEND');
+    expect(children[1]).toHaveClass('vcn-form-hint');
+    expect(children[2]).toBe(error);
+    expect(children[3]).toHaveClass('vcn-form-fieldset-body');
+  });
+
+  it('links an error without a hint, with a generated id when none is given', () => {
+    render(
+      <Fieldset legend="Cities served" error="Choose at least one city.">
+        <CheckboxField id="city-ojai" name="cities" value="ojai" label="Ojai" />
+      </Fieldset>,
+    );
+    const group = screen.getByRole('group', { name: 'Cities served' });
+    expect(group).not.toHaveAttribute('id');
+    expect(group).toHaveAccessibleDescription('Choose at least one city.');
+    const describedById = group.getAttribute('aria-describedby') ?? '';
+    expect(describedById).toMatch(/-error$/);
+    expect(document.getElementById(describedById)).toHaveTextContent('Choose at least one city.');
+  });
+
+  it('describes nothing when there is no hint or error', () => {
+    render(
+      <Fieldset legend="Flags" error={null}>
+        <CheckboxField id="flag-countywide" name="countywide" label="Countywide" />
+      </Fieldset>,
+    );
+    expect(screen.getByRole('group', { name: 'Flags' })).not.toHaveAttribute('aria-describedby');
+  });
+});
+
 describe('Notice', () => {
   it('uses role alert for the alert tone only and role status for the rest', () => {
     render(
@@ -224,6 +342,18 @@ describe('SubmitButton', () => {
     expect(button).not.toBeDisabled();
     await userEvent.click(button);
     expect(onClick).not.toHaveBeenCalled();
+  });
+});
+
+describe('SubmitButton props', () => {
+  it('is a button, so it refuses the link-only target', () => {
+    render(
+      <form>
+        {/* @ts-expect-error target belongs to a Button with href, which a submit control never has. */}
+        <SubmitButton target="_blank">Save profile</SubmitButton>
+      </form>,
+    );
+    expect(screen.getByRole('button', { name: 'Save profile' })).toHaveAttribute('type', 'submit');
   });
 });
 

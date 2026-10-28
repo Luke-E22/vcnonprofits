@@ -77,9 +77,10 @@ export function prospectRow(org: ProspectSource): CsvValue[] {
 }
 
 /**
- * Every organization with verified false, by EIN, a page at a time. Only active organizations are
- * listed: a revoked, dropped or merged organization has no public profile, so its profile and
- * claim links would not open.
+ * Every organization with verified false, by EIN, a page at a time. Only public organizations are
+ * listed (active and not hidden by an admin, as isPublicOrganization says): a revoked, dropped,
+ * hidden or merged organization has no public profile, so its profile and claim links would not
+ * open.
  */
 export async function readProspectPage(
   admin: AdminSupabaseClient,
@@ -91,6 +92,7 @@ export async function readProspectPage(
     .select(PROSPECT_SELECT)
     .eq('verified', false)
     .eq('irs_status', 'active')
+    .eq('admin_hidden', false)
     .order('ein', { ascending: true })
     .range(from, from + EXPORT_PAGE_SIZE - 1);
   if (error)

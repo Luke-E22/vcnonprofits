@@ -47,6 +47,17 @@ describe('terms page', () => {
     }
   });
 
+  it('says where listings come from without claiming every county nonprofit is listed', () => {
+    render(<TermsPage />);
+    const section = screen.getByRole('region', { name: 'What the site does' });
+    expect(section).toHaveTextContent(
+      "The site lists nonprofits across Ventura County, drawn from public IRS records, and links to an organization's own website and donate page when its profile has them. It never processes donations.",
+    );
+    expect(section.textContent).not.toMatch(/the county.s nonprofits|every nonprofit/i);
+    // Most IRS-seeded profiles carry no website or donate page, so the link is never promised.
+    expect(section.textContent).not.toMatch(/each organization.s own/i);
+  });
+
   it('makes no deductibility or tax status claim', () => {
     render(<TermsPage />);
     const text = (document.body.textContent ?? '').toLowerCase();

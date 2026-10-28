@@ -4,10 +4,29 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { Button, NewsItem, OrgCard, QuizOption, SearchField, Stat, Tag } from '@/components/ui';
 
 // Vitest runs without globals, so Testing Library cannot register its own cleanup.
 afterEach(cleanup);
+
+// Vitest loads no CSS, so the rules the components rely on are read from ui.css as text.
+const UI_CSS = readFileSync(path.resolve(__dirname, 'ui.css'), 'utf8');
+
+/** The declarations of the first rule whose selector list is exactly this selector. */
+function cssRule(selector: string): Record<string, string> {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, (char) => `\\${char}`);
+  const match = new RegExp(`(?:^|\\n|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(UI_CSS);
+  if (!match) throw new Error(`No rule for ${selector} in ui.css`);
+  const declarations: Record<string, string> = {};
+  for (const line of (match[1] ?? '').split(';')) {
+    const colon = line.indexOf(':');
+    if (colon === -1) continue;
+    declarations[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
+  }
+  return declarations;
+}
 
 describe('Button', () => {
   it('renders an anchor when href is given', () => {
@@ -54,6 +73,8 @@ describe('Button', () => {
   });
 });
 
+// The Button link tests (target, rel and next/link) are in Button.test.tsx, which mocks next/link.
+
 describe('Tag', () => {
   it('renders a span by default', () => {
     render(<Tag tone="gold">Featured</Tag>);
@@ -76,6 +97,48 @@ describe('Tag', () => {
   });
 });
 
+describe('filter chip touch target', () => {
+  it('extends a chip button to 44px with an invisible pseudo element that takes no space', () => {
+    expect(cssRule('button.vcn-tag')).toMatchObject({ position: 'relative' });
+    expect(cssRule('button.vcn-tag::before')).toEqual({
+      content: "''",
+      position: 'absolute',
+      'inset-inline': '0',
+      top: 'calc((100% - 44px) / 2)',
+      bottom: 'calc((100% - 44px) / 2)',
+    });
+  });
+
+  it('spaces rows of chips so two extensions never overlap', () => {
+    // A chip is 26px tall (18px line and space-1 above and below), so each extension adds 9px.
+    const tag = cssRule('.vcn-tag');
+    expect(tag['line-height']).toBe('18px');
+    expect(tag.padding).toBe('var(--space-1) var(--space-3)');
+    const chips = cssRule('.vcn-chips');
+    expect(chips.gap).toBe('var(--space-5) var(--space-2)');
+    expect(chips['flex-wrap']).toBe('wrap');
+    // space-5 is 24px, wider than the 18px two extensions need.
+    const tokens = readFileSync(path.resolve(__dirname, '../../design/tokens.css'), 'utf8');
+    expect(tokens).toMatch(/--space-5:\s*24px;/);
+    expect(tokens).toMatch(/--space-1:\s*4px;/);
+  });
+
+  it('renders a chip as a pressed button inside a chip list', () => {
+    render(
+      <ul className="vcn-chips">
+        <li>
+          <Tag tone="pacific" pressed onClick={() => {}}>
+            Ojai
+          </Tag>
+        </li>
+      </ul>,
+    );
+    const chip = screen.getByRole('button', { name: 'Ojai', pressed: true });
+    expect(chip).toHaveClass('vcn-tag', 'vcn-tag-pacific');
+    expect(chip.closest('ul')).toHaveClass('vcn-chips');
+  });
+});
+
 describe('SearchField', () => {
   it('has a visible label and links its hint through aria-describedby', () => {
     render(
@@ -91,6 +154,88 @@ describe('SearchField', () => {
     expect(input).toHaveAttribute('aria-describedby', 'find-hint');
     expect(input).toHaveAccessibleDescription('Try "food", "Ojai" or an EIN.');
     expect(screen.getByText('Find a nonprofit').tagName).toBe('LABEL');
+  });
+});
+
+describe('SearchField form props and error', () => {
+  it('submits under its name and passes autoComplete, required and form to the input', () => {
+    render(
+      <>
+        <form id="claim-form" />
+        <SearchField
+          id="claim-search"
+          label="Find your organization"
+          name="q"
+          autoComplete="off"
+          required
+          form="claim-form"
+          defaultValue="food"
+        />
+      </>,
+    );
+    const input = screen.getByRole('searchbox', { name: 'Find your organization' });
+    expect(input).toHaveAttribute('name', 'q');
+    expect(input).toHaveAttribute('autocomplete', 'off');
+    expect(input).toBeRequired();
+    expect(input).toHaveAttribute('form', 'claim-form');
+    expect(new FormData(document.getElementById('claim-form') as HTMLFormElement).get('q')).toBe(
+      'food',
+    );
+    expect(input).not.toHaveAttribute('aria-invalid');
+    expect(input).not.toHaveAttribute('aria-describedby');
+  });
+
+  it('shows an error like FieldError, sets aria-invalid and links it after the hint', () => {
+    render(
+      <SearchField
+        id="org-search"
+        label="Find your organization"
+        hint="Search by name or EIN."
+        error="Choose your organization from the results."
+        defaultValue=""
+      />,
+    );
+    const input = screen.getByRole('searchbox', { name: 'Find your organization' });
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    expect(input).toHaveAttribute('aria-describedby', 'org-search-hint org-search-error');
+    expect(input).toHaveAccessibleDescription(
+      'Search by name or EIN. Choose your organization from the results.',
+    );
+    const error = screen.getByText('Choose your organization from the results.').closest('p');
+    expect(error).toHaveAttribute('id', 'org-search-error');
+    expect(error).toHaveClass('vcn-form-error');
+    expect(error?.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(cssRule(".vcn-field-input[aria-invalid='true']")).toEqual({
+      'border-color': 'var(--alert)',
+    });
+  });
+
+  it('keeps an aria-describedby it is given ahead of its own ids', () => {
+    render(
+      <>
+        <p id="search-status">Three organizations found.</p>
+        <SearchField
+          id="org-search"
+          label="Find your organization"
+          hint="Search by name or EIN."
+          error="Choose one."
+          aria-describedby="search-status"
+          defaultValue=""
+        />
+      </>,
+    );
+    expect(screen.getByRole('searchbox')).toHaveAttribute(
+      'aria-describedby',
+      'search-status org-search-hint org-search-error',
+    );
+  });
+
+  it('drops the error line and aria-invalid when the error is null', () => {
+    render(<SearchField id="find" label="Find a nonprofit" error={null} defaultValue="" />);
+    const input = screen.getByRole('searchbox', { name: 'Find a nonprofit' });
+    expect(input).not.toHaveAttribute('aria-invalid');
+    expect(input).not.toHaveAttribute('aria-describedby');
+    expect(document.getElementById('find-error')).toBeNull();
   });
 });
 
@@ -133,6 +278,41 @@ describe('OrgCard', () => {
     expect(screen.queryByText('Open')).toBeNull();
     expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent(
       'Ojai Valley Land Conservancy',
+    );
+  });
+});
+
+describe('OrgCard head', () => {
+  it('lets the head wrap only when the card carries both Verified and Featured', () => {
+    const { container } = render(
+      <>
+        <OrgCard name="Food Share of Ventura County" verified featured />
+        <OrgCard name="Ojai Valley Land Conservancy" verified />
+        <OrgCard name="New West Symphony" featured />
+      </>,
+    );
+    const heads = Array.from(container.querySelectorAll('.vcn-org-head'));
+    expect(heads.map((head) => head.classList.contains('vcn-org-head-wrap'))).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    expect(cssRule('.vcn-org-head-wrap')).toEqual({ 'flex-wrap': 'wrap' });
+    // The name block is the first item and the Tags the second, so a wrapped line puts them below.
+    const [name, tags] = Array.from(heads[0]?.children ?? []);
+    expect(name).toContainElement(
+      screen.getByRole('heading', { name: 'Food Share of Ventura County' }),
+    );
+    expect(tags).toHaveClass('vcn-org-tags');
+  });
+
+  it('keeps the gold top rule on a featured card under the hover border', () => {
+    expect(cssRule('a.vcn-org:hover')['border-color']).toBe('var(--line-strong)');
+    expect(cssRule('a.vcn-org.vcn-org-featured:hover')).toEqual({
+      'border-top-color': 'var(--gold)',
+    });
+    expect(UI_CSS.indexOf('a.vcn-org.vcn-org-featured:hover')).toBeGreaterThan(
+      UI_CSS.indexOf('a.vcn-org:hover'),
     );
   });
 });

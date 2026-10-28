@@ -27,6 +27,20 @@ export function signOnLine(count: number): string {
   return `Signed by ${formatCount(count)} organizations`;
 }
 
+/**
+ * Why the list of signed organizations is shorter than the count, or null when it is not. The
+ * data layer counts every sign-on but names only organizations whose profile is public: one the
+ * IRS refresh or an admin hid is counted, left off the list and never linked to.
+ */
+export function unlistedSignOnLine(count: number, listed: number): string | null {
+  const unlisted = count - listed;
+  if (unlisted <= 0) return null;
+  if (unlisted === 1) {
+    return '1 signing organization is not listed because its profile is not public.';
+  }
+  return `${formatCount(unlisted)} signing organizations are not listed because their profiles are not public.`;
+}
+
 /** "Deadline Oct 24, 2026" for the gold Tag, or null when the position has no deadline. */
 export function deadlineLabel(deadline: string | null | undefined): string | null {
   const date = formatDateCard(deadline);

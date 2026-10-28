@@ -160,6 +160,17 @@ describe('home page', () => {
     expect(headings[0].closest('.vcn-on-navy')).not.toBeNull();
   });
 
+  it('describes the pillars without claiming every county nonprofit is listed or signed on', async () => {
+    await renderHome();
+    const lead = document.querySelector('.vcn-on-navy .t-lead') as HTMLElement;
+    expect(lead).toHaveTextContent(
+      'A Policy Agenda that organizations sign, a Directory of nonprofits across the county drawn from public IRS records, a News feed of what members publish, and Donor Match for the people who give.',
+    );
+    expect(lead.textContent).not.toMatch(/speaks for the sector/i);
+    expect(lead.textContent).not.toMatch(/the county.s nonprofits/i);
+    expect(lead.textContent).not.toMatch(/\bevery\b/i);
+  });
+
   it('keeps the hero buttons: Take the quiz first and inverted on navy, then the Directory', async () => {
     await renderHome();
     const quiz = screen.getByRole('link', { name: 'Take the quiz' });
@@ -181,7 +192,7 @@ describe('home page', () => {
       '$3.9B',
     ]);
     expect(stats.map((stat) => stat.querySelector('.vcn-stat-label')?.textContent)).toEqual([
-      'Registered nonprofits',
+      'Nonprofits drawn from IRS records',
       'Incorporated cities',
       'Reported revenue of listed organizations',
     ]);
@@ -237,6 +248,35 @@ describe('home page', () => {
       'href',
       '/news',
     );
+  });
+
+  it('shows the stories the data layer returns as they come, without filtering them again', async () => {
+    // Moderation and hidden organizations are the data layer's job (listLatestNews); the page
+    // asks for three and renders what comes back, in order. Four stories, one of them marked
+    // moderated, tell a pass-through apart from a page that slices or filters on its own: both
+    // would drop a card here.
+    holder.news = [
+      NEWS[1],
+      NEWS[0],
+      storyOf({ id: 'd', headline: 'A story marked moderated', moderated: true }),
+      NEWS[2],
+    ];
+    await renderHome();
+    expect(holder.newsLimits).toEqual([3]);
+    const section = screen.getByRole('region', { name: 'Latest from News' });
+    expect(section.querySelectorAll('.vcn-news.vcn-news-card')).toHaveLength(4);
+    expect(
+      within(section)
+        .getAllByRole('heading', { level: 3 })
+        .map((heading) => heading.textContent),
+    ).toEqual([
+      'A member story',
+      'The coalition opens the Directory',
+      'A story marked moderated',
+      'An imported story',
+    ]);
+    expect(within(section).getAllByText('Startup Ventura')).toHaveLength(3);
+    expect(within(section).getByText(site.name)).toBeInTheDocument();
   });
 
   it('leaves the news section out entirely when there are no stories', async () => {

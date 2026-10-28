@@ -1,10 +1,12 @@
 'use server';
 
 // The News tab's writes (SPEC 5.11, 9): compose a story (now, scheduled or as a draft), publish a
-// draft, hide a published story, delete a draft. There is no unhide (see newsStatusSchema). Request client only: the news_items
-// policies require the member's own org_id, source 'member' and a membership in good standing, and
-// the news_items_guard_member_quota trigger enforces posts_per_year. The checks here only turn
-// those refusals into plain sentences before the round trip.
+// draft, hide or unhide a story, delete a draft. Request client only: the news_items policies
+// require the member's own org_id, source 'member' and a membership in good standing, keep every
+// write away from a story an admin moderated (news_items.moderated), and the
+// news_items_guard_member_quota trigger enforces posts_per_year. The checks here only turn those
+// refusals into plain sentences before the round trip; every write also filters on
+// moderated = false, so a moderated story is reported as not found rather than changed.
 
 import { revalidatePath } from 'next/cache';
 
@@ -45,6 +47,10 @@ import {
 } from '../_lib/state';
 
 const NEWS_PATH = '/dashboard/news';
+
+/** Nothing matched: the story is gone, its status changed, or the coalition has hidden it. */
+const STORY_NOT_CHANGED_MESSAGE =
+  'That story could not be changed. Reload the page to see where it stands.';
 
 /** limit is posts_per_year when it was read, for the quota sentence if the trigger refuses. */
 type PostingCheck = { ok: true; limit: number | null } | { ok: false; message: string };
@@ -164,6 +170,7 @@ export async function publishDraft(
     .eq('org_id', member.orgId)
     .eq('source', 'member')
     .eq('status', 'draft')
+    .eq('moderated', false)
     .select('id');
   if (error) return actionError(postingErrorMessage(error, posting.limit));
   if (!data || data.length === 0) return actionError('That draft could not be found.');
@@ -171,6 +178,22 @@ export async function publishDraft(
   return actionSuccess('Your story is published on News.');
 }
 
+/** The status a hide or an unhide starts from. */
+const STATUS_BEFORE = { hidden: 'published', published: 'hidden' } as const;
+
+/** What a member hears after an unhide: back on News, or back on its schedule. */
+function unhiddenMessage(publishedAt: string | null | undefined, now: Date): string {
+  const at = publishedAt ? Date.parse(publishedAt) : Number.NaN;
+  if (Number.isFinite(at) && at > now.getTime()) {
+    return `The story is no longer hidden. It is scheduled for ${formatDateTimeCard(publishedAt)} and appears on News then.`;
+  }
+  return 'The story is back on News.';
+}
+
+/**
+ * Hide a published story or unhide a hidden one. Only the member's own member-posted stories, and
+ * never one an admin moderated: that one stays hidden until the coalition says otherwise.
+ */
 export async function setNewsStatus(
   _previous: ActionState,
   formData: FormData,
@@ -191,8 +214,9 @@ export async function setNewsStatus(
     .eq('id', id)
     .eq('org_id', member.orgId)
     .eq('source', 'member')
-    .eq('status', 'published')
-    .select('id');
+    .eq('status', STATUS_BEFORE[status])
+    .eq('moderated', false)
+    .select('id, published_at');
   if (error) {
     return actionError(
       isPermissionError(error)
@@ -200,9 +224,14 @@ export async function setNewsStatus(
         : SAVE_FAILED_MESSAGE,
     );
   }
-  if (!data || data.length === 0) return actionError('That story could not be found.');
+  const row = data?.[0];
+  if (!row) return actionError(STORY_NOT_CHANGED_MESSAGE);
   revalidatePath(NEWS_PATH);
-  return actionSuccess('The story is hidden from News.');
+  return actionSuccess(
+    status === 'hidden'
+      ? 'The story is hidden from News.'
+      : unhiddenMessage(row.published_at, new Date()),
+  );
 }
 
 export async function deleteDraft(
@@ -221,6 +250,7 @@ export async function deleteDraft(
     .eq('id', parsed.data.id)
     .eq('org_id', member.orgId)
     .eq('status', 'draft')
+    .eq('moderated', false)
     .select('id');
   if (error) return actionError(SAVE_FAILED_MESSAGE);
   if (!data || data.length === 0) return actionError('That draft could not be found.');

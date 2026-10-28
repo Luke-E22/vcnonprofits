@@ -17,10 +17,9 @@ import {
   EMAIL_SENT_MESSAGE,
   type EmailMatchesState,
 } from '@/components/match/email-state';
-import { isPreviewMode } from '@/lib/data';
+import { data } from '@/lib/data';
 import { isUuid } from '@/lib/data/shared';
 import { quizResults, sendEmail, siteUrl } from '@/lib/email';
-import { createAdminClient } from '@/lib/supabase/admin';
 
 import { loadMatchResults } from './load';
 
@@ -47,23 +46,20 @@ function failure(email: string, message: string): EmailMatchesState {
 
 /**
  * Record the opt-in on the quiz_results row, after the email went out, so an address is never
- * kept for an email that was not sent. quiz_results has no public write policy, so this goes
- * through the service role client (supabase/migrations, rls). A failure is logged, not shown: the
- * donor has their email either way.
+ * kept for an email that was not sent. The data layer writes it in both backends: through the
+ * service role in Supabase mode, since quiz_results has no public write policy, and to the saved
+ * result in .cache/quiz-results in preview mode. A failure is logged, not shown: the donor has
+ * their email either way.
  */
 async function recordEmail(resultId: string, email: string): Promise<void> {
-  if (isPreviewMode()) {
-    // Preview mode keeps quiz results in .cache/quiz-results and the data layer has no method to
-    // update one, so the address is acknowledged and not stored.
-    return;
+  try {
+    await data.setQuizResultEmail(resultId, email);
+  } catch (error) {
+    console.warn(
+      '[match] Could not store the results email:',
+      error instanceof Error ? error.message : String(error),
+    );
   }
-  const admin = createAdminClient();
-  if (!admin) {
-    console.warn('[match] SUPABASE_SERVICE_ROLE_KEY is not set; the results email was not stored.');
-    return;
-  }
-  const { error } = await admin.from('quiz_results').update({ email }).eq('id', resultId);
-  if (error) console.warn('[match] Could not store the results email:', error.message);
 }
 
 export async function emailMyMatches(

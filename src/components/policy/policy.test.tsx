@@ -13,6 +13,7 @@ import {
   positionHref,
   SignOnPanel,
   signOnLine,
+  unlistedSignOnLine,
   type SignOnAction,
   type SignOnViewer,
 } from '@/components/policy';
@@ -27,6 +28,18 @@ describe('policy format helpers', () => {
     expect(signOnLine(1)).toBe('Signed by 1 organization');
     expect(signOnLine(2)).toBe('Signed by 2 organizations');
     expect(signOnLine(1250)).toBe('Signed by 1,250 organizations');
+  });
+
+  it('says why the list of signers is shorter than the count, and nothing when it is not', () => {
+    expect(unlistedSignOnLine(2, 2)).toBeNull();
+    expect(unlistedSignOnLine(0, 0)).toBeNull();
+    expect(unlistedSignOnLine(1, 2)).toBeNull();
+    expect(unlistedSignOnLine(3, 2)).toBe(
+      '1 signing organization is not listed because its profile is not public.',
+    );
+    expect(unlistedSignOnLine(1252, 2)).toBe(
+      '1,250 signing organizations are not listed because their profiles are not public.',
+    );
   });
 
   it('labels a deadline with the card date and nothing without one', () => {
@@ -119,6 +132,61 @@ describe('SignOnPanel', () => {
     expect(
       within(panel).getByRole('link', { name: 'New West Symphony Association' }),
     ).toHaveAttribute('href', '/directory/new-west-symphony-association-thousand-oaks');
+  });
+
+  it('links only the organizations the data layer lists and explains a signature it left out', () => {
+    // The data layer counts a sign-on from a profile that is no longer public (revoked, or hidden
+    // or merged by an admin) and leaves it off the list, so the panel never links to it.
+    render(
+      <SignOnPanel
+        slug="fund-the-work"
+        count={3}
+        organizations={organizations}
+        viewer={{ kind: 'visitor' }}
+        action={noopAction}
+      />,
+    );
+    const panel = screen.getByRole('complementary', { name: 'Sign-ons' });
+    expect(within(panel).getByText('Signed by 3 organizations')).toBeInTheDocument();
+    const profileLinks = within(panel)
+      .getAllByRole('link')
+      .map((link) => link.getAttribute('href'))
+      .filter((href) => href?.startsWith('/directory/'));
+    expect(profileLinks).toEqual([
+      '/directory/startup-ventura-ventura',
+      '/directory/new-west-symphony-association-thousand-oaks',
+    ]);
+    const note = within(panel).getByText(
+      '1 signing organization is not listed because its profile is not public.',
+    );
+    expect(note).toHaveClass('t-body-sm', 'text-ink-muted');
+    const list = within(panel).getByRole('list');
+    expect(list.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('explains the count when no signing organization has a public profile', () => {
+    render(
+      <SignOnPanel
+        slug="fund-the-work"
+        count={2}
+        organizations={[]}
+        viewer={{ kind: 'visitor' }}
+        action={noopAction}
+      />,
+    );
+    const panel = screen.getByRole('complementary', { name: 'Sign-ons' });
+    expect(within(panel).getByText('Signed by 2 organizations')).toBeInTheDocument();
+    expect(within(panel).queryByRole('list')).toBeNull();
+    expect(
+      within(panel).getByText(
+        '2 signing organizations are not listed because their profiles are not public.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('adds no note when every signing organization is listed', () => {
+    renderPanel({ kind: 'visitor' });
+    expect(screen.queryByText(/not listed because/)).toBeNull();
   });
 
   it('puts the ask before the list of organizations that signed', () => {

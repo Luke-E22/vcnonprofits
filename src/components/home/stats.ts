@@ -15,14 +15,18 @@ function sourced(value: string | null, label: string, source: string | null): So
 }
 
 /**
- * The seed's figures: registered nonprofits, cities and, when the IRS file carried revenue,
- * the combined reported revenue of listed organizations. In that order.
+ * The seed's figures: nonprofits drawn from IRS records, cities and, when the IRS file carried
+ * revenue, the combined reported revenue of listed organizations. In that order.
  */
 export function sectorStats(stats: StatsData): SourcedStat[] {
   const candidates = [
+    // The count is what the IRS import kept (only the subsections INCLUDE_SUBSECTIONS lists, with
+    // county-line rows held for review), not every exempt organization the IRS registers in the
+    // county. Nor is it the live Directory: the import summary does not drop an organization an
+    // admin hides or merges later, which the Directory leaves out. So the label names the source.
     sourced(
       stats.organizationsCount === null ? null : formatCount(stats.organizationsCount),
-      'Registered nonprofits',
+      'Nonprofits drawn from IRS records',
       stats.sources.organizationsCount,
     ),
     sourced(

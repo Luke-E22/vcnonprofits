@@ -234,6 +234,31 @@ describe('policy position page', () => {
     expect(within(panel).queryByRole('button', { name: 'Sign on' })).toBeNull();
   });
 
+  it('lists only the signed organizations the data layer returns and says why one is missing', async () => {
+    // getPolicyPosition counts a sign-on whose organization is not public and leaves it off
+    // signedOrganizations; the page renders that as is and never links the hidden profile.
+    holder.position = detailOf(PUBLISHED, {
+      signOnCount: 2,
+      signedOrganizations: [
+        { name: 'Startup Ventura', city: 'Ventura', slug: 'startup-ventura-ventura' },
+      ],
+    });
+    await renderPage('a-finished-position');
+    const panel = screen.getByRole('complementary', { name: 'Sign-ons' });
+    expect(within(panel).getByText('Signed by 2 organizations')).toBeInTheDocument();
+    expect(
+      within(panel)
+        .getAllByRole('link')
+        .map((link) => link.getAttribute('href'))
+        .filter((href) => href?.startsWith('/directory/')),
+    ).toEqual(['/directory/startup-ventura-ventura']);
+    expect(
+      within(panel).getByText(
+        '1 signing organization is not listed because its profile is not public.',
+      ),
+    ).toBeInTheDocument();
+  });
+
   it('returns a 404 for a position that does not exist or is not readable', async () => {
     await expect(
       PolicyPositionPage({ params: Promise.resolve({ slug: 'no-such-position' }) }),

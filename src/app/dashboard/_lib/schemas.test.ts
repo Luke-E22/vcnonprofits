@@ -9,6 +9,7 @@ import {
   LOGO_SVG_ERROR,
   LOGO_TYPE_ERROR,
   MEMBER_NEWS_CATEGORIES,
+  NEWS_STATUS_ERROR,
   PHONE_ERROR,
   SLIDER_ERROR,
   URL_ERROR,
@@ -281,7 +282,7 @@ describe('newsComposeSchema', () => {
 });
 
 describe('the small forms', () => {
-  it('reads a story id and the hide status, and nothing else', () => {
+  it('reads a story id and a hide or unhide status, and nothing else', () => {
     expect(
       newsStatusSchema.safeParse({ id: '33333333-3333-4333-8333-333333333333', status: 'hidden' })
         .success,
@@ -292,11 +293,19 @@ describe('the small forms', () => {
         id: '33333333-3333-4333-8333-333333333333',
         status: 'published',
       }).success,
-    ).toBe(false);
-    expect(
-      newsStatusSchema.safeParse({ id: '33333333-3333-4333-8333-333333333333', status: 'draft' })
-        .success,
-    ).toBe(false);
+    ).toBe(true);
+    const moderated = newsStatusSchema.safeParse({
+      id: '33333333-3333-4333-8333-333333333333',
+      status: 'hidden',
+      moderated: false,
+    });
+    expect(moderated.success && Object.keys(moderated.data)).toEqual(['id', 'status']);
+    const draft = newsStatusSchema.safeParse({
+      id: '33333333-3333-4333-8333-333333333333',
+      status: 'draft',
+    });
+    expect(draft.success).toBe(false);
+    expect(draft.error?.issues[0].message).toBe(NEWS_STATUS_ERROR);
   });
 
   it('normalizes a feed address and refuses anything but http or https', () => {

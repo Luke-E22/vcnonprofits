@@ -53,9 +53,18 @@ type ProcessState = typeof globalThis & {
   __vcnPreviewLogged?: boolean;
 };
 
+/**
+ * True for an instance of this module's own backend classes. After a hot reload in next dev the
+ * classes are new, so an instance kept on globalThis from before the reload fails this check and
+ * is replaced, and a change to a backend is live without restarting the server.
+ */
+function isCurrentBackend(source: DataSource | undefined): source is DataSource {
+  return source instanceof FixtureDataSource || source instanceof SupabaseDataSource;
+}
+
 function chooseOnce(): DataSource {
   const state = globalThis as ProcessState;
-  if (!state.__vcnDataSource) {
+  if (!isCurrentBackend(state.__vcnDataSource)) {
     const configured = isSupabaseConfigured();
     state.__vcnDataSource = createDataSource(configured);
     // Logged once per process in every environment but the test runner, so a preview deployment

@@ -1,6 +1,6 @@
-// Convenience row types and the literal unions behind the check constraints in
-// supabase/migrations/20261027000200_tables.sql. Import these instead of reaching into
-// database.types.ts, which pnpm db:types regenerates.
+// Convenience row types and the literal unions behind the check constraints, guard triggers and
+// unique keys in supabase/migrations. Import these instead of reaching into database.types.ts,
+// which pnpm db:types regenerates.
 
 import type { IrsStatus } from '@/data/irs-codes';
 
@@ -27,6 +27,11 @@ export type SignOn = Tables<'sign_ons'>;
 export type Setting = Tables<'settings'>;
 export type ImportReview = Tables<'import_review'>;
 export type ImportLog = Tables<'import_logs'>;
+/**
+ * One row per organization, cause area and email address in any case: the unique index
+ * featured_waitlist_org_cause_email_key on (org_id, cause_area, lower(email)) refuses a repeat
+ * with UNIQUE_VIOLATION. A row with no organization or no cause area never collides.
+ */
 export type FeaturedWaitlist = Tables<'featured_waitlist'>;
 
 export type OrganizationInsert = TablesInsert<'organizations'>;
@@ -37,9 +42,22 @@ export type MembershipUpdate = TablesUpdate<'memberships'>;
 
 // Function result types
 
+export type SearchOrganizationsArgs =
+  Database['public']['Functions']['search_organizations']['Args'];
 export type SearchOrganizationsRow =
   Database['public']['Functions']['search_organizations']['Returns'][number];
 export type MatchCandidate = Database['public']['Functions']['match_candidates']['Returns'][number];
+
+// Unique keys the app writes against (20261028000100_integration.sql).
+
+/** Postgres SQLSTATE for a unique violation, as PostgREST returns it in error.code. */
+export const UNIQUE_VIOLATION = '23505';
+
+/**
+ * The onConflict target of the RSS import's upsert: the news_items_org_rss_guid_key constraint.
+ * It is a real unique constraint, not a partial index, so PostgREST can name it.
+ */
+export const NEWS_RSS_CONFLICT_TARGET = 'org_id,rss_guid';
 
 // Literal unions. Each list mirrors a check constraint in the tables migration; the database is
 // the source of truth and these exist so forms and zod schemas can validate before a round trip.
@@ -108,6 +126,26 @@ export const MEMBER_EDITABLE_ORGANIZATION_COLUMNS = [
 ] as const satisfies readonly (keyof Organization)[];
 export type MemberEditableOrganizationColumn =
   (typeof MEMBER_EDITABLE_ORGANIZATION_COLUMNS)[number];
+
+/**
+ * The organization columns only an admin or the service role may change: a hide sets admin_hidden,
+ * a merge sets admin_hidden and merged_into on the source. Enforced by the
+ * organizations_guard_admin_columns trigger. Neither touches irs_status, and the IRS refresh never
+ * writes them, so a hide or a merge outlives every monthly refresh.
+ */
+export const ADMIN_ONLY_ORGANIZATION_COLUMNS = [
+  'admin_hidden',
+  'merged_into',
+] as const satisfies readonly (keyof Organization)[];
+export type AdminOnlyOrganizationColumn = (typeof ADMIN_ONLY_ORGANIZATION_COLUMNS)[number];
+
+/**
+ * The News columns only an admin or the service role may change: moderated hides a story from the
+ * public whatever its status (news_items_guard_moderation). A member hides and unhides through
+ * status, and cannot update or delete a moderated story at all.
+ */
+export const ADMIN_ONLY_NEWS_COLUMNS = ['moderated'] as const satisfies readonly (keyof NewsItem)[];
+export type AdminOnlyNewsColumn = (typeof ADMIN_ONLY_NEWS_COLUMNS)[number];
 
 /**
  * The organization columns an approved claim writes (SPEC 5.10), always together and only through

@@ -17,7 +17,14 @@ vi.mock('@/lib/email', async (importOriginal) => {
 
 import type { AdminSupabaseClient } from '@/lib/supabase/admin';
 
-import { FEEDS_PER_RUN, ifModifiedSince, runRssImport } from './import-feeds';
+import {
+  FEEDS_PER_RUN,
+  RSS_CONFLICT_COLUMNS,
+  hasPublicProfile,
+  ifModifiedSince,
+  runRssImport,
+  toMemberFeed,
+} from './import-feeds';
 import { GET, maxDuration, runtime } from './route';
 
 // ---------------------------------------------------------------------------
@@ -35,7 +42,7 @@ type Result = { data: unknown; error: DbError | null };
 interface FakeOptions {
   /** The existing rss_guid read comes back empty, as if another run inserted after it. */
   staleKeys?: boolean;
-  /** Every news_items insert fails with an error that is not a unique violation. */
+  /** Every news_items write fails with an error that is not a unique violation. */
   failInsert?: boolean;
   /** The rss_feeds list read fails. */
   failFeedList?: boolean;
@@ -47,23 +54,31 @@ interface Call {
   table: string;
   op: string;
   payload?: unknown;
+  options?: UpsertOptions;
+}
+
+interface UpsertOptions {
+  onConflict?: string;
+  ignoreDuplicates?: boolean;
 }
 
 function createFakeAdmin(tables: Tables, options: FakeOptions = {}) {
   const calls: Call[] = [];
   let nextId = 1;
 
-  function conflicts(row: Row): 'guid' | 'slug' | null {
-    const existing = tables.news_items;
-    if (
+  /** news_items_org_rss_guid_key: a real unique constraint on (org_id, rss_guid). */
+  function guidTaken(row: Row): boolean {
+    return (
       row.rss_guid !== null &&
       row.rss_guid !== undefined &&
-      existing.some((other) => other.org_id === row.org_id && other.rss_guid === row.rss_guid)
-    ) {
-      return 'guid';
-    }
-    if (existing.some((other) => other.slug === row.slug)) return 'slug';
-    return null;
+      tables.news_items.some(
+        (other) => other.org_id === row.org_id && other.rss_guid === row.rss_guid,
+      )
+    );
+  }
+
+  function slugTaken(row: Row): boolean {
+    return tables.news_items.some((other) => other.slug === row.slug);
   }
 
   function store(row: Row): Row {
@@ -73,7 +88,8 @@ function createFakeAdmin(tables: Tables, options: FakeOptions = {}) {
   }
 
   class Query implements PromiseLike<Result> {
-    private op: 'select' | 'update' | 'insert' = 'select';
+    private op: 'select' | 'update' | 'insert' | 'upsert' = 'select';
+    private options: UpsertOptions | undefined;
     private columns = '*';
     private readonly filters: Array<(row: Row) => boolean> = [];
     private payload: unknown;
@@ -116,6 +132,12 @@ function createFakeAdmin(tables: Tables, options: FakeOptions = {}) {
       this.payload = rows;
       return this;
     }
+    upsert(rows: Row | Row[], options?: UpsertOptions) {
+      this.op = 'upsert';
+      this.payload = rows;
+      this.options = options;
+      return this;
+    }
 
     then<A = Result, B = never>(
       onFulfilled?: ((value: Result) => A | PromiseLike<A>) | null,
@@ -131,7 +153,12 @@ function createFakeAdmin(tables: Tables, options: FakeOptions = {}) {
     }
 
     private run(): Result {
-      calls.push({ table: this.table, op: this.op, payload: this.payload });
+      calls.push({
+        table: this.table,
+        op: this.op,
+        payload: this.payload,
+        ...(this.options ? { options: this.options } : {}),
+      });
       if (this.op === 'select') return this.runSelect();
       if (this.op === 'update') {
         if (this.table === 'rss_feeds' && options.failFeedUpdate) {
@@ -140,7 +167,7 @@ function createFakeAdmin(tables: Tables, options: FakeOptions = {}) {
         for (const row of this.matching()) Object.assign(row, this.payload);
         return { data: null, error: null };
       }
-      return this.runInsert();
+      return this.runWrite();
     }
 
     private runSelect(): Result {
@@ -162,6 +189,7 @@ function createFakeAdmin(tables: Tables, options: FakeOptions = {}) {
                   cause_areas: org.cause_areas,
                   claimed_by: org.claimed_by,
                   irs_status: org.irs_status,
+                  admin_hidden: org.admin_hidden,
                 }
               : null,
           };
@@ -170,16 +198,33 @@ function createFakeAdmin(tables: Tables, options: FakeOptions = {}) {
       return { data: this.single ? (rows[0] ?? null) : rows, error: null };
     }
 
-    private runInsert(): Result {
+    /**
+     * One statement, as Postgres runs it. A plain insert refuses every row on any unique violation.
+     * An upsert with ignoreDuplicates on org_id,rss_guid is insert ... on conflict (org_id, rss_guid)
+     * do nothing: a row whose key is already stored, by an earlier statement or an earlier row of
+     * this one, is skipped, and only the inserted rows come back. A slug taken by another key is
+     * still a unique violation, since the conflict clause names one constraint.
+     */
+    private runWrite(): Result {
       if (options.failInsert) {
         return { data: null, error: { code: '23502', message: 'null value in column' } };
       }
       const rows = Array.isArray(this.payload) ? (this.payload as Row[]) : [this.payload as Row];
-      // One statement: a unique violation on any row refuses every row, as Postgres does.
-      if (rows.some((row) => conflicts(row) !== null)) {
-        return { data: null, error: { code: '23505', message: 'duplicate key value' } };
+      const skipsKey =
+        this.op === 'upsert' &&
+        this.options?.ignoreDuplicates === true &&
+        this.options.onConflict === 'org_id,rss_guid';
+      const snapshot = tables.news_items.length;
+      const stored: Row[] = [];
+      for (const row of rows) {
+        if (skipsKey && guidTaken(row)) continue;
+        if (guidTaken(row) || slugTaken(row)) {
+          tables.news_items.length = snapshot;
+          return { data: null, error: { code: '23505', message: 'duplicate key value' } };
+        }
+        stored.push(store(row));
       }
-      return { data: rows.map(store).map((row) => ({ id: row.id })), error: null };
+      return { data: stored.map((row) => ({ id: row.id })), error: null };
     }
   }
 
@@ -212,6 +257,7 @@ function organization(id: string, name: string, extra: Row = {}): Row {
     cause_areas: ['basic_needs'],
     claimed_by: null,
     irs_status: 'active',
+    admin_hidden: false,
     ...extra,
   };
 }
@@ -286,6 +332,11 @@ function cronRequest(authorization: string | null = 'Bearer s3cret'): Request {
   const headers = new Headers();
   if (authorization) headers.set('authorization', authorization);
   return new Request('http://localhost:3300/api/cron/rss', { headers });
+}
+
+/** The writes the import sent to news_items, in order. */
+function newsWrites(fake: ReturnType<typeof createFakeAdmin>): Call[] {
+  return fake.calls.filter((call) => call.table === 'news_items' && call.op !== 'select');
 }
 
 async function run(fake: ReturnType<typeof createFakeAdmin>) {
@@ -406,10 +457,15 @@ describe('GET /api/cron/rss', () => {
     const { body } = await run(fake);
     expect(body).toMatchObject({ feeds: 1, fetched: 1, notModified: 0, inserted: 2, failed: 0 });
 
-    // One multi-row insert of the new items: no upsert, which the partial unique index refuses.
-    const inserts = fake.calls.filter((call) => call.op === 'insert');
-    expect(inserts).toHaveLength(1);
-    expect((inserts[0].payload as Row[]).map((row) => row.rss_guid)).toEqual(['two', 'three']);
+    // One statement for the new items that skips a key the database already holds.
+    const writes = newsWrites(fake);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({
+      op: 'upsert',
+      options: { onConflict: 'org_id,rss_guid', ignoreDuplicates: true },
+    });
+    expect(RSS_CONFLICT_COLUMNS).toBe('org_id,rss_guid');
+    expect((writes[0].payload as Row[]).map((row) => row.rss_guid)).toEqual(['two', 'three']);
 
     const imported = fake.tables.news_items.filter((row) => row.id !== 'existing-1');
     expect(imported.map((row) => row.rss_guid)).toEqual(['two', 'three']);
@@ -429,7 +485,7 @@ describe('GET /api/cron/rss', () => {
     expect(row).toMatchObject({ last_status: 'ok', etag: '"v2"', error_count: 0 });
   });
 
-  it('ignores duplicates the insert meets when the stored keys were read before another insert', async () => {
+  it('skips an item another run stored after the keys were read', async () => {
     const tables = baseTables(feed({ last_fetched_at: isoDaysAgo(1), last_status: 'ok' }));
     tables.news_items.push({
       id: 'raced-1',
@@ -451,6 +507,7 @@ describe('GET /api/cron/rss', () => {
 
     const { body } = await run(fake);
     expect(body).toMatchObject({ fetched: 1, inserted: 1, failed: 0 });
+    expect(newsWrites(fake)).toHaveLength(1);
     expect(fake.tables.news_items.filter((row) => row.rss_guid === 'one')).toHaveLength(1);
     expect(fake.tables.news_items.filter((row) => row.rss_guid === 'two')).toHaveLength(1);
 
@@ -460,7 +517,7 @@ describe('GET /api/cron/rss', () => {
     expect(fake.tables.news_items).toHaveLength(2);
   });
 
-  it('goes one row at a time when the batch meets a duplicate and keeps the rest', async () => {
+  it('keeps the rest of the batch in the same statement when one item was stored in between', async () => {
     const tables = baseTables(feed({ last_fetched_at: isoDaysAgo(1), last_status: 'ok' }));
     tables.news_items.push({
       id: 'raced-1',
@@ -483,13 +540,46 @@ describe('GET /api/cron/rss', () => {
 
     const { body } = await run(fake);
     expect(body).toMatchObject({ fetched: 1, inserted: 2, failed: 0 });
-    // The refused batch, then one insert per row.
-    expect(fake.calls.filter((call) => call.op === 'insert')).toHaveLength(4);
+    // One upsert carries all three; the stored one is skipped and nothing is retried row by row.
+    const writes = newsWrites(fake);
+    expect(writes).toHaveLength(1);
+    expect((writes[0].payload as Row[]).map((row) => row.rss_guid)).toEqual([
+      'one',
+      'two',
+      'three',
+    ]);
+    expect(fake.calls.some((call) => call.op === 'insert')).toBe(false);
     expect(fake.tables.news_items.map((row) => row.rss_guid).sort()).toEqual([
       'one',
       'three',
       'two',
     ]);
+  });
+
+  it('reports a slug another item holds as a failure of the run, with no row by row retry', async () => {
+    const fake = createFakeAdmin(
+      baseTables(feed({ last_fetched_at: isoDaysAgo(1), last_status: 'ok' })),
+    );
+    stubFetch({ [FEED_URL]: () => new Response(rssBody([{ guid: 'one', title: 'One' }])) });
+    expect((await run(fake)).body).toMatchObject({ inserted: 1, failed: 0 });
+    // The stored item now carries another key, so the next run plans the same slug again.
+    fake.tables.news_items[0].rss_guid = 'another-key';
+    const okAt = fake.tables.rss_feeds[0].last_fetched_at;
+    const writesBefore = newsWrites(fake).length;
+
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ feeds: 1, fetched: 0, inserted: 0, failed: 1 });
+    expect(body.errors).toEqual([
+      `${FEED_ID}: Could not insert imported items: duplicate key value`,
+    ]);
+    expect(newsWrites(fake)).toHaveLength(writesBefore + 1);
+    expect(fake.tables.news_items).toHaveLength(1);
+    // The feed row is left as the last success wrote it, so the next hour asks the same question.
+    expect(fake.tables.rss_feeds[0]).toMatchObject({
+      last_status: 'ok',
+      error_count: 0,
+      last_fetched_at: okAt,
+    });
   });
 
   it('skips items older than 90 days on a first import', async () => {
@@ -598,9 +688,47 @@ describe('GET /api/cron/rss', () => {
     expect(fake.tables.news_items).toHaveLength(0);
   });
 
+  it('imports nothing for an organization an admin hid or merged into another', async () => {
+    const merged = '55555555-5555-4555-8555-555555555555';
+    const tables = baseTables(feed({ last_fetched_at: isoDaysAgo(1), last_status: 'ok' }));
+    tables.organizations[0].admin_hidden = true;
+    tables.organizations.push(
+      organization(merged, 'Merged duplicate', { admin_hidden: true, merged_into: ORG_ID }),
+    );
+    tables.rss_feeds.push(
+      feed({ id: 'feed-merged', org_id: merged, url: 'https://feeds.example.org/merged.xml' }),
+    );
+    tables.memberships.push(membership(merged, 'active'));
+    const fake = createFakeAdmin(tables);
+    const { fetchMock } = stubFetch({
+      [FEED_URL]: () => new Response(rssBody([{ guid: 'one', title: 'One' }])),
+    });
+    const { body } = await run(fake);
+    expect(body).toMatchObject({ feeds: 0, skipped: 2, inserted: 0, failed: 0 });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fake.tables.news_items).toHaveLength(0);
+  });
+
+  it('imports for a profile only while it is active and not hidden by an admin', () => {
+    const raw = (organizations: unknown) =>
+      toMemberFeed({ id: FEED_ID, org_id: ORG_ID, url: FEED_URL, organizations });
+    const org = { name: 'Harbor', cause_areas: [], claimed_by: null, irs_status: 'active' };
+    const shown = raw([{ ...org, admin_hidden: false }]);
+    expect(shown?.organization?.admin_hidden).toBe(false);
+    expect(hasPublicProfile(shown!)).toBe(true);
+    expect(hasPublicProfile(raw({ ...org, admin_hidden: true })!)).toBe(false);
+    expect(hasPublicProfile(raw({ ...org, irs_status: 'unknown', admin_hidden: false })!)).toBe(
+      false,
+    );
+    // A row that does not say it is shown is read as hidden.
+    expect(hasPublicProfile(raw(org)!)).toBe(false);
+    expect(hasPublicProfile(raw(null)!)).toBe(false);
+  });
+
   it('counts an insert refused for another reason as a failure and leaves the feed row alone', async () => {
+    const lastFetched = isoDaysAgo(1);
     const fake = createFakeAdmin(
-      baseTables(feed({ last_fetched_at: isoDaysAgo(1), last_status: 'ok', error_count: 0 })),
+      baseTables(feed({ last_fetched_at: lastFetched, last_status: 'ok', error_count: 0 })),
       { failInsert: true },
     );
     stubFetch({ [FEED_URL]: () => new Response(rssBody([{ guid: 'one', title: 'One' }])) });
@@ -609,7 +737,11 @@ describe('GET /api/cron/rss', () => {
     expect(body.errors).toEqual([
       `${FEED_ID}: Could not insert imported items: null value in column`,
     ]);
-    expect(fake.tables.rss_feeds[0]).toMatchObject({ last_status: 'ok', error_count: 0 });
+    expect(fake.tables.rss_feeds[0]).toMatchObject({
+      last_status: 'ok',
+      error_count: 0,
+      last_fetched_at: lastFetched,
+    });
   });
 
   it('records a failure by raising error_count and keeping the feed running', async () => {
@@ -756,6 +888,37 @@ describe('runRssImport', () => {
     expect(result).toMatchObject({ feeds: 1, notModified: 1, deferred: 3 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(log).toHaveBeenCalledWith('time budget reached; 3 feeds left for the next run');
+  });
+
+  it('asks If-Modified-Since from the last successful fetch through a failure and a recovery', async () => {
+    const hour = 3600_000;
+    const base = Math.floor(Date.now() / 1000) * 1000;
+    const okAt = new Date(base - 3 * hour);
+    const fake = createFakeAdmin(
+      baseTables(feed({ last_fetched_at: okAt.toISOString(), last_status: 'ok' })),
+    );
+    const sent: Array<string | undefined> = [];
+    let down = true;
+    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      sent.push((init?.headers as Record<string, string>)['if-modified-since']);
+      return down
+        ? new Response('down', { status: 500 })
+        : new Response(rssBody([{ guid: 'one', title: 'One' }]));
+    });
+    const runAt = (at: Date) =>
+      runRssImport({
+        admin: fake.admin as unknown as AdminSupabaseClient,
+        now: () => at,
+        log: () => undefined,
+        fetchOptions: { fetch: fetchMock as unknown as typeof fetch, lookup },
+      });
+
+    // The failed run asks from the last success; its own time is never asked from.
+    expect(await runAt(new Date(base - 2 * hour))).toMatchObject({ failed: 1 });
+    down = false;
+    expect(await runAt(new Date(base - hour))).toMatchObject({ fetched: 1, failed: 0 });
+    expect(await runAt(new Date(base))).toMatchObject({ fetched: 1, failed: 0 });
+    expect(sent).toEqual([okAt.toUTCString(), undefined, new Date(base - hour).toUTCString()]);
   });
 
   it('counts a failed database write once and leaves error_count alone', async () => {

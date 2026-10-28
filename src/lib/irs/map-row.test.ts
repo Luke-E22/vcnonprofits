@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ADMIN_ONLY_NEWS_COLUMNS, ADMIN_ONLY_ORGANIZATION_COLUMNS } from '@/lib/supabase/types';
 import { classifyRow } from './county-filter';
 import {
   IRS_FIRST_INSERT_COLUMNS,
@@ -219,6 +220,21 @@ describe('refresh contract', () => {
     expect(overlap).toEqual([]);
     for (const column of ['cities_served', 'countywide', 'mission', 'website', 'donate_url']) {
       expect(IRS_REFRESH_COLUMNS).not.toContain(column);
+    }
+  });
+
+  it('never writes the admin-only columns, so an admin hide or merge survives the refresh', () => {
+    const adminOnly = [...ADMIN_ONLY_ORGANIZATION_COLUMNS, ...ADMIN_ONLY_NEWS_COLUMNS];
+    expect(adminOnly).toEqual(['admin_hidden', 'merged_into', 'moderated']);
+    for (const column of adminOnly) {
+      expect(IRS_REFRESH_COLUMNS).not.toContain(column);
+      expect(IRS_FIRST_INSERT_COLUMNS).not.toContain(column);
+    }
+    const org = rowToOrganization(NEW_WEST_SYMPHONY, classifyRow(NEW_WEST_SYMPHONY), FILE_DATE);
+    const refresh = refreshFields({ ...org, cause_areas: ['arts_culture'], match_vector: {} });
+    for (const column of adminOnly) {
+      expect(org).not.toHaveProperty(column);
+      expect(refresh).not.toHaveProperty(column);
     }
   });
 

@@ -1,6 +1,6 @@
-// Display words for membership rows in the admin (SPEC 4 memberships, 8.1). Plain data, safe to
-// import from client components. The list and the edit page read the same words, so a tier never
-// shows as its raw database value.
+// Display words for the admin (SPEC 4 memberships, 5.12, 8.1). Plain data, safe to import from
+// client components. The list and the edit page read the same words, so a tier never shows as its
+// raw database value and the hide reads the same in the row edit and the full edit.
 
 import { formatDateLong } from '@/lib/data/format';
 
@@ -39,4 +39,14 @@ export function membershipText(
     ? `, renews ${formatDateLong(membership.current_period_end)}`
     : '';
   return `${tier}${status}${renews}`;
+}
+
+/**
+ * The hint under "Hidden from the site", the admin hide (organizations.admin_hidden). For the source
+ * of a merge, unticking it also clears merged_into (saveOrganizationChanges).
+ */
+export function hiddenFromSiteHint(merged: boolean): string {
+  return merged
+    ? 'Merged into another organization. Unticking shows it again and clears the merge record; what the merge moved stays where it went.'
+    : 'Hides it from the Directory, News and Donor Match. The IRS refresh never changes this. An organization the IRS lists as revoked or unknown stays hidden either way.';
 }

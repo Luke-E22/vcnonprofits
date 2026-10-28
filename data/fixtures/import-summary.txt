@@ -42,4 +42,4 @@ Source: IRS Exempt Organizations Business Master File, October 2026
 Rows for review: 1,200 (821 reviewed without import)
 Rows skipped by subsection: 288
 Organizations in organizations.json: 3,855 (every imported status)
-Dry run on 2026-10-28T05:37:13.935Z from eo_ca.csv
+Dry run on 2026-10-28T11:11:58.187Z from eo_ca.csv

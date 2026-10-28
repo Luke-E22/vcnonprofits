@@ -4,7 +4,7 @@
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { NewsFixtureRow } from '@/lib/data/fixtures';
-import type { DataSource, OrgCardData } from '@/lib/data/types';
+import type { DataSource } from '@/lib/data/types';
 import type { Organization, PolicyPosition } from '@/lib/supabase/types';
 
 // Rows for a small FixtureDataSource. Names, EINs and addresses are made up for the tests.
@@ -124,6 +124,24 @@ const rows = vi.hoisted(() => {
       name: 'Closed Shelter',
       irs_status: 'revoked',
     }),
+    org({
+      ein: '990000007',
+      slug: 'piru-river-park-alliance-piru',
+      name: 'Piru River Park Alliance',
+      city: 'Piru',
+      city_normalized: 'Piru',
+      cause_areas: ['environment'],
+      mission: 'Trail work along the river.',
+      updated_at: '2026-10-02T00:00:00Z',
+    }),
+    org({
+      ein: '990000008',
+      slug: 'oak-park-seniors-circle-oak-park',
+      name: 'Oak Park Seniors Circle',
+      city: 'Oak Park',
+      city_normalized: 'Oak Park',
+      cause_areas: ['seniors'],
+    }),
   ];
 
   const news = [
@@ -234,7 +252,8 @@ import {
   taxPeriodLabel,
 } from './[slug]/profile';
 import { countLine } from './copy';
-import { placesForCity, searchDirectory } from './search';
+import { organizationSitemapEntries } from './sitemap-entries';
+import { searchDirectory } from './search';
 
 // Vitest runs without globals, so Testing Library cannot register its own cleanup.
 afterEach(cleanup);
@@ -258,12 +277,12 @@ describe('/directory', () => {
     const { container } = render(await directory());
     expect(screen.getByRole('heading', { level: 1, name: 'Directory' })).toBeInTheDocument();
     expect(screen.getByRole('searchbox', { name: 'Find a nonprofit' })).toBeInTheDocument();
-    const count = screen.getByText('5 organizations');
+    const count = screen.getByText('7 organizations');
     expect(count).toHaveClass('t-body-sm');
     expect(
       screen.getByText('Source: IRS Exempt Organizations Business Master File, October 2026.'),
     ).toHaveClass('t-caption');
-    expect(container.querySelector('.vcn-org-grid')?.children).toHaveLength(5);
+    expect(container.querySelector('.vcn-org-grid')?.children).toHaveLength(7);
     // Verified first, then name; the revoked organization is not listed.
     expect(cardNames()[0]).toBe('Harbor Arts Foundation');
     expect(cardNames()).not.toContain('Closed Shelter');
@@ -305,6 +324,19 @@ describe('/directory', () => {
       'href',
       '/directory',
     );
+  });
+
+  it('searches the unincorporated places together for Unincorporated Ventura County', async () => {
+    render(await directory({ city: 'Unincorporated Ventura County' }));
+    expect(screen.getByText('2 organizations match')).toBeInTheDocument();
+    expect(cardNames()).toEqual(['Oak Park Seniors Circle', 'Piru River Park Alliance']);
+    cleanup();
+
+    // "park" also matches Newbury Park (Thousand Oaks), which the city option leaves out.
+    render(await directory({ city: 'Unincorporated Ventura County', q: 'park' }));
+    expect(screen.getByText('2 organizations match')).toBeInTheDocument();
+    expect(cardNames()).toHaveLength(2);
+    expect(cardNames()).not.toContain('Conejo Cats </script><script>alert(1)</script>');
   });
 
   it('shows the empty state in voice when nothing matches', async () => {
@@ -358,14 +390,27 @@ describe('/directory', () => {
     }
   });
 
-  it('takes the last page of a merged city list from its own total', async () => {
+  it('takes the last page of a city list from the total the data layer reports', async () => {
     const spy = vi.spyOn(data, 'searchOrganizations');
     try {
       await expect(directory({ city: 'Thousand Oaks', page: '99' })).rejects.toThrow(
         /^NEXT_REDIRECT \/directory\?city=Thousand\+Oaks$/,
       );
-      // One read per place (Thousand Oaks, Newbury Park, Westlake Village) and no second pass.
-      expect(spy).toHaveBeenCalledTimes(3);
+      // Preview mode reports the total past the end, so one read decides the redirect.
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0][0]).toMatchObject({ city: 'Thousand Oaks', page: 99 });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('counts a city option with every place it covers in one read', async () => {
+    const spy = vi.spyOn(data, 'searchOrganizations');
+    try {
+      render(await directory({ city: 'Thousand Oaks' }));
+      expect(screen.getByText('1 organization matches')).toBeInTheDocument();
+      expect(cardNames()).toEqual(['Conejo Cats </script><script>alert(1)</script>']);
+      expect(spy).toHaveBeenCalledTimes(1);
     } finally {
       spy.mockRestore();
     }
@@ -389,84 +434,55 @@ describe('/directory', () => {
 });
 
 describe('searchDirectory', () => {
-  it('turns a city choice into the places it covers', () => {
-    expect(placesForCity('Thousand Oaks')).toEqual([
-      'Thousand Oaks',
-      'Newbury Park (Thousand Oaks)',
-      'Westlake Village',
-    ]);
-    expect(placesForCity('Camarillo')).toEqual(['Camarillo']);
-    const unincorporated = placesForCity('Unincorporated Ventura County');
-    expect(unincorporated).toContain('Oak Park');
-    expect(unincorporated).toContain('Piru');
-    expect(unincorporated).not.toContain('Unincorporated Ventura County');
+  it('passes the filters and the city option straight to one searchOrganizations call', async () => {
+    const page = { items: [], total: 0, page: 2, perPage: 12 };
+    const searchOrganizations = vi.fn<DataSource['searchOrganizations']>(async () => page);
+    const source = { searchOrganizations } as unknown as DataSource;
+
+    const result = await searchDirectory(
+      source,
+      {
+        ...EMPTY_FILTERS,
+        q: 'food',
+        causes: ['basic_needs', 'youth'],
+        city: 'Unincorporated Ventura County',
+        verified: true,
+        size: 'small',
+        page: 2,
+      },
+      12,
+    );
+    expect(result).toBe(page);
+    expect(searchOrganizations).toHaveBeenCalledTimes(1);
+    expect(searchOrganizations).toHaveBeenCalledWith({
+      q: 'food',
+      causes: ['basic_needs', 'youth'],
+      city: 'Unincorporated Ventura County',
+      verifiedOnly: true,
+      size: 'small',
+      page: 2,
+      perPage: 12,
+    });
+
+    await searchDirectory(source, EMPTY_FILTERS);
+    expect(searchOrganizations).toHaveBeenLastCalledWith({
+      q: null,
+      causes: [],
+      city: null,
+      verifiedOnly: false,
+      size: null,
+      page: 1,
+      perPage: 24,
+    });
   });
 
-  it('merges several places, verified first then by name, and pages the result', async () => {
-    const thousandOaks = await searchDirectory(data, { ...EMPTY_FILTERS, city: 'Thousand Oaks' });
-    expect(thousandOaks.items.map((org) => org.slug)).toEqual(['conejo-cats-script-newbury-park']);
+  it('pages a city that covers several places in the data layer order', async () => {
+    const first = await searchDirectory(data, { ...EMPTY_FILTERS, city: 'Ojai' }, 1);
+    expect(first.total).toBe(2);
+    expect(first.items.map((org) => org.name)).toEqual(['Ojai Valley Food Pantry']);
     const second = await searchDirectory(data, { ...EMPTY_FILTERS, city: 'Ojai', page: 2 }, 1);
     expect(second.total).toBe(2);
     expect(second.items.map((org) => org.name)).toEqual(['Ojai Youth Choir']);
-  });
-
-  it('keeps the search order for a city that covers several places', async () => {
-    function card(name: string, place: string, verified = false): OrgCardData {
-      return {
-        id: name,
-        slug: name.toLowerCase().replace(/\s+/g, '-'),
-        name,
-        city_normalized: place,
-        revenue_band: null,
-        cause_areas: [],
-        mission: null,
-        verified,
-        featured: false,
-      };
-    }
-    // In ranked order, as the data layer returns a search: verified, then relevance, then name.
-    const ranked = [
-      card('Westlake Food Pantry', 'Westlake Village', true),
-      card('Zeta Food Bank', 'Westlake Village'),
-      card('Alpha Food Hub', 'Camarillo'),
-      card('Middle Food Share', 'Thousand Oaks'),
-      card('Able Arts', 'Newbury Park (Thousand Oaks)'),
-    ];
-    const searchOrganizations = vi.fn<DataSource['searchOrganizations']>(async (params) => {
-      const page = params.page ?? 1;
-      const perPage = params.perPage ?? 24;
-      let found = ranked.filter((org) => !params.city || org.city_normalized === params.city);
-      if (!params.q) {
-        found = [...found].sort(
-          (a, b) => Number(b.verified) - Number(a.verified) || a.name.localeCompare(b.name),
-        );
-      }
-      const start = (page - 1) * perPage;
-      return { items: found.slice(start, start + perPage), total: found.length, page, perPage };
-    });
-    const source = { searchOrganizations } as unknown as DataSource;
-
-    const search = await searchDirectory(source, {
-      ...EMPTY_FILTERS,
-      q: 'food',
-      city: 'Thousand Oaks',
-    });
-    expect(search.items.map((org) => org.name)).toEqual([
-      'Westlake Food Pantry',
-      'Zeta Food Bank',
-      'Middle Food Share',
-      'Able Arts',
-    ]);
-    expect(search.total).toBe(4);
-    expect(searchOrganizations.mock.calls.every(([params]) => params.city === null)).toBe(true);
-
-    const list = await searchDirectory(source, { ...EMPTY_FILTERS, city: 'Thousand Oaks' });
-    expect(list.items.map((org) => org.name)).toEqual([
-      'Westlake Food Pantry',
-      'Able Arts',
-      'Middle Food Share',
-      'Zeta Food Bank',
-    ]);
   });
 });
 
@@ -496,10 +512,14 @@ describe('/directory/[slug]', () => {
     expect(website).toHaveAttribute('href', 'https://harborarts.example.org/');
     expect(website).toHaveAttribute('target', '_blank');
     expect(website).toHaveAttribute('rel', 'noopener');
+    expect(website).toHaveClass('vcn-btn-quiet');
+    expect(website).toHaveAccessibleName('harborarts.example.org (website, opens in a new tab)');
     const donate = screen.getByRole('link', { name: /^Donate/ });
     expect(donate).toHaveAttribute('href', 'https://harborarts.example.org/give');
     expect(donate).toHaveAttribute('target', '_blank');
+    expect(donate).toHaveAttribute('rel', 'noopener');
     expect(donate).toHaveClass('vcn-btn-secondary');
+    expect(donate).toHaveAccessibleName('Donate to Harbor Arts Foundation (opens in a new tab)');
     expect(container.querySelector('form')).toBeNull();
 
     expect(
@@ -690,18 +710,59 @@ describe('profile helpers', () => {
 
 describe('sitemap and robots', () => {
   it('lists the static routes and every active profile with its updated_at', async () => {
-    const entries = await sitemap();
-    const urls = entries.map((entry) => entry.url);
-    for (const route of ['', '/match', '/directory', '/news', '/join', '/about']) {
-      expect(urls).toContain(`${origin}${route}`);
+    const lookup = vi.spyOn(data, 'getOrganizationBySlug');
+    try {
+      const entries = await sitemap();
+      const urls = entries.map((entry) => entry.url);
+      for (const route of ['', '/match', '/directory', '/news', '/join', '/about']) {
+        expect(urls).toContain(`${origin}${route}`);
+      }
+      expect(urls).toContain(`${origin}/directory/harbor-arts-foundation-ventura`);
+      expect(urls).not.toContain(`${origin}/directory/closed-shelter-ventura`);
+      expect(urls.filter((url) => url.includes('/directory/'))).toHaveLength(7);
+      const harbor = entries.find((entry) => entry.url.endsWith('/harbor-arts-foundation-ventura'));
+      expect(harbor?.lastModified).toEqual(new Date('2026-10-21T00:00:00Z'));
+      const piru = entries.find((entry) => entry.url.endsWith('/piru-river-park-alliance-piru'));
+      expect(piru?.lastModified).toEqual(new Date('2026-10-02T00:00:00Z'));
+      const index = entries.find((entry) => entry.url === `${origin}/directory`);
+      expect(index?.lastModified).toEqual(new Date('2026-10-21T00:00:00Z'));
+      // updated_at comes on the search rows, so no profile is read one by one.
+      expect(lookup).not.toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
     }
-    expect(urls).toContain(`${origin}/directory/harbor-arts-foundation-ventura`);
-    expect(urls).not.toContain(`${origin}/directory/closed-shelter-ventura`);
-    expect(urls.filter((url) => url.includes('/directory/'))).toHaveLength(5);
-    const harbor = entries.find((entry) => entry.url.endsWith('/harbor-arts-foundation-ventura'));
-    expect(harbor?.lastModified).toEqual(new Date('2026-10-21T00:00:00Z'));
-    const index = entries.find((entry) => entry.url === `${origin}/directory`);
-    expect(index?.lastModified).toEqual(new Date('2026-10-21T00:00:00Z'));
+  });
+
+  it('takes lastModified from the search row and leaves a bad date out', async () => {
+    const rowsWithDates = [
+      { slug: 'dated', updated_at: '2026-10-09T00:00:00Z' },
+      { slug: 'undated', updated_at: 'not a date' },
+    ].map((row) => ({
+      id: row.slug,
+      name: row.slug,
+      city_normalized: null,
+      revenue_band: null,
+      cause_areas: [],
+      mission: null,
+      verified: false,
+      featured: false,
+      ...row,
+    }));
+    const searchOrganizations = vi.fn<DataSource['searchOrganizations']>(async (params) => ({
+      items: (params.page ?? 1) === 1 ? rowsWithDates : [],
+      total: rowsWithDates.length,
+      page: params.page ?? 1,
+      perPage: params.perPage ?? 24,
+    }));
+    const source = { searchOrganizations } as unknown as DataSource;
+    expect(await organizationSitemapEntries(source, { origin: 'https://vcn.example/' })).toEqual([
+      {
+        url: 'https://vcn.example/directory/dated',
+        lastModified: new Date('2026-10-09T00:00:00Z'),
+      },
+      { url: 'https://vcn.example/directory/undated' },
+    ]);
+    expect(searchOrganizations).toHaveBeenCalledTimes(1);
   });
 
   it('lists member stories and published positions, never a draft', async () => {

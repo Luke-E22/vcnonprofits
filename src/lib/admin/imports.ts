@@ -7,11 +7,10 @@ import 'server-only';
 import os from 'node:os';
 import path from 'node:path';
 
-import { organizationRevoked, sendEmail } from '@/lib/email';
+import { notifyHiddenProfile } from '@/lib/irs/notify';
 import {
   runImport,
   SupabaseImportStore,
-  type HiddenOrganization,
   type ImportCounts,
   type RunImportResult,
 } from '@/lib/irs/run-import';
@@ -71,20 +70,6 @@ export function countLines(counts: unknown): string[] {
   return COUNT_LABELS.filter(([key]) => typeof record[key] === 'number').map(
     ([key, label]) => `${label}: ${(record[key] as number).toLocaleString('en-US')}`,
   );
-}
-
-/**
- * The SPEC 12 notice: the profile is hidden, nothing is deleted, the claim stays theirs. The same
- * message the cron route sends; it lives here too so a library never imports a route file. Moving
- * one copy into src/lib/irs for both is an open question for the IRS unit.
- */
-export async function notifyHiddenProfile(organization: HiddenOrganization): Promise<boolean> {
-  if (!organization.email) return false;
-  const result = await sendEmail({
-    to: organization.email,
-    ...organizationRevoked({ orgName: organization.name }),
-  });
-  return 'sent' in result && result.sent;
 }
 
 /** The monthly refresh, run now: the same options the cron route passes to runImport. */

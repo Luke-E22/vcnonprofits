@@ -31,9 +31,13 @@ export default async function Home() {
           <h1 className="t-display-xl max-w-3xl">
             One voice for every nonprofit in Ventura County.
           </h1>
+          {/* Says what each pillar is without claiming that every county nonprofit is listed or
+              signed on: the Directory holds what the IRS import kept, and a position counts only
+              the organizations that signed it. */}
           <p className="t-lead mt-space-5 max-w-2xl text-on-navy-muted">
-            A Policy Agenda that speaks for the sector, a Directory of the county&apos;s nonprofits,
-            a News feed of what they publish, and Donor Match for the people who give.
+            A Policy Agenda that organizations sign, a Directory of nonprofits across the county
+            drawn from public IRS records, a News feed of what members publish, and Donor Match for
+            the people who give.
           </p>
           <div className="mt-space-6 flex flex-wrap gap-space-3">
             <Button href="/match" size="lg" icon="arrow">
@@ -49,7 +53,9 @@ export default async function Home() {
         </Container>
       </NavyBand>
 
-      <LatestNews items={latest.slice(0, LATEST_NEWS_COUNT)} />
+      {/* The data layer returns at most the limit, published and due, without moderated stories
+          or stories from a hidden organization; nothing is filtered again here. */}
+      <LatestNews items={latest} />
       <PolicyTeaser position={positions[0] ?? null} />
       <MemberStrip />
     </>

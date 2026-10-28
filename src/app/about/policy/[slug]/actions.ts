@@ -3,8 +3,10 @@
 // The Sign on action of a position page (SPEC 5.9). It writes through the request client, so row
 // level security decides: sign_ons_member_insert lets a member insert only for their own
 // organization, only through can_sign_on (a verified organization and the member or admin role),
-// and only on a published or adopted position. The checks here exist to give a clear message;
-// the database is what enforces them.
+// and only on a published or adopted position. Those checks here exist to give a clear message;
+// the database is what enforces them. One check is this action's own: can_sign_on does not ask
+// whether the organization's profile is public, so an organization the IRS refresh marked inactive
+// or an admin hid or merged is refused here, since its signature would count without being listed.
 
 import { revalidatePath } from 'next/cache';
 
@@ -12,6 +14,7 @@ import type { SignOnFormState } from '@/components/policy/types';
 import { positionHref } from '@/components/policy/format';
 import { getProfile } from '@/lib/auth/session';
 import { data } from '@/lib/data';
+import { isPublicOrganization } from '@/lib/data/shared';
 import { createClient } from '@/lib/supabase/server';
 
 const SIGNABLE_STATUSES = new Set(['published', 'adopted']);
@@ -48,11 +51,14 @@ export async function signOnAction(
 
   const { data: organization } = await supabase
     .from('organizations')
-    .select('id, verified')
+    .select('id, verified, irs_status, admin_hidden')
     .eq('id', profile.org_id)
     .maybeSingle();
   if (!organization?.verified) {
     return failure('Only verified organizations can sign. Claim your profile to sign on.');
+  }
+  if (!isPublicOrganization(organization)) {
+    return failure("Your organization's profile is not public, so it cannot sign this position.");
   }
 
   const { error } = await supabase

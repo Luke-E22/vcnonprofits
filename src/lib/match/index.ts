@@ -1,6 +1,6 @@
 // Donor Match's pure logic. The API route and the pages import from here.
 
-import { assembleResults, type MatchResult, type ScoredOrg } from './assemble';
+import { answersSeed, assembleResults, type MatchResult, type ScoredOrg } from './assemble';
 import { buildDonorProfile } from './donor';
 import { explainMatch } from './explain';
 import { QUESTION_BANK_VERSION } from './questions';
@@ -41,7 +41,11 @@ export interface MatchRun {
   scoredCount: number;
 }
 
-/** Build the profile, filter to eligible candidates, score, assemble and explain, in one call. */
+/**
+ * Build the profile, filter to eligible candidates, score, assemble and explain, in one call.
+ * Equal scores are ordered by a seed taken from the answers (answersSeed), so the same answers
+ * always give the same results.
+ */
 export function runMatch(
   answers: Answers,
   candidates: readonly OrgCandidate[],
@@ -51,7 +55,7 @@ export function runMatch(
   const scored: ScoredOrg[] = candidates
     .filter(isEligible)
     .map((org) => ({ org, score: scoreOrganization(donor, org, settings) }));
-  const assembled = assembleResults(scored, settings);
+  const assembled = assembleResults(scored, settings, answersSeed(answers));
   const explain = <T extends ScoredOrg>(entry: T): T & { reason: string } => ({
     ...entry,
     reason: explainMatch(donor, entry.org),

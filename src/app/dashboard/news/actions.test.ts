@@ -11,7 +11,7 @@ vi.mock('@/lib/auth/session', () => ({ getProfile: vi.fn(), loginPath: vi.fn() }
 
 import { NOT_CONFIGURED_MESSAGE } from '../_lib/member';
 import { POSTING_PAUSED_MESSAGE } from '../_lib/news';
-import { HIDE_ONLY_ERROR } from '../_lib/schemas';
+import { NEWS_STATUS_ERROR } from '../_lib/schemas';
 import { IDLE_STATE } from '../_lib/state';
 import {
   ITEM_ID,
@@ -249,24 +249,75 @@ describe('setNewsStatus', () => {
       ['eq', 'org_id', ORG_ID],
       ['eq', 'source', 'member'],
       ['eq', 'status', 'published'],
+      ['eq', 'moderated', false],
+    ]);
+    expect(revalidatePath).toHaveBeenCalledWith('/dashboard/news');
+  });
+
+  it('unhides a story the member hid, and never one the coalition moderated', async () => {
+    const supabase = setup({
+      responses: {
+        'news_items.update': { data: [{ id: ITEM_ID, published_at: '2026-10-01T16:00:00Z' }] },
+      },
+    });
+    const state = await setNewsStatus(IDLE_STATE, formDataOf({ id: ITEM_ID, status: 'published' }));
+    expect(state).toMatchObject({ status: 'success', message: 'The story is back on News.' });
+    const update = supabase.find('news_items', 'update');
+    expect(update?.values).toEqual({ status: 'published' });
+    expect(update?.columns).toBe('id, published_at');
+    expect(update?.filters).toEqual([
+      ['eq', 'id', ITEM_ID],
+      ['eq', 'org_id', ORG_ID],
+      ['eq', 'source', 'member'],
+      ['eq', 'status', 'hidden'],
+      ['eq', 'moderated', false],
     ]);
   });
 
-  it('never unhides, so an admin moderation hide cannot be undone from the dashboard', async () => {
-    const supabase = setup({ responses: { 'news_items.update': { data: [{ id: ITEM_ID }] } } });
+  it('says when an unhidden story goes back to its schedule', async () => {
+    setup({
+      responses: {
+        'news_items.update': { data: [{ id: ITEM_ID, published_at: '2026-11-02T17:00:00Z' }] },
+      },
+    });
     const state = await setNewsStatus(IDLE_STATE, formDataOf({ id: ITEM_ID, status: 'published' }));
-    expect(state).toMatchObject({ status: 'error', message: HIDE_ONLY_ERROR });
+    expect(state.message).toBe(
+      'The story is no longer hidden. It is scheduled for Nov 2, 2026, 9:00 AM and appears on News then.',
+    );
+  });
+
+  it('reports a moderated or missing story as not changed, and writes nothing else', async () => {
+    const supabase = setup({ responses: { 'news_items.update': { data: [] } } });
+    const state = await setNewsStatus(IDLE_STATE, formDataOf({ id: ITEM_ID, status: 'published' }));
+    expect(state).toMatchObject({
+      status: 'error',
+      message: 'That story could not be changed. Reload the page to see where it stands.',
+    });
+    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(supabase.writes()).toHaveLength(1);
+  });
+
+  it('refuses other statuses before any write', async () => {
+    const supabase = setup();
+    for (const status of ['draft', 'moderated', '']) {
+      const state = await setNewsStatus(IDLE_STATE, formDataOf({ id: ITEM_ID, status }));
+      expect(state).toMatchObject({ status: 'error', message: NEWS_STATUS_ERROR });
+    }
     expect(supabase.find('news_items', 'update')).toBeUndefined();
   });
 
-  it('refuses other statuses and unknown stories', async () => {
-    const supabase = setup({ responses: { 'news_items.update': { data: [] } } });
-    expect(
-      (await setNewsStatus(IDLE_STATE, formDataOf({ id: ITEM_ID, status: 'draft' }))).status,
-    ).toBe('error');
-    expect(supabase.find('news_items', 'update')).toBeUndefined();
-    const missing = await setNewsStatus(IDLE_STATE, formDataOf({ id: ITEM_ID, status: 'hidden' }));
-    expect(missing.message).toBe('That story could not be found.');
+  it('explains a refusal for a membership that is not in good standing', async () => {
+    setup({
+      responses: {
+        'news_items.update': {
+          error: { code: '42501', message: 'new row violates row-level security' },
+        },
+      },
+    });
+    const state = await setNewsStatus(IDLE_STATE, formDataOf({ id: ITEM_ID, status: 'published' }));
+    expect(state.message).toBe(
+      'That change needs a membership in good standing. See the Membership tab.',
+    );
   });
 });
 
@@ -280,6 +331,7 @@ describe('deleteDraft', () => {
       ['eq', 'id', ITEM_ID],
       ['eq', 'org_id', ORG_ID],
       ['eq', 'status', 'draft'],
+      ['eq', 'moderated', false],
     ]);
   });
 
@@ -303,6 +355,7 @@ describe('publishDraft', () => {
       ['eq', 'org_id', ORG_ID],
       ['eq', 'source', 'member'],
       ['eq', 'status', 'draft'],
+      ['eq', 'moderated', false],
     ]);
   });
 

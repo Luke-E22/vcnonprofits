@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -7,7 +7,7 @@ import type { AdminSupabaseClient } from '@/lib/supabase/admin';
 import type { ServerSupabaseClient } from '@/lib/supabase/server';
 import type { Database } from '@/lib/supabase/types';
 
-import { SupabaseDataSource } from './supabase';
+import { READ_ALL_PAGE_SIZE, readMatchCandidates, SupabaseDataSource } from './supabase';
 import { makeNewsItem, makeOrganization, makePolicyPosition, UUIDS } from './test-helpers';
 import { DIRECTORY_MAX_PAGE_SIZE, DIRECTORY_PAGE_SIZE, NEWS_PAGE_SIZE } from './types';
 
@@ -26,15 +26,18 @@ interface Call {
 /**
  * A minimal client that records every from/rpc call and every chained method, and resolves to
  * the canned response for the table or the function. A response shaped { data, error } is
- * returned as is, so a test can inject an error.
+ * returned as is, so a test can inject an error. A function response is called with the methods
+ * chained on that one query, so a test can answer each page of a paged read (pagedById). Methods
+ * chained on an rpc are recorded under the table name rpc:<name>.
  */
 function fakeClient(responses: Record<string, unknown> = {}) {
   const calls: Call[] = [];
   const rpcNames: string[] = [];
   const tableNames: string[] = [];
 
-  const resultFor = (key: string) => {
-    const response = responses[key];
+  const resultFor = (key: string, chained: Call[]) => {
+    const canned = responses[key];
+    const response = typeof canned === 'function' ? canned(chained) : canned;
     if (response && typeof response === 'object' && 'error' in response) return response;
     return {
       data: response ?? null,
@@ -44,16 +47,19 @@ function fakeClient(responses: Record<string, unknown> = {}) {
   };
 
   const builder = (table: string): unknown => {
+    const chained: Call[] = [];
     const proxy: unknown = new Proxy(
       {},
       {
         get(_target, prop) {
           if (prop === 'then') {
             return (resolve: (value: unknown) => unknown, reject?: (error: unknown) => unknown) =>
-              Promise.resolve(resultFor(table)).then(resolve, reject);
+              Promise.resolve(resultFor(table, chained)).then(resolve, reject);
           }
           return (...args: unknown[]) => {
-            calls.push({ table, method: String(prop), args });
+            const call = { table, method: String(prop), args };
+            calls.push(call);
+            chained.push(call);
             return proxy;
           };
         },
@@ -71,7 +77,7 @@ function fakeClient(responses: Record<string, unknown> = {}) {
     rpc(name: string, args?: unknown) {
       rpcNames.push(name);
       calls.push({ method: 'rpc', args: [name, args] });
-      return Promise.resolve(resultFor(`rpc:${name}`));
+      return builder(`rpc:${name}`);
     },
   };
 
@@ -83,6 +89,20 @@ function fakeClient(responses: Record<string, unknown> = {}) {
     chained: (table: string) =>
       calls.filter((call) => call.table === table && call.method !== 'from'),
     rpcCall: (name: string) => calls.find((call) => call.method === 'rpc' && call.args[0] === name),
+  };
+}
+
+/**
+ * Answers a paged read the way PostgREST would: rows in id order, after the id given to gt, cut
+ * at the limit asked for and at the server's max rows.
+ */
+function pagedById<Row extends { id: string }>(rows: readonly Row[], maxRows = Infinity) {
+  const sorted = [...rows].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return (chained: Call[]) => {
+    const after = chained.find((call) => call.method === 'gt' && call.args[0] === 'id')?.args[1];
+    const limit = chained.find((call) => call.method === 'limit')?.args[0];
+    const kept = typeof after === 'string' ? sorted.filter((row) => row.id > after) : sorted;
+    return kept.slice(0, Math.min(typeof limit === 'number' ? limit : Infinity, maxRows));
   };
 }
 
@@ -117,6 +137,7 @@ const SEARCH_ROW = {
   mission: null,
   verified: false,
   featured: false,
+  updated_at: '2026-10-20T16:00:00Z',
   total_count: 57,
 };
 
@@ -131,10 +152,11 @@ describe('SupabaseDataSource organizations', () => {
       size: '5m-10m',
       page: 2,
     });
+    // A city option goes to cities as every place it covers; city is left out (null).
     expect(pub.rpcCall('search_organizations')?.args[1]).toEqual({
       q: 'food',
       causes: ['environment', 'youth'],
-      city: 'Ojai',
+      cities: ['Ojai', 'Ojai Valley'],
       verified_only: true,
       size: '$5M to $10M',
       page: 2,
@@ -153,8 +175,37 @@ describe('SupabaseDataSource organizations', () => {
         mission: null,
         verified: false,
         featured: false,
+        updated_at: '2026-10-20T16:00:00Z',
       },
     ]);
+  });
+
+  it('sends every place a city option covers in one call, and any other value as one place', async () => {
+    const thousandOaks = dataSource({ 'rpc:search_organizations': [] });
+    await thousandOaks.source.searchOrganizations({ city: 'Thousand Oaks' });
+    const args = thousandOaks.pub.rpcCall('search_organizations')?.args[1] as Record<
+      string,
+      unknown
+    >;
+    expect(args.cities).toEqual([
+      'Thousand Oaks',
+      'Newbury Park (Thousand Oaks)',
+      'Westlake Village',
+    ]);
+    expect('city' in args).toBe(false);
+    expect(thousandOaks.pub.rpcNames).toEqual(['search_organizations']);
+
+    const unincorporated = dataSource({ 'rpc:search_organizations': [] });
+    await unincorporated.source.searchOrganizations({ city: 'Unincorporated Ventura County' });
+    expect(
+      (unincorporated.pub.rpcCall('search_organizations')?.args[1] as { cities: string[] }).cities,
+    ).toContain('Bell Canyon');
+
+    const place = dataSource({ 'rpc:search_organizations': [] });
+    await place.source.searchOrganizations({ city: 'Ojai Valley' });
+    expect(
+      (place.pub.rpcCall('search_organizations')?.args[1] as { cities: string[] }).cities,
+    ).toEqual(['Ojai Valley']);
   });
 
   it('leaves empty filters out of the call, caps per page and reports zero for no rows', async () => {
@@ -163,7 +214,7 @@ describe('SupabaseDataSource organizations', () => {
     expect(pub.rpcCall('search_organizations')?.args[1]).toEqual({
       q: '',
       causes: undefined,
-      city: undefined,
+      cities: undefined,
       verified_only: false,
       size: undefined,
       page: 1,
@@ -192,6 +243,13 @@ describe('SupabaseDataSource organizations', () => {
     });
     expect(await unknown.source.getOrganizationBySlug(ORG.slug)).toBeNull();
     expect(await source.getOrganizationBySlug('   ')).toBeNull();
+
+    // A member reading their own organization after an admin hid or merged it gets the row from
+    // RLS; the page still hides it, as the public policy does.
+    const hidden = dataSource({
+      'rpc:organization_by_slug': [{ ...ORG, admin_hidden: true, merged_into: UUIDS.b }],
+    });
+    expect(await hidden.source.getOrganizationBySlug(ORG.slug)).toBeNull();
   });
 
   it('reads organizations by id for a results page, in the order asked, active only', async () => {
@@ -215,34 +273,41 @@ describe('SupabaseDataSource organizations', () => {
       mission: null,
       verified: false,
       featured: false,
+      updated_at: ORG.updated_at,
       match_vector: null,
       countywide: false,
       cities_served: [],
       founding_partner: false,
       donor_match_eligible: true,
       irs_status: 'active',
+      revenue_source: 'irs_bmf',
     });
     expect(pub.chained('organizations').map((c) => [c.method, ...c.args])).toEqual([
       [
         'select',
-        'id, slug, name, city_normalized, revenue_band, cause_areas, mission, verified, featured, match_vector, countywide, cities_served, founding_partner, donor_match_eligible, irs_status',
+        'id, slug, name, city_normalized, revenue_band, cause_areas, mission, verified, featured, updated_at, match_vector, countywide, cities_served, founding_partner, donor_match_eligible, irs_status, revenue_source',
       ],
       ['in', 'id', [ORG.id, UUIDS.b, UUIDS.c]],
       ['eq', 'irs_status', 'active'],
+      ['eq', 'admin_hidden', false],
     ]);
     const { source: noCall, pub: none } = dataSource();
     expect(await noCall.getOrganizationsByIds(['nope', ''])).toEqual([]);
     expect(none.calls).toEqual([]);
   });
 
-  it('reads an organization by EIN from the organizations table', async () => {
+  it('reads an organization by EIN from the organizations table, public rows only', async () => {
     const { source, pub } = dataSource({ organizations: ORG });
     expect(await source.getOrganizationByEin('12-3456789')).toEqual(ORG);
     expect(pub.chained('organizations').map((c) => [c.method, ...c.args])).toEqual([
       ['select', '*'],
       ['eq', 'ein', '123456789'],
+      ['eq', 'irs_status', 'active'],
+      ['eq', 'admin_hidden', false],
       ['maybeSingle'],
     ]);
+    const hidden = dataSource({ organizations: { ...ORG, admin_hidden: true } });
+    expect(await hidden.source.getOrganizationByEin('123456789')).toBeNull();
     const { source: noCall, pub: none } = dataSource();
     expect(await noCall.getOrganizationByEin('1234')).toBeNull();
     expect(none.calls).toEqual([]);
@@ -265,6 +330,7 @@ describe('SupabaseDataSource organizations', () => {
     expect(pub.chained('organizations').map((c) => [c.method, ...c.args])).toEqual([
       ['select', 'id, slug, name, ein, city_normalized, verified, claimed_by'],
       ['eq', 'irs_status', 'active'],
+      ['eq', 'admin_hidden', false],
       ['ilike', 'name', '%Food Share Ventura%'],
       ['order', 'verified', { ascending: false }],
       ['order', 'name', { ascending: true }],
@@ -283,38 +349,162 @@ describe('SupabaseDataSource organizations', () => {
 });
 
 describe('SupabaseDataSource Donor Match', () => {
-  it('reads candidates through match_candidates on the service role client only', async () => {
-    const { source, pub, admin } = dataSource(
-      {},
+  const CANDIDATE_ROW = {
+    id: ORG.id,
+    slug: ORG.slug,
+    name: ORG.name,
+    city_normalized: 'Oxnard',
+    cities_served: [] as string[],
+    countywide: false,
+    featured: false,
+    founding_partner: false,
+    donor_match_eligible: true,
+    irs_status: 'active',
+    match_vector: { 'cause.basic_needs': 1 },
+    featured_active: false,
+  };
+
+  /** n candidate rows with distinct ids, out of id order. */
+  function candidateRows(n: number) {
+    return Array.from({ length: n }, (_, i) => {
+      const hex = ((i * 7919) % n).toString(16).padStart(12, '0');
+      return { ...CANDIDATE_ROW, id: `00000000-0000-4000-8000-${hex}`, slug: `org-${i}` };
+    });
+  }
+
+  it('reads candidates through match_candidates on the service role client, in id order', async () => {
+    const { source, admin } = dataSource(
+      { organizations: pagedById([]) },
       {
-        'rpc:match_candidates': [
+        'rpc:match_candidates': pagedById([
           {
-            id: ORG.id,
-            slug: ORG.slug,
-            name: ORG.name,
-            city_normalized: 'Oxnard',
+            ...CANDIDATE_ROW,
             cities_served: ['Oxnard'],
-            countywide: false,
             featured: true,
-            founding_partner: false,
-            donor_match_eligible: true,
-            irs_status: 'active',
             match_vector: { 'cause.basic_needs': 1, 'cause.bogus': 1, 'cause.health': 5 },
             featured_active: true,
           },
-        ],
+        ]),
       },
     );
     const candidates = await source.getMatchCandidates();
     expect(admin.rpcCall('match_candidates')).toBeDefined();
-    expect(pub.calls).toEqual([]);
+    expect(new Set(admin.rpcNames)).toEqual(new Set(['match_candidates']));
+    expect(admin.tableNames).toEqual([]);
+    expect(
+      admin
+        .chained('rpc:match_candidates')
+        .slice(0, 2)
+        .map((call) => [call.method, ...call.args]),
+    ).toEqual([
+      ['order', 'id', { ascending: true }],
+      ['limit', READ_ALL_PAGE_SIZE],
+    ]);
     expect(candidates).toHaveLength(1);
     expect(candidates[0].featured_active).toBe(true);
+    expect(candidates[0].verified).toBe(false);
     expect(candidates[0].cities_served).toEqual(['Oxnard']);
     expect(candidates[0].vector['cause.basic_needs']).toBe(1);
     expect(candidates[0].vector['cause.health']).toBe(1);
     expect(candidates[0].vector['cause.animals']).toBe(0);
     expect('cause.bogus' in candidates[0].vector).toBe(false);
+  });
+
+  it('pages match_candidates by id past max rows, so every candidate is scored', async () => {
+    const rows = candidateRows(2 * READ_ALL_PAGE_SIZE + 291);
+    const ids = rows.map((row) => row.id).sort();
+
+    // The hosted default: max rows equals the page size. Three requests, the last one short.
+    const hosted = dataSource(
+      { organizations: pagedById([]) },
+      { 'rpc:match_candidates': pagedById(rows, READ_ALL_PAGE_SIZE) },
+    );
+    const all = await hosted.source.getMatchCandidates();
+    expect(all.map((candidate) => candidate.id)).toEqual(ids);
+    const afterIds = hosted.admin
+      .chained('rpc:match_candidates')
+      .filter((call) => call.method === 'gt')
+      .map((call) => call.args[1]);
+    expect(afterIds).toEqual([ids[READ_ALL_PAGE_SIZE - 1], ids[2 * READ_ALL_PAGE_SIZE - 1]]);
+
+    // Max rows set below the page size: every page is short, and the read goes on to an empty one.
+    const lowered = dataSource(
+      { organizations: pagedById([]) },
+      { 'rpc:match_candidates': pagedById(rows, 400) },
+    );
+    expect((await lowered.source.getMatchCandidates()).map((candidate) => candidate.id)).toEqual(
+      ids,
+    );
+  });
+
+  it('refuses a paged read that does not move past the last id', async () => {
+    // A server that ignores gt would hand back the same page forever.
+    const { source } = dataSource(
+      { organizations: pagedById([]) },
+      { 'rpc:match_candidates': () => candidateRows(READ_ALL_PAGE_SIZE) },
+    );
+    await expect(source.getMatchCandidates()).rejects.toThrow(
+      'match_candidates: a page did not move past the last id it was given',
+    );
+  });
+
+  it('reads the verified ids beside match_candidates through the request client', async () => {
+    const other = { ...CANDIDATE_ROW, id: UUIDS.b, slug: 'other', name: 'Other' };
+    const { source, pub, admin } = dataSource(
+      { organizations: pagedById([{ id: ORG.id }]) },
+      { 'rpc:match_candidates': pagedById([CANDIDATE_ROW, other]) },
+    );
+    const candidates = await source.getMatchCandidates();
+    expect(candidates.map((c) => [c.id, c.verified])).toEqual([
+      [ORG.id, true],
+      [UUIDS.b, false],
+    ]);
+    // match_candidates is service role only; the verified rows are public.
+    expect(admin.tableNames).toEqual([]);
+    expect(new Set(pub.tableNames)).toEqual(new Set(['organizations']));
+    expect(
+      pub
+        .chained('organizations')
+        .slice(0, 6)
+        .map((c) => [c.method, ...c.args]),
+    ).toEqual([
+      ['select', 'id'],
+      ['eq', 'verified', true],
+      ['eq', 'irs_status', 'active'],
+      ['eq', 'admin_hidden', false],
+      ['order', 'id', { ascending: true }],
+      ['limit', READ_ALL_PAGE_SIZE],
+    ]);
+
+    // Rows that already carry verified need no second read; no rows need none either.
+    const carried = dataSource(
+      {},
+      {
+        'rpc:match_candidates': pagedById([
+          { ...CANDIDATE_ROW, verified: true },
+          { ...other, verified: false },
+        ]),
+      },
+    );
+    expect((await carried.source.getMatchCandidates()).map((c) => c.verified)).toEqual([
+      true,
+      false,
+    ]);
+    expect(carried.pub.calls).toEqual([]);
+    const none = dataSource({}, { 'rpc:match_candidates': pagedById([]) });
+    expect(await none.source.getMatchCandidates()).toEqual([]);
+    expect(none.pub.calls).toEqual([]);
+    expect(none.admin.tableNames).toEqual([]);
+  });
+
+  it('lets the admin preview read the candidates and verified ids with one service role client', async () => {
+    const admin = fakeClient({
+      'rpc:match_candidates': pagedById([CANDIDATE_ROW]),
+      organizations: pagedById([{ id: ORG.id }]),
+    });
+    const candidates = await readMatchCandidates(admin.client, async () => admin.client);
+    expect(candidates.map((c) => [c.id, c.verified])).toEqual([[ORG.id, true]]);
+    expect(new Set(admin.tableNames)).toEqual(new Set(['organizations']));
   });
 
   it('writes and reads quiz results through the service role client', async () => {
@@ -326,6 +516,7 @@ describe('SupabaseDataSource Donor Match', () => {
       featuredOrgIds: [],
       email: 'donor@example.org',
       questionBankVersion: 1,
+      shownCount: 1,
     };
     expect(await source.saveQuizResult(input)).toEqual({ id: UUIDS.b });
     expect(admin.chained('quiz_results').map((c) => [c.method, ...c.args])).toEqual([
@@ -338,6 +529,7 @@ describe('SupabaseDataSource Donor Match', () => {
           result_org_ids: [UUIDS.c],
           featured_org_ids: [],
           email: 'donor@example.org',
+          shown_count: 1,
         },
       ],
       ['select', 'id'],
@@ -345,8 +537,18 @@ describe('SupabaseDataSource Donor Match', () => {
     ]);
     expect(pub.calls).toEqual([]);
 
+    const noCount = dataSource({}, { quiz_results: { id: UUIDS.c } });
+    await noCount.source.saveQuizResult({ ...input, shownCount: undefined });
+    expect(noCount.admin.chained('quiz_results')[0].args[0]).toMatchObject({ shown_count: null });
+
     const read = dataSource({}, { quiz_results: { id: UUIDS.b, answers: {} } });
-    expect(await read.source.getQuizResult(UUIDS.b)).toEqual({ id: UUIDS.b, answers: {} });
+    expect(await read.source.getQuizResult(UUIDS.b)).toEqual({
+      id: UUIDS.b,
+      answers: {},
+      shown_count: null,
+    });
+    const counted = dataSource({}, { quiz_results: { id: UUIDS.b, shown_count: 3 } });
+    expect((await counted.source.getQuizResult(UUIDS.b))?.shown_count).toBe(3);
     expect(read.admin.chained('quiz_results').map((c) => [c.method, ...c.args])).toEqual([
       ['select', '*'],
       ['eq', 'id', UUIDS.b],
@@ -354,6 +556,32 @@ describe('SupabaseDataSource Donor Match', () => {
     ]);
     expect(await read.source.getQuizResult('not-a-uuid')).toBeNull();
     expect(read.admin.calls.filter((c) => c.method === 'from')).toHaveLength(1);
+  });
+
+  it('records the opt-in email on a saved result through the service role client', async () => {
+    const { source, pub, admin } = dataSource({}, { quiz_results: [{ id: UUIDS.b }] });
+    await source.setQuizResultEmail(UUIDS.b, 'donor@example.org');
+    expect(admin.chained('quiz_results').map((c) => [c.method, ...c.args])).toEqual([
+      ['update', { email: 'donor@example.org' }],
+      ['eq', 'id', UUIDS.b],
+      ['select', 'id'],
+    ]);
+    expect(pub.calls).toEqual([]);
+
+    const bad = dataSource({}, { quiz_results: [{ id: UUIDS.b }] });
+    await expect(bad.source.setQuizResultEmail('../x', 'donor@example.org')).rejects.toThrow(
+      'not a quiz result id',
+    );
+    expect(bad.admin.calls).toEqual([]);
+
+    const missing = dataSource({}, { quiz_results: [] });
+    await expect(missing.source.setQuizResultEmail(UUIDS.c, 'donor@example.org')).rejects.toThrow(
+      'no quiz result has that id',
+    );
+    const failure = dataSource({}, { quiz_results: { data: null, error: { message: 'boom' } } });
+    await expect(failure.source.setQuizResultEmail(UUIDS.c, 'donor@example.org')).rejects.toThrow(
+      'quiz_results email: boom',
+    );
   });
 });
 
@@ -368,13 +596,22 @@ const STORY = {
   organizations: { name: ORG.name, slug: ORG.slug, city_normalized: 'Oxnard' },
 };
 
+/** The filters every public News read adds, in order (publicNewsFilters in supabase.ts). */
+const PUBLIC_NEWS_FILTERS = [
+  ['eq', 'status', 'published'],
+  ['eq', 'moderated', false],
+  ['eq', 'organizations.irs_status', 'active'],
+  ['eq', 'organizations.admin_hidden', false],
+  ['or', 'source.eq.coalition,organizations.not.is.null'],
+];
+
 describe('SupabaseDataSource news', () => {
   it('lists published, past-dated stories newest first, ties broken, with the organization joined', async () => {
     const { source, pub } = dataSource({ news_items: [STORY] });
     const result = await source.listNews({});
     expect(pub.chained('news_items').map((c) => [c.method, ...c.args])).toEqual([
       ['select', '*, organizations(name, slug, city_normalized)', { count: 'exact' }],
-      ['eq', 'status', 'published'],
+      ...PUBLIC_NEWS_FILTERS,
       ['not', 'published_at', 'is', null],
       ['lte', 'published_at', NOW.toISOString()],
       ['order', 'published_at', { ascending: false }],
@@ -389,6 +626,20 @@ describe('SupabaseDataSource news', () => {
       city_normalized: 'Oxnard',
     });
     expect('organizations' in result.items[0]).toBe(false);
+  });
+
+  it('asks for unmoderated stories with a public source, and drops any member item without one', async () => {
+    const hiddenOrg = { ...STORY, id: UUIDS.b, organizations: null };
+    const coalition = {
+      ...STORY,
+      id: UUIDS.c,
+      source: 'coalition',
+      org_id: null,
+      organizations: null,
+    };
+    const { source } = dataSource({ news_items: [STORY, hiddenOrg, coalition] });
+    const result = await source.listNews({});
+    expect(result.items.map((item) => item.id)).toEqual([UUIDS.a, UUIDS.c]);
   });
 
   it('returns an empty page, not an error, when ?page= is past the end', async () => {
@@ -424,9 +675,33 @@ describe('SupabaseDataSource news', () => {
     const methods = pub.chained('news_items').map((c) => [c.method, ...c.args]);
     expect(methods).toContainEqual(['eq', 'category', 'Coalition']);
     expect(methods).toContainEqual(['eq', 'source', 'coalition']);
-    expect(methods).toContainEqual(['eq', 'organizations.city_normalized', 'Ojai']);
+    expect(methods).toContainEqual([
+      'in',
+      'organizations.city_normalized',
+      ['Ojai', 'Ojai Valley'],
+    ]);
     expect(methods).toContainEqual(['filter', 'organizations', 'not.is', null]);
     expect(methods).toContainEqual(['range', 20, 29]);
+  });
+
+  it('filters on every place a city option covers in one query, or on one place', async () => {
+    const thousandOaks = dataSource({ news_items: [] });
+    await thousandOaks.source.listNews({ city: 'Thousand Oaks' });
+    expect(thousandOaks.pub.chained('news_items').map((c) => [c.method, ...c.args])).toContainEqual(
+      [
+        'in',
+        'organizations.city_normalized',
+        ['Thousand Oaks', 'Newbury Park (Thousand Oaks)', 'Westlake Village'],
+      ],
+    );
+    expect(thousandOaks.pub.tableNames).toEqual(['news_items']);
+    const place = dataSource({ news_items: [] });
+    await place.source.listNews({ city: 'Piru' });
+    expect(place.pub.chained('news_items').map((c) => [c.method, ...c.args])).toContainEqual([
+      'in',
+      'organizations.city_normalized',
+      ['Piru'],
+    ]);
   });
 
   it('reads a story by slug for member and coalition items only', async () => {
@@ -436,7 +711,7 @@ describe('SupabaseDataSource news', () => {
     expect(pub.chained('news_items').map((c) => [c.method, ...c.args])).toEqual([
       ['select', '*, organizations(name, slug, city_normalized)'],
       ['eq', 'slug', 'a-member-story-2026-10-13'],
-      ['eq', 'status', 'published'],
+      ...PUBLIC_NEWS_FILTERS,
       ['eq', 'external', false],
       ['in', 'source', ['member', 'coalition']],
       ['maybeSingle'],
@@ -450,6 +725,15 @@ describe('SupabaseDataSource news', () => {
     expect(await future.source.getNewsBySlug('a-member-story-2026-10-13')).toBeNull();
     const missing = dataSource({ news_items: null });
     expect(await missing.source.getNewsBySlug('a-member-story-2026-10-13')).toBeNull();
+    // A member's own moderated story, or a story whose organization is hidden, has no public page.
+    const moderated = dataSource({ news_items: { ...STORY, moderated: true } });
+    expect(await moderated.source.getNewsBySlug('a-member-story-2026-10-13')).toBeNull();
+    const hiddenOrg = dataSource({ news_items: { ...STORY, organizations: null } });
+    expect(await hiddenOrg.source.getNewsBySlug('a-member-story-2026-10-13')).toBeNull();
+    const coalition = dataSource({
+      news_items: { ...STORY, source: 'coalition', org_id: null, organizations: null },
+    });
+    expect((await coalition.source.getNewsBySlug('a-member-story-2026-10-13'))?.id).toBe(UUIDS.a);
   });
 
   it("lists the latest stories and one organization's stories", async () => {
@@ -465,6 +749,7 @@ describe('SupabaseDataSource news', () => {
     expect(await forOrg.source.listNewsForOrganization(ORG.id, 4)).toHaveLength(1);
     const methods = forOrg.pub.chained('news_items').map((c) => [c.method, ...c.args]);
     expect(methods).toContainEqual(['eq', 'org_id', ORG.id]);
+    for (const filter of PUBLIC_NEWS_FILTERS) expect(methods).toContainEqual(filter);
     expect(methods.filter((m) => m[0] === 'order')).toEqual([
       ['order', 'published_at', { ascending: false }],
       ['order', 'created_at', { ascending: false }],
@@ -472,6 +757,8 @@ describe('SupabaseDataSource news', () => {
     ]);
     expect(methods).toContainEqual(['limit', 4]);
     expect(await forOrg.source.listNewsForOrganization('nope', 4)).toEqual([]);
+    const hidden = dataSource({ news_items: [{ ...STORY, organizations: null }] });
+    expect(await hidden.source.listNewsForOrganization(ORG.id, 4)).toEqual([]);
   });
 });
 
@@ -558,6 +845,8 @@ describe('SupabaseDataSource policy positions', () => {
     expect(pub.chained('sign_ons').map((c) => [c.method, ...c.args])).toEqual([
       ['select', 'signed_at, organizations(name, slug, city_normalized)'],
       ['eq', 'position_id', UUIDS.d],
+      ['eq', 'organizations.irs_status', 'active'],
+      ['eq', 'organizations.admin_hidden', false],
       ['order', 'signed_at', { ascending: true }],
     ]);
     expect(pub.calls.filter((c) => c.method === 'rpc')).toEqual([]);
@@ -652,7 +941,7 @@ describe('SupabaseDataSource errors', () => {
 });
 
 describe('the names the backend calls exist in the migrations', () => {
-  it('drives every method and finds each rpc and table it used in the migration SQL', async () => {
+  it('drives every method and finds each rpc, table and column it relies on in the migration SQL', async () => {
     const { source, pub, admin } = dataSource(
       {
         'rpc:search_organizations': [],
@@ -664,9 +953,9 @@ describe('the names the backend calls exist in the migrations', () => {
         'rpc:sign_on_count': 0,
         'rpc:settings_get': [],
       },
-      { 'rpc:match_candidates': [], quiz_results: { id: UUIDS.b } },
+      { 'rpc:match_candidates': [], quiz_results: [{ id: UUIDS.b }] },
     );
-    await source.searchOrganizations({});
+    await source.searchOrganizations({ city: 'Thousand Oaks' });
     await source.getOrganizationBySlug('x');
     await source.getOrganizationByEin('123456789');
     await source.findOrganizationsByNameOrEin('food');
@@ -680,7 +969,8 @@ describe('the names the backend calls exist in the migrations', () => {
       questionBankVersion: 1,
     });
     await source.getQuizResult(UUIDS.b);
-    await source.listNews({});
+    await source.setQuizResultEmail(UUIDS.b, 'donor@example.org');
+    await source.listNews({ city: 'Ojai' });
     await source.getNewsBySlug('x');
     await source.listLatestNews(3);
     await source.listNewsForOrganization(UUIDS.a, 3);
@@ -709,14 +999,38 @@ describe('the names the backend calls exist in the migrations', () => {
     expect(rpcNames).toEqual([...expectedRpc].sort());
     expect(tableNames).toEqual([...expectedTables].sort());
 
+    // Every migration in order, so a function an integration migration drops and creates again
+    // (search_organizations, with its cities parameter) is read in its latest form.
     const dir = path.join(process.cwd(), 'supabase', 'migrations');
-    const functions = await readFile(path.join(dir, '20261027000400_functions.sql'), 'utf8');
-    const tables = await readFile(path.join(dir, '20261027000200_tables.sql'), 'utf8');
+    const files = (await readdir(dir)).filter((name) => name.endsWith('.sql')).sort();
+    const sql = (
+      await Promise.all(files.map((name) => readFile(path.join(dir, name), 'utf8')))
+    ).join('\n');
     for (const name of rpcNames) {
-      expect(functions, name).toContain(`create or replace function public.${name}(`);
+      expect(sql, name).toMatch(new RegExp(`create (or replace )?function public\\.${name}\\(`));
     }
     for (const name of tableNames) {
-      expect(tables, name).toContain(`create table public.${name} (`);
+      expect(sql, name).toContain(`create table public.${name} (`);
+    }
+
+    // The parameters and columns the public reads filter on, the results page reads and the quiz
+    // writes, each added by a migration.
+    const searchArgs = pub.rpcCall('search_organizations')?.args[1] as Record<string, unknown>;
+    expect(Object.keys(searchArgs)).toContain('cities');
+    expect(sql).toMatch(/create function public\.search_organizations\([^)]*cities text\[\]/);
+    expect(sql).toMatch(/returns table \([^)]*updated_at timestamptz,\s+total_count bigint/);
+    expect(sql).toMatch(/add column admin_hidden boolean not null default false/);
+    expect(sql).toMatch(/add column merged_into uuid/);
+    expect(sql).toMatch(
+      /alter table public\.news_items\s+add column moderated boolean not null default false/,
+    );
+    expect(sql).toMatch(/add column shown_count int/);
+    expect(sql).toMatch(/add column revenue_source/);
+    const filteredColumns = [...pub.calls, ...admin.calls]
+      .filter((call) => call.method === 'eq' || call.method === 'in')
+      .map((call) => String(call.args[0]).split('.').at(-1));
+    for (const column of ['admin_hidden', 'moderated', 'irs_status', 'city_normalized']) {
+      expect(filteredColumns, column).toContain(column);
     }
   });
 });

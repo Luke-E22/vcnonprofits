@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { SubmitButton } from '@/components/form';
@@ -8,13 +9,16 @@ import { MembershipCompForm } from '@/components/admin/MembershipCompForm';
 import { MergeForm } from '@/components/admin/MergeForm';
 import { OrganizationEditForm } from '@/components/admin/OrganizationEditForm';
 import { AdminUnavailable } from '@/components/admin/AdminUnavailable';
-import { formatDateLong, formatEin } from '@/lib/data/format';
+import { formatEin } from '@/lib/data/format';
 import { isUuid } from '@/lib/data/shared';
 import { getAdminContext } from '@/lib/admin/guard';
-import { hideReasonText, type AdminHide } from '@/lib/admin/hides';
 import { membershipText } from '@/lib/admin/labels';
 import { isStripeManaged } from '@/lib/admin/memberships';
-import { getOrganizationDetail } from '@/lib/admin/organizations';
+import {
+  getOrganizationDetail,
+  hiddenText,
+  type OrganizationReference,
+} from '@/lib/admin/organizations';
 import {
   endOrganizationMembership,
   mergeOrganization,
@@ -54,11 +58,25 @@ function featuredReason(
   return reasons.length ? `Off until the next recompute (${reasons.join(', ')} set)` : 'Off';
 }
 
-function hideText(hide: AdminHide, irsStatus: string): string {
-  const when = `${hideReasonText(hide)} on ${formatDateLong(hide.at)}`;
-  return irsStatus === 'active'
-    ? `${when}. The IRS refresh showed it again; the Data screen hides it again.`
-    : when;
+const IRS_STATUS_TEXT: Record<string, string> = {
+  active: 'Active',
+  revoked: 'Revoked: hidden from the site',
+  unknown: 'Unknown: hidden from the site',
+};
+
+/** An organization named on this page, linked to its own admin page, with its EIN. */
+function OrganizationLink({ organization }: { organization: OrganizationReference }) {
+  return (
+    <>
+      <Link
+        href={`/admin/organizations/${organization.id}`}
+        className="text-link underline underline-offset-2"
+      >
+        {organization.name}
+      </Link>{' '}
+      <span className="font-mono">({formatEin(organization.ein)})</span>
+    </>
+  );
 }
 
 export default async function AdminOrganizationPage({
@@ -81,8 +99,9 @@ export default async function AdminOrganizationPage({
   if (!isUuid(id)) notFound();
   const detail = await getOrganizationDetail(context.admin, id);
   if (!detail) notFound();
-  const { organization: org, membership, claimedByEmail, hide } = detail;
-  const active = org.irs_status === 'active';
+  const { organization: org, membership, claimedByEmail, mergedInto, mergedFrom } = detail;
+  const hidden = hiddenText(org);
+  const merged = org.merged_into !== null;
   const stripeManaged = isStripeManaged(membership);
 
   return (
@@ -102,25 +121,58 @@ export default async function AdminOrganizationPage({
           </Fact>
           <Fact label="City">{org.city_normalized ?? 'Unknown'}</Fact>
           <Fact label="IRS status">
-            {active ? 'Active' : `${org.irs_status}, hidden from the site`}
+            {IRS_STATUS_TEXT[org.irs_status] ?? org.irs_status}
+            <span className="t-caption block text-ink-muted">
+              From the IRS file. The monthly refresh sets it; it is not edited here.
+            </span>
           </Fact>
-          {hide ? <Fact label="Admin hide">{hideText(hide, org.irs_status)}</Fact> : null}
+          <Fact label="Admin hide">
+            {mergedInto ? (
+              <>
+                Merged into <OrganizationLink organization={mergedInto} />
+              </>
+            ) : merged ? (
+              'Merged into another organization'
+            ) : org.admin_hidden ? (
+              'Hidden by an admin'
+            ) : (
+              'Not hidden'
+            )}
+          </Fact>
           <Fact label="Verified">{org.verified ? 'Yes' : 'No'}</Fact>
           <Fact label="Claimed by">{claimedByEmail ?? 'Unclaimed'}</Fact>
           <Fact label="Featured">{featuredReason(org, Boolean(membership?.featured_addon))}</Fact>
           <Fact label="Membership">{membershipText(membership)}</Fact>
           <Fact label="Source">{org.source === 'manual' ? 'Added by hand' : 'IRS file'}</Fact>
           <Fact label="Public profile">
-            {active ? (
+            {hidden ? (
+              'Hidden'
+            ) : (
               <a href={`/directory/${org.slug}`} className="text-link underline underline-offset-2">
                 /directory/{org.slug}
               </a>
-            ) : (
-              'None while it is hidden'
             )}
           </Fact>
         </dl>
       </section>
+
+      {mergedFrom.length > 0 ? (
+        <section aria-labelledby="merged-from-heading" className="flex flex-col gap-space-4">
+          <h3 id="merged-from-heading" className="t-heading-2">
+            Merged into this organization
+          </h3>
+          <p className="t-body-sm text-ink-muted">
+            Duplicates merged into {org.name}. Each stays hidden, and what it had moved here.
+          </p>
+          <ul className="flex flex-col gap-space-2">
+            {mergedFrom.map((source) => (
+              <li key={source.id} className="t-body">
+                <OrganizationLink organization={source} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       <section aria-labelledby="edit-heading" className="flex flex-col gap-space-5">
         <h3 id="edit-heading" className="t-heading-2">
@@ -140,7 +192,8 @@ export default async function AdminOrganizationPage({
             donor_match_eligible: org.donor_match_eligible,
             featured_comped: org.featured_comped,
             founding_partner: org.founding_partner,
-            irs_status: org.irs_status,
+            admin_hidden: org.admin_hidden,
+            merged,
           }}
         />
       </section>
@@ -197,11 +250,30 @@ export default async function AdminOrganizationPage({
         <h3 id="merge-heading" className="t-heading-2">
           Merge into another organization
         </h3>
-        <p className="t-body vcn-prose text-ink-muted">
-          For duplicates. Everything attached to {org.name} moves to the organization you name, and{' '}
-          {org.name} is hidden, not deleted.
-        </p>
-        <MergeForm action={mergeOrganization} organizationId={org.id} organizationName={org.name} />
+        {merged ? (
+          <p className="t-body vcn-prose">
+            {org.name} is already merged
+            {mergedInto ? (
+              <>
+                {' into '}
+                <OrganizationLink organization={mergedInto} />
+              </>
+            ) : null}
+            . Untick Hidden from the site above to show it again and clear the merge record.
+          </p>
+        ) : (
+          <>
+            <p className="t-body vcn-prose text-ink-muted">
+              For duplicates. Everything attached to {org.name} moves to the organization you name,
+              and {org.name} is hidden, not deleted.
+            </p>
+            <MergeForm
+              action={mergeOrganization}
+              organizationId={org.id}
+              organizationName={org.name}
+            />
+          </>
+        )}
       </section>
     </div>
   );

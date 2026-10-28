@@ -85,9 +85,11 @@ export function orgToCardProps(org: OrgCardData): OrgCardProps {
 }
 
 /**
- * NewsItem props from a feed row. The source is the organization's name, or the coalition's for a
- * coalition announcement. Member and coalition stories link to /news/[slug]; RSS items open the
- * source in a new tab (SPEC 5.6).
+ * NewsItem props from a feed row. The source is the coalition's name for a coalition announcement
+ * and the organization's name for anything else. A member or RSS item never goes out under the
+ * coalition's name: the data layer leaves out one whose organization is hidden, and if one reaches
+ * this function anyway its source is left empty. Member and coalition stories link to
+ * /news/[slug]; RSS items open the source in a new tab (SPEC 5.6).
  */
 export function newsToItemProps(item: NewsItemWithOrg): NewsItemProps {
   const external = item.external || item.source === 'rss';
@@ -97,7 +99,7 @@ export function newsToItemProps(item: NewsItemWithOrg): NewsItemProps {
       ? `/news/${item.slug}`
       : undefined;
   return {
-    source: item.organization?.name ?? site.name,
+    source: item.source === 'coalition' ? site.name : (item.organization?.name ?? ''),
     date: item.published_at ? formatDateCard(item.published_at) || undefined : undefined,
     headline: item.headline,
     excerpt: item.excerpt ?? undefined,

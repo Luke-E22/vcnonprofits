@@ -42,6 +42,7 @@ import {
 import { StripeSetupError, type StripeSetupErrorCode } from '@/lib/stripe/checkout';
 
 import {
+  ALREADY_FEATURED,
   CHECKOUT_FAILED,
   CHOOSE_A_PLAN,
   FEATURED_FULL_UNNAMED,
@@ -163,6 +164,7 @@ describe('startCheckout', () => {
     stripe_not_configured: PAYMENT_NOT_SET_UP,
     price_not_configured: PAYMENT_NOT_SET_UP,
     membership_exists: MEMBERSHIP_EXISTS,
+    already_featured: ALREADY_FEATURED,
     featured_cap_reached: 'Featured is full in Food, housing and crisis.',
     invalid_tier: CHOOSE_A_PLAN,
     membership_not_active: CHECKOUT_FAILED,
@@ -199,6 +201,25 @@ describe('startCheckout', () => {
     );
     const state = errorOf(await startCheckout(INITIAL_CHECKOUT_STATE, form(VALID)));
     expect(state.notice?.action).toEqual({ label: 'Go to your dashboard', href: '/dashboard' });
+  });
+
+  it('asks an organization that is Featured already to clear the box, with no waitlist', async () => {
+    mocks.createMembershipCheckout.mockRejectedValue(
+      new StripeSetupError('already_featured', 'Founding partners are Featured already.'),
+    );
+    const state = errorOf(
+      await startCheckout(INITIAL_CHECKOUT_STATE, form({ ...VALID, featured: 'on' })),
+    );
+    expect(state.code).toBe('already_featured');
+    expect(state.notice).toEqual({
+      tone: 'gold',
+      title: 'Your organization is Featured already.',
+      body: 'It carries the Featured tag through the coalition, so there is no add-on to buy. Clear the Featured box to continue with your plan alone.',
+    });
+    expect(state.orgError).toBeNull();
+    expect(state.waitlist).toBeNull();
+    expect(mocks.fullCausesFor).not.toHaveBeenCalled();
+    expect(state.values).toEqual({ orgId: ORG_ID, featured: true });
   });
 
   it('offers every listed cause on the waitlist when the cap cannot be re-read, naming none as full', async () => {
@@ -246,7 +267,7 @@ describe('startCheckout', () => {
 
 describe('joinFeaturedWaitlist', () => {
   /** The request client: featured_waitlist_public_insert lets anon and authenticated insert. */
-  function fakeClient(error: { message: string } | null = null) {
+  function fakeClient(error: { message: string; code?: string } | null = null) {
     const insert = vi.fn(async () => ({ error }));
     const from = vi.fn(() => ({ insert }));
     return { client: { from }, from, insert };
@@ -309,9 +330,29 @@ describe('joinFeaturedWaitlist', () => {
     expect(state).toMatchObject({ status: 'error', message: WAITLIST_NOT_SET_UP });
   });
 
+  it('answers a repeat request with the same success: the person is on the list already', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { client, insert } = fakeClient({
+      message:
+        'duplicate key value violates unique constraint "featured_waitlist_org_cause_email_key"',
+      code: '23505',
+    });
+    mocks.createClient.mockResolvedValue(client);
+    const state = await joinFeaturedWaitlist(
+      INITIAL_WAITLIST_STATE,
+      form({ email: 'Director@FoodBank.example', cause: 'basic_needs', orgId: ORG_ID }),
+    );
+    expect(insert).toHaveBeenCalledTimes(1);
+    expect(state).toEqual({
+      status: 'success',
+      message: 'You are on the Featured waitlist for Food, housing and crisis.',
+    });
+    expect(log).not.toHaveBeenCalled();
+  });
+
   it('reports a failed insert in voice', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { client } = fakeClient({ message: 'violates check constraint' });
+    const { client } = fakeClient({ message: 'violates check constraint', code: '23514' });
     mocks.createClient.mockResolvedValue(client);
     const state = await joinFeaturedWaitlist(
       INITIAL_WAITLIST_STATE,

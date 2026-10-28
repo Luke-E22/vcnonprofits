@@ -14,22 +14,45 @@ import {
   TextField,
 } from '@/components/form';
 
-export function TagChipsDemo() {
-  const [arts, setArts] = useState(true);
-  const [environment, setEnvironment] = useState(false);
+const CHIP_LABELS = ['Arts and culture', 'Education', 'Youth', 'Environment', 'Health', 'Seniors'];
+
+// Draws each chip's invisible touch target (its ::before) as a dashed outline, for the styleguide only.
+const SHOW_TARGETS =
+  '[&_button]:before:outline-1 [&_button]:before:outline-dashed [&_button]:before:outline-line-strong';
+
+export interface TagChipsDemoProps {
+  /** Names the list of chips. */
+  label: string;
+  /** Outline each chip's 44px touch target. */
+  showTargets?: boolean;
+}
+
+/** A row of filter chips on the shared vcn-chips list, the way the Directory filters use them. */
+export function TagChipsDemo({ label, showTargets = false }: TagChipsDemoProps) {
+  const [pressed, setPressed] = useState<ReadonlySet<string>>(() => new Set(['Arts and culture']));
+
+  function toggle(chip: string) {
+    setPressed((current) => {
+      const next = new Set(current);
+      if (next.has(chip)) next.delete(chip);
+      else next.add(chip);
+      return next;
+    });
+  }
+
   return (
-    <>
-      <Tag onClick={() => setArts((v) => !v)} pressed={arts} tone={arts ? 'pacific' : 'neutral'}>
-        Arts & culture
-      </Tag>
-      <Tag
-        onClick={() => setEnvironment((v) => !v)}
-        pressed={environment}
-        tone={environment ? 'pacific' : 'neutral'}
-      >
-        Environment
-      </Tag>
-    </>
+    <ul aria-label={label} className={showTargets ? `vcn-chips ${SHOW_TARGETS}` : 'vcn-chips'}>
+      {CHIP_LABELS.map((chip) => {
+        const on = pressed.has(chip);
+        return (
+          <li key={chip}>
+            <Tag tone={on ? 'pacific' : 'neutral'} pressed={on} onClick={() => toggle(chip)}>
+              {chip}
+            </Tag>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -172,6 +195,7 @@ export function FormDemo() {
         options={CITIES}
       />
       <TextArea id="sg-mission" label="Mission" hint="One or two sentences in your own words." />
+      <TextField id="sg-publish-at" label="Publish at" type="datetime-local" hint="Pacific time." />
       <Fieldset legend="Cities served" hint="Check every city your programs reach.">
         <CheckboxField id="sg-serve-ojai" name="cities" value="ojai" label="Ojai" defaultChecked />
         <CheckboxField id="sg-serve-ventura" name="cities" value="ventura" label="Ventura" />
@@ -181,6 +205,15 @@ export function FormDemo() {
           label="We serve the whole county"
           hint="Check this if your programs reach all ten cities."
         />
+      </Fieldset>
+      <Fieldset
+        id="sg-causes"
+        legend="Cause areas"
+        hint="Choose up to five."
+        error="Choose at least one cause area."
+      >
+        <CheckboxField id="sg-cause-arts" name="causes" value="arts" label="Arts and culture" />
+        <CheckboxField id="sg-cause-youth" name="causes" value="youth" label="Youth" />
       </Fieldset>
       <FileField
         id="sg-logo"

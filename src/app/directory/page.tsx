@@ -51,8 +51,8 @@ export default async function DirectoryPage({ searchParams }: DirectoryPageProps
 
   const [result, stats] = await Promise.all([searchDirectory(data, filters), data.getStats()]);
 
-  // A page past the end, from an old link: go to the last page there is. A merged city result
-  // carries its total; the data layer reports 0 past the end, so then page 1 is read for it.
+  // A page past the end, from an old link: go to the last page there is. Supabase counts the rows
+  // it returns, so it reports a total of 0 past the end and page 1 is read for the total then.
   if (result.items.length === 0 && filters.page > 1) {
     const total =
       result.total > 0

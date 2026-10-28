@@ -12,7 +12,7 @@ import { data, isPreviewMode } from '@/lib/data';
 export const metadata: Metadata = {
   title: 'About',
   description:
-    'Ventura County Nonprofits is the coalition of every nonprofit in Ventura County: the Policy Agenda, the Directory, News and Donor Match.',
+    'Ventura County Nonprofits is a coalition for the nonprofits of Ventura County: the Policy Agenda, the Directory, News and Donor Match.',
 };
 
 function AboutSection({
@@ -94,24 +94,27 @@ export default async function AboutPage() {
 
   return (
     <>
+      {/* A coalition for the county's nonprofits, never "of every nonprofit": membership is
+          joined, positions are signed one organization at a time, and the Directory holds what
+          the IRS import kept. */}
       <PageHeader
         title="About"
-        lead="Ventura County Nonprofits is the coalition of every nonprofit in Ventura County."
+        lead="Ventura County Nonprofits is a coalition for the nonprofits of Ventura County."
       />
 
       <AboutSection id="what-we-are" title="What we are" first>
         <div className="t-body vcn-prose flex flex-col gap-space-4">
           <p>
-            We bring the county&apos;s nonprofits together so they speak with one voice to city
+            We bring nonprofits across the county together so they can speak with one voice to city
             councils, the Board of Supervisors and state agencies, and so donors, officials and the
             press can find them in one place.
           </p>
           <p>
             The coalition works through four parts. The Policy Agenda sets out the positions we take
-            and the organizations that sign them. The Directory lists the county&apos;s nonprofits
-            from public IRS records, and every listing is free. News carries what member
-            organizations publish. Donor Match is a short quiz that points donors to organizations
-            that fit what they care about.
+            and how many organizations signed each one. The Directory lists nonprofits across the
+            county, drawn from public IRS records, and every listing is free. News carries what
+            members publish and the coalition&apos;s own announcements. Donor Match is a short quiz
+            that points donors to organizations that fit what they care about.
           </p>
           <p>
             New West Symphony and Startup Ventura are the founding partners.
@@ -132,9 +135,11 @@ export default async function AboutPage() {
       <AboutSection id="policy-agenda" title="Policy Agenda">
         {positions.length > 0 ? (
           <>
+            {/* Not "lists every organization": a signature from a profile that is no longer public
+                is counted but not named (src/lib/data, SignOnPanel). */}
             <p className="t-body vcn-prose">
-              Each position states the position, the evidence and the ask, and lists every
-              organization that signed it.
+              Each position states the position, the evidence and the ask, and shows how many
+              organizations signed it.
             </p>
             <ul className="mt-space-5 grid gap-space-5 md:grid-cols-2">
               {positions.map((position) => (

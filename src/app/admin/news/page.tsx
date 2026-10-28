@@ -35,8 +35,14 @@ export const metadata: Metadata = {
 const STATUS_OPTIONS = [
   { value: '', label: 'Any' },
   { value: 'published', label: 'Published' },
-  { value: 'hidden', label: 'Hidden' },
+  { value: 'hidden', label: 'Hidden by the member' },
   { value: 'draft', label: 'Draft' },
+];
+
+const MODERATED_OPTIONS = [
+  { value: '', label: 'Any' },
+  { value: 'yes', label: 'Hidden by an admin' },
+  { value: 'no', label: 'Not hidden by an admin' },
 ];
 
 const SOURCE_OPTIONS = [
@@ -51,9 +57,10 @@ const SOURCE_LABELS: Record<string, string> = {
   rss: 'RSS',
   coalition: 'Coalition',
 };
+/** The status is the member's; an admin hide is shown beside it, never as a status. */
 const STATUS_LABELS: Record<string, string> = {
   published: 'Published',
-  hidden: 'Hidden',
+  hidden: 'Hidden by the member',
   draft: 'Draft',
 };
 
@@ -77,7 +84,8 @@ function HeadlineCell({ item }: { item: AdminNewsRow }) {
       </a>
     );
   }
-  if (item.status === 'published' && hasStoryPage(item)) {
+  // Only a story the public can read links to its page; any other would be a 404.
+  if (item.onFeed && hasStoryPage(item)) {
     return (
       <Link href={`/news/${item.slug}`} className="text-link underline underline-offset-2">
         {item.headline}
@@ -88,15 +96,17 @@ function HeadlineCell({ item }: { item: AdminNewsRow }) {
 }
 
 function RowActions({ item }: { item: AdminNewsRow }) {
-  const hidden = item.status === 'hidden';
-  // Only published stories can be hidden, so Unhide always puts a story back as it was. A draft is
-  // the member's and stays theirs.
-  const canToggle = hidden || item.status === 'published';
+  // Hide and Unhide set the admin hide (moderated) and never the status, so Unhide gives the story
+  // back to the member exactly as they left it. A draft is not on the feed and stays theirs. The
+  // form keeps its key when the row flips, so an outcome with details (an unhidden story that
+  // stays off the feed, and why) or an error still shows after the page refreshes.
+  const hidden = item.moderated;
+  const canToggle = hidden || item.status !== 'draft';
   return (
     <div className="flex flex-col items-start gap-space-1">
       {canToggle ? (
         <AdminActionForm
-          key={hidden ? `unhide-${item.id}` : `hide-${item.id}`}
+          key={`visibility-${item.id}`}
           action={setNewsVisibility}
           showSuccess={false}
         >
@@ -163,9 +173,10 @@ export default async function AdminNewsPage({
       <section aria-labelledby="news-heading" className="flex flex-col gap-space-5">
         {heading}
         <p className="t-body vcn-prose text-ink-muted">
-          Every item, newest first. Hiding takes a published story off the feed without deleting it,
-          and Unhide puts it back. Drafts belong to the member and are not changed here. Only
-          coalition announcements can be featured.
+          Every item, newest first. Hide takes a story off the site without deleting it or changing
+          its status, and the member can no longer edit, unhide or delete it. Unhide lifts the admin
+          hide and leaves the story as the member had it. Drafts belong to the member and are not
+          changed here. Only coalition announcements can be featured.
         </p>
         <form
           method="get"
@@ -185,6 +196,12 @@ export default async function AdminNewsPage({
               label="Source"
               options={SOURCE_OPTIONS}
               defaultValue={filters.source}
+            />
+            <SelectField
+              id="moderated"
+              label="Admin hide"
+              options={MODERATED_OPTIONS}
+              defaultValue={filters.moderated}
             />
           </div>
           <div className="flex flex-wrap gap-space-3">
@@ -215,9 +232,21 @@ export default async function AdminNewsPage({
                     <span className="t-caption block text-gold">Featured</span>
                   ) : null}
                 </AdminRowHeader>
-                <AdminCell>{item.organization?.name ?? site.name}</AdminCell>
+                <AdminCell>
+                  {item.organization?.name ?? site.name}
+                  {item.organization && !item.organization.public ? (
+                    <span className="t-caption block text-ink-muted">
+                      Profile hidden, so its stories are off the feed
+                    </span>
+                  ) : null}
+                </AdminCell>
                 <AdminCell>{SOURCE_LABELS[item.source] ?? item.source}</AdminCell>
-                <AdminCell>{STATUS_LABELS[item.status] ?? item.status}</AdminCell>
+                <AdminCell>
+                  {STATUS_LABELS[item.status] ?? item.status}
+                  {item.moderated ? (
+                    <span className="t-caption block text-ink-muted">Hidden by an admin</span>
+                  ) : null}
+                </AdminCell>
                 <AdminCell className="whitespace-nowrap">
                   {item.published_at ? formatDateCard(item.published_at) : 'Not published'}
                 </AdminCell>
@@ -257,7 +286,7 @@ export default async function AdminNewsPage({
           totalPages={pages}
           label="News pages"
           hrefFor={(page) =>
-            `/admin/news${queryString({ status: filters.status, source: filters.source, page: page > 1 ? page : null })}`
+            `/admin/news${queryString({ status: filters.status, source: filters.source, moderated: filters.moderated, page: page > 1 ? page : null })}`
           }
         />
       </section>

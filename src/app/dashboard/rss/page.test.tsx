@@ -37,11 +37,14 @@ const ACTIVE = {
 
 afterEach(cleanup);
 
-async function renderRss(membership: FakeResponse, irsStatus = 'active') {
+async function renderRss(membership: FakeResponse, irsStatus = 'active', adminHidden = false) {
   const supabase = createFakeSupabase({
     responses: { 'rss_feeds.select': { data: [FEED] }, 'memberships.select': membership },
   });
-  state.page = readyMemberPage(supabase, dashboardOrganization({ irs_status: irsStatus }));
+  state.page = readyMemberPage(
+    supabase,
+    dashboardOrganization({ irs_status: irsStatus, admin_hidden: adminHidden }),
+  );
   render(await DashboardRssPage());
 }
 
@@ -66,6 +69,15 @@ describe('RSS tab', () => {
     expect(
       screen.getByText('Imports are paused while your profile is hidden from the Directory.'),
     ).toBeInTheDocument();
+  });
+
+  it('says the coalition hid the profile when an admin did', async () => {
+    await renderRss({ data: ACTIVE }, 'active', true);
+    expect(
+      screen.getByText('Imports are paused while your profile is hidden from the Directory.'),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/^The coalition has hidden your profile\./)).toBeInTheDocument();
+    expect(screen.queryByText(/The import runs every hour/)).toBeNull();
   });
 
   it('does not guess when the membership cannot be read', async () => {

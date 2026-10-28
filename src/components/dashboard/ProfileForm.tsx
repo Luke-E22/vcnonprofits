@@ -34,7 +34,6 @@ import {
 import { CAUSE_AREAS } from '@/data/cause-areas';
 import { CITY_OPTIONS } from '@/data/cities';
 
-import { FieldError } from '../form/shared';
 import { RangeField } from './RangeField';
 import { uploadLogo as browserUploadLogo, type LogoUploadResult } from './logo-upload';
 import { useDashboardAction, type DashboardAction } from './useDashboardAction';
@@ -139,8 +138,11 @@ export function ProfileForm({
   // A logo uploaded on a save that was then refused: sent again with the next save, so it is not
   // lost when the file input resets.
   const pendingLogo = state.status === 'error' ? textValue(state.values, 'logo_path') : '';
-  const causeErrorId = errors.cause_areas ? 'cause_areas-error' : undefined;
-  const cityErrorId = errors.cities_served ? 'cities_served-error' : undefined;
+  // Each group's error sits under its legend, where Fieldset renders it as "<id>-error", and is
+  // also linked to every box in the group, so it is heard on whichever box has focus. The group ids
+  // differ from the checkbox names, so form.elements never mixes a fieldset into a group.
+  const causeErrorId = errors.cause_areas ? 'cause-areas-error' : undefined;
+  const cityErrorId = errors.cities_served ? 'cities-served-error' : undefined;
 
   return (
     <form
@@ -239,7 +241,12 @@ export function ProfileForm({
         <h2 id="profile-where" className="t-heading-2 text-ink">
           Causes and cities
         </h2>
-        <Fieldset legend="Cause areas" hint="Choose up to five.">
+        <Fieldset
+          id="cause-areas"
+          legend="Cause areas"
+          hint="Choose up to five."
+          error={errors.cause_areas}
+        >
           {CAUSE_AREAS.map((cause) => (
             <CheckboxField
               key={cause.key}
@@ -251,11 +258,13 @@ export function ProfileForm({
               aria-describedby={causeErrorId}
             />
           ))}
-          {errors.cause_areas ? (
-            <FieldError id="cause_areas-error">{errors.cause_areas}</FieldError>
-          ) : null}
         </Fieldset>
-        <Fieldset legend="Cities served" hint="Every city where you run programs.">
+        <Fieldset
+          id="cities-served"
+          legend="Cities served"
+          hint="Every city where you run programs."
+          error={errors.cities_served}
+        >
           {CITY_OPTIONS.map((city) => (
             <CheckboxField
               key={city}
@@ -267,9 +276,6 @@ export function ProfileForm({
               aria-describedby={cityErrorId}
             />
           ))}
-          {errors.cities_served ? (
-            <FieldError id="cities_served-error">{errors.cities_served}</FieldError>
-          ) : null}
         </Fieldset>
         <CheckboxField
           id="countywide"

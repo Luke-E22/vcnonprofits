@@ -8,6 +8,7 @@ import { Button, Tag } from '@/components/ui';
 import { loadMemberPage } from './_lib/member';
 import { LOGOS_BUCKET } from './_lib/schemas';
 import { SLIDER_GROUPS, sliderValuesFrom } from './_lib/vector';
+import { hiddenProfileReason, profileVisibility } from './_lib/visibility';
 import { saveProfile } from './actions';
 
 export const metadata: Metadata = {
@@ -21,6 +22,7 @@ export default async function DashboardProfilePage() {
   const page = await loadMemberPage('/dashboard');
   if (page.kind !== 'ready') return <DashboardUnavailable reason={page.kind} />;
   const { supabase, organization: org } = page;
+  const hiddenReason = hiddenProfileReason(profileVisibility(org));
 
   const logoUrl = org.logo_path
     ? `${supabase.storage.from(LOGOS_BUCKET).getPublicUrl(org.logo_path).data.publicUrl}?v=${encodeURIComponent(org.updated_at)}`
@@ -43,17 +45,17 @@ export default async function DashboardProfilePage() {
           This is what the Directory and Donor Match know about {org.name}. Changes show on your
           public profile as soon as you save.
         </p>
-        {org.irs_status === 'active' ? (
+        {hiddenReason ? (
+          <Notice tone="gold" title="Your profile is hidden from the Directory.">
+            <p>
+              {hiddenReason} While it is hidden, the Directory, Donor Match and News leave your
+              organization out. You can still edit your profile here.
+            </p>
+          </Notice>
+        ) : (
           <Button variant="secondary" href={`/directory/${org.slug}`} icon="arrow">
             View your public profile
           </Button>
-        ) : (
-          <Notice tone="gold" title="Your profile is hidden from the Directory.">
-            <p>
-              The latest IRS file does not list your organization as active, so the Directory and
-              Donor Match leave it out. You can still edit it here.
-            </p>
-          </Notice>
         )}
       </div>
       <ProfileForm

@@ -1,7 +1,12 @@
 // Organizations in the admin (SPEC 4, 5.12, 8.2): the list filters, the list and row reads on the
 // service role client, the edit and row edit schemas, and the save every edit goes through. Every
-// organization is listed, hidden ones included, so an admin can find and restore a revoked or
-// merged row.
+// organization is listed, hidden ones included, so an admin can find and restore one.
+//
+// Two things keep an organization from the public, and the admin keeps them apart:
+// - irs_status is the IRS word on the exemption. The monthly refresh writes it; the admin only
+//   reads it.
+// - admin_hidden is an admin hide, and with merged_into the source of a merge. Hide and Unhide set
+//   it and nothing else. The refresh never writes it, so a hide or a merge outlives every refresh.
 
 import 'server-only';
 
@@ -10,14 +15,8 @@ import { z } from 'zod';
 import { CAUSE_KEYS } from '@/data/cause-areas';
 import { CITIES, POSTAL_PLACE_NAMES } from '@/data/cities';
 import type { AdminSupabaseClient } from '@/lib/supabase/admin';
-import {
-  IRS_STATUSES,
-  MEMBERSHIP_TIERS,
-  type Membership,
-  type Organization,
-} from '@/lib/supabase/types';
+import { MEMBERSHIP_TIERS, type Membership, type Organization } from '@/lib/supabase/types';
 
-import { clearHide, readHide, recordHide, type AdminHide } from './hides';
 import { membershipText } from './labels';
 import { ensureFoundingMembership } from './memberships';
 import {
@@ -89,6 +88,8 @@ export interface AdminOrganizationRow {
   name: string;
   city_normalized: string | null;
   irs_status: string;
+  admin_hidden: boolean;
+  merged_into: string | null;
   verified: boolean;
   featured: boolean;
   featured_comped: boolean;
@@ -100,7 +101,7 @@ export interface AdminOrganizationRow {
 }
 
 const LIST_COLUMNS =
-  'id, ein, slug, name, city_normalized, irs_status, verified, featured, featured_comped, founding_partner, donor_match_eligible, claimed_by';
+  'id, ein, slug, name, city_normalized, irs_status, admin_hidden, merged_into, verified, featured, featured_comped, founding_partner, donor_match_eligible, claimed_by';
 
 /** Digits and dashes only: the search is an EIN, whole or the start of one. */
 export function einSearchDigits(q: string): string | null {
@@ -158,6 +159,8 @@ export async function listOrganizations(
       name: String(row.name),
       city_normalized: (row.city_normalized as string | null) ?? null,
       irs_status: String(row.irs_status),
+      admin_hidden: Boolean(row.admin_hidden),
+      merged_into: (row.merged_into as string | null) ?? null,
       verified: Boolean(row.verified),
       featured: Boolean(row.featured),
       featured_comped: Boolean(row.featured_comped),
@@ -171,13 +174,40 @@ export async function listOrganizations(
   return { rows, total: count ?? 0 };
 }
 
+/**
+ * Why the public cannot see an organization, as one line for the admin ("Hidden: admin hide"), or
+ * null while it is public. The same rule as isPublicOrganization in src/lib/data/shared.ts.
+ */
+export function hiddenText(org: {
+  irs_status: string;
+  admin_hidden: boolean;
+  merged_into: string | null;
+}): string | null {
+  const reasons: string[] = [];
+  if (org.merged_into) reasons.push('merged into another organization');
+  else if (org.admin_hidden) reasons.push('admin hide');
+  if (org.irs_status !== 'active') reasons.push(`IRS status ${org.irs_status}`);
+  return reasons.length > 0 ? `Hidden: ${reasons.join(', ')}` : null;
+}
+
+/** Another organization named on the edit page: the one a merge went into, or one merged in. */
+export interface OrganizationReference {
+  id: string;
+  ein: string;
+  name: string;
+}
+
 export interface AdminOrganizationDetail {
   organization: Organization;
   membership: Membership | null;
   claimedByEmail: string | null;
-  /** The admin hide or merge on record, if any (src/lib/admin/hides.ts). */
-  hide: AdminHide | null;
+  /** The organization this one was merged into, when it was the source of a merge. */
+  mergedInto: OrganizationReference | null;
+  /** The organizations merged into this one, by name. */
+  mergedFrom: OrganizationReference[];
 }
+
+const REFERENCE_COLUMNS = 'id, ein, name';
 
 export async function getOrganizationDetail(
   admin: AdminSupabaseClient,
@@ -204,11 +234,37 @@ export async function getOrganizationDetail(
     claimedByEmail = profile.data?.email ?? null;
   }
 
+  let mergedInto: OrganizationReference | null = null;
+  if (organization.merged_into) {
+    const target = await admin
+      .from('organizations')
+      .select(REFERENCE_COLUMNS)
+      .eq('id', organization.merged_into)
+      .maybeSingle();
+    if (target.error) {
+      throw new Error(
+        `Could not read the organization it was merged into: ${target.error.message}`,
+      );
+    }
+    mergedInto = (target.data as OrganizationReference | null) ?? null;
+  }
+
+  const sources = await admin
+    .from('organizations')
+    .select(REFERENCE_COLUMNS)
+    .eq('merged_into', id)
+    .order('name', { ascending: true })
+    .order('ein', { ascending: true });
+  if (sources.error) {
+    throw new Error(`Could not read the organizations merged into it: ${sources.error.message}`);
+  }
+
   return {
     organization,
     membership: (membershipRead.data as Membership | null) ?? null,
     claimedByEmail,
-    hide: await readHide(admin, id),
+    mergedInto,
+    mergedFrom: (sources.data ?? []) as OrganizationReference[],
   };
 }
 
@@ -228,7 +284,10 @@ const httpUrl = (label: string) =>
     }, `${label} must start with https:// or http://.`)
     .transform((value) => (value === '' ? null : value));
 
-/** The inline edit form (SPEC 5.12). Checkbox groups arrive as lists, flags as booleans. */
+/**
+ * The inline edit form (SPEC 5.12). Checkbox groups arrive as lists, flags as booleans. The IRS
+ * status is not here: it is the IRS word, read only in the admin. admin_hidden is the hide.
+ */
 export const organizationEditSchema = z.object({
   name: z
     .string()
@@ -255,17 +314,17 @@ export const organizationEditSchema = z.object({
   donor_match_eligible: z.boolean(),
   featured_comped: z.boolean(),
   founding_partner: z.boolean(),
-  irs_status: z.enum(IRS_STATUSES, { message: 'Choose an IRS status.' }),
+  admin_hidden: z.boolean(),
 });
 
 export type OrganizationEditValues = z.output<typeof organizationEditSchema>;
 
-/** The row edit in the Organizations table (SPEC 5.12 "inline edit"): the flags and hiding. */
+/** The row edit in the Organizations table (SPEC 5.12 "inline edit"): the flags and the hide. */
 export const organizationQuickEditSchema = z.object({
   donor_match_eligible: z.boolean(),
   featured_comped: z.boolean(),
   founding_partner: z.boolean(),
-  hidden: z.boolean(),
+  admin_hidden: z.boolean(),
 });
 
 export type OrganizationQuickEditValues = z.output<typeof organizationQuickEditSchema>;
@@ -284,16 +343,17 @@ export interface OrganizationSaveOutcome {
 
 interface CurrentOrganization {
   id: string;
-  ein: string;
-  name: string;
   irs_status: string;
+  admin_hidden: boolean;
+  merged_into: string | null;
   founding_partner: boolean;
 }
 
 /**
  * Save an admin edit (SPEC 5.12, 8.2), then do what follows from it:
- * - an IRS status change records or clears the admin hide, so the monthly refresh cannot quietly
- *   undo it (src/lib/admin/hides.ts);
+ * - Hide and Unhide set admin_hidden and never touch irs_status. Unhiding the source of a merge
+ *   also clears merged_into, since only a hidden organization is ever merged into another; what
+ *   the merge moved stays where it went;
  * - a new founding partner without a membership gets the comped founding membership, so it can
  *   post News (src/lib/admin/memberships.ts);
  * - organizations.featured is derived again with reconcile_featured, never set by hand.
@@ -303,25 +363,20 @@ export async function saveOrganizationChanges(
   admin: AdminSupabaseClient,
   id: string,
   edits: OrganizationChanges,
-  options: {
-    /** The row edit's Hidden box: hide an active organization, or show a hidden one. */
-    hidden?: boolean;
-    now?: Date;
-  } = {},
 ): Promise<OrganizationSaveOutcome | null> {
-  const now = options.now ?? new Date();
   const read = await admin
     .from('organizations')
-    .select('id, ein, name, irs_status, founding_partner')
+    .select('id, irs_status, admin_hidden, merged_into, founding_partner')
     .eq('id', id)
     .maybeSingle();
   if (read.error) throw new Error(`Could not read the organization: ${read.error.message}`);
   const current = read.data as CurrentOrganization | null;
   if (!current) return null;
 
-  const changes: OrganizationChanges = { ...edits };
-  if (options.hidden === true && current.irs_status === 'active') changes.irs_status = 'unknown';
-  if (options.hidden === false && current.irs_status !== 'active') changes.irs_status = 'active';
+  const unmerging = edits.admin_hidden === false && current.merged_into !== null;
+  const changes: OrganizationChanges & { merged_into?: null } = unmerging
+    ? { ...edits, merged_into: null }
+    : { ...edits };
 
   const { error } = await admin.from('organizations').update(changes).eq('id', id);
   if (error) throw new Error(error.message);
@@ -329,31 +384,20 @@ export async function saveOrganizationChanges(
   const notes: string[] = [];
   const warnings: string[] = [];
 
-  const status = changes.irs_status;
-  if (status !== undefined && status !== current.irs_status) {
-    try {
-      if (status === 'active') {
-        await clearHide(admin, id);
-      } else {
-        const existing = await readHide(admin, id);
-        await recordHide(admin, {
-          orgId: id,
-          ein: current.ein,
-          name: changes.name ?? current.name,
-          reason: existing?.reason ?? 'hidden',
-          irsStatus: status,
-          targetEin: existing?.targetEin ?? null,
-          at: existing?.at ?? now.toISOString(),
-        });
-        notes.push(
-          'Hidden from the Directory and Donor Match. The Data screen puts it back if the IRS refresh shows it again.',
-        );
-      }
-    } catch (hideError) {
-      warnings.push(
-        status === 'active'
-          ? `The old hide record was not cleared: ${errorMessage(hideError)}`
-          : `The hide was not recorded, so the next IRS refresh may show it again: ${errorMessage(hideError)}`,
+  if (edits.admin_hidden === true && !current.admin_hidden) {
+    notes.push(
+      'Hidden from the Directory, News and Donor Match. The IRS refresh never undoes an admin hide.',
+    );
+  }
+  if (edits.admin_hidden === false && current.admin_hidden) {
+    notes.push(
+      unmerging
+        ? 'Shown again, and no longer recorded as merged. What the merge moved stays with the other organization.'
+        : 'The admin hide is removed.',
+    );
+    if (current.irs_status !== 'active') {
+      notes.push(
+        `It stays hidden while the IRS lists it as ${current.irs_status}. The IRS refresh decides that.`,
       );
     }
   }

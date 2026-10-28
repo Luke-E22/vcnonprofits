@@ -39,7 +39,8 @@ export function OrgCard({
 
   const body = (
     <>
-      <div className="vcn-org-head">
+      {/* With both status Tags the head wraps, so the Tags drop below a name that needs the room. */}
+      <div className={cx('vcn-org-head', verified && featured && 'vcn-org-head-wrap')}>
         <div>
           <h3 className="vcn-org-name">{name}</h3>
           {meta ? <div className="vcn-org-meta">{meta}</div> : null}

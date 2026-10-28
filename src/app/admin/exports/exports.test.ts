@@ -46,6 +46,11 @@ const PROSPECTS = [
   },
 ];
 
+/** A browser download, or with router headers a request from the Next.js client router. */
+function request(headers: Record<string, string> = {}): Request {
+  return new Request('https://vcnonprofits.com/admin/exports/file.csv', { headers });
+}
+
 function lines(text: string): string[] {
   return text.split('\r\n').filter((line) => line.length > 0);
 }
@@ -67,20 +72,39 @@ describe.each([
 ])('GET /admin/exports/%s gate', (_name, GET) => {
   it('redirects someone who is not an admin, through requireAdmin', async () => {
     mocks.requireAdmin.mockImplementation(async () => redirect('/'));
-    await expect(GET()).rejects.toMatchObject({ digest: expect.stringContaining('NEXT_REDIRECT') });
+    await expect(GET(request())).rejects.toMatchObject({
+      digest: expect.stringContaining('NEXT_REDIRECT'),
+    });
     expect(mocks.createAdminClient).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a prefetch', { RSC: '1', 'Next-Router-Prefetch': '1' }],
+    ['a segment prefetch', { RSC: '1', 'Next-Router-Segment-Prefetch': '/_tree' }],
+    ['a client navigation', { RSC: '1' }],
+  ])(
+    'answers %s from the Next.js router with an empty 204 and runs nothing',
+    async (_label, headers) => {
+      mocks.requireAdmin.mockResolvedValue(ADMIN);
+      const response = await GET(request(headers));
+      expect(response.status).toBe(204);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(await response.text()).toBe('');
+      expect(mocks.requireAdmin).not.toHaveBeenCalled();
+      expect(mocks.createAdminClient).not.toHaveBeenCalled();
+    },
+  );
+
   it('answers 403 if a non-admin profile ever gets past requireAdmin', async () => {
     mocks.requireAdmin.mockResolvedValue(MEMBER);
-    const response = await GET();
+    const response = await GET(request());
     expect(response.status).toBe(403);
     expect(mocks.createAdminClient).not.toHaveBeenCalled();
   });
 
   it('answers 200 with the preview notice when Supabase is not configured, like the pages', async () => {
     mocks.requireAdmin.mockResolvedValue(null);
-    const response = await GET();
+    const response = await GET(request());
     expect(response.status).toBe(200);
     expect(response.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
     expect(response.headers.get('Content-Disposition')).toBeNull();
@@ -92,7 +116,7 @@ describe.each([
   it('answers 503 when the service role key is missing', async () => {
     mocks.requireAdmin.mockResolvedValue(ADMIN);
     mocks.createAdminClient.mockReturnValue(null);
-    const response = await GET();
+    const response = await GET(request());
     expect(response.status).toBe(503);
   });
 
@@ -101,21 +125,21 @@ describe.each([
     mocks.createAdminClient.mockReturnValue(
       fakeSupabase(() => ({ error: { message: 'timeout' } })).client,
     );
-    const response = await GET();
+    const response = await GET(request());
     expect(response.status).toBe(500);
     expect(response.headers.get('Content-Type')).toContain('text/plain');
   });
 });
 
 describe('GET /admin/exports/prospects.csv', () => {
-  it('streams every unverified active organization with the header in order', async () => {
+  it('streams every unverified public organization with the header in order', async () => {
     mocks.requireAdmin.mockResolvedValue(ADMIN);
     const fake = fakeSupabase((call) =>
       call.kind === 'query' && call.table === 'organizations' ? { data: PROSPECTS } : undefined,
     );
     mocks.createAdminClient.mockReturnValue(fake.client);
 
-    const response = await getProspects();
+    const response = await getProspects(request());
     expect(response.status).toBe(200);
     expect(response.headers.get('Content-Type')).toBe('text/csv; charset=utf-8');
     expect(response.headers.get('Content-Disposition')).toBe(
@@ -160,6 +184,8 @@ describe('GET /admin/exports/prospects.csv', () => {
     expect(read.table).toBe('organizations');
     expect(eqValue(read, 'verified')).toBe(false);
     expect(eqValue(read, 'irs_status')).toBe('active');
+    // An organization an admin hid or merged has no public profile, so it is not a prospect.
+    expect(eqValue(read, 'admin_hidden')).toBe(false);
   });
 
   it('pages through the table until a short page', async () => {
@@ -173,7 +199,7 @@ describe('GET /admin/exports/prospects.csv', () => {
     const fake = fakeSupabase(() => ({ data: page++ === 0 ? full : [PROSPECTS[0]] }));
     mocks.createAdminClient.mockReturnValue(fake.client);
 
-    const text = await (await getProspects()).text();
+    const text = await (await getProspects(request())).text();
     expect(lines(text)).toHaveLength(1 + 1000 + 1);
     const ranges = fake.calls.map((call) =>
       call.kind === 'query' ? call.modifiers.find((m) => m.method === 'range')?.args : null,
@@ -223,7 +249,7 @@ describe('GET /admin/exports/members.csv', () => {
     });
     mocks.createAdminClient.mockReturnValue(fake.client);
 
-    const response = await getMembers();
+    const response = await getMembers(request());
     expect(response.status).toBe(200);
     expect(response.headers.get('Content-Disposition')).toBe(
       'attachment; filename="vcn-members-2026-10-28.csv"',

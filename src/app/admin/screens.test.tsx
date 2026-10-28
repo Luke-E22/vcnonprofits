@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 
 const mocks = vi.hoisted(() => ({
   requireAdmin: vi.fn(),
@@ -23,7 +24,16 @@ vi.mock('@/lib/irs/run-import', () => ({
   ImportRefusedError: class extends Error {},
 }));
 
-import { IDLE_STATE } from '@/lib/admin/action-state';
+import { ActionMessage } from '@/components/admin/AdminActionForm';
+import { OrganizationEditForm } from '@/components/admin/OrganizationEditForm';
+import {
+  actionError,
+  actionOk,
+  formValues,
+  IDLE_STATE,
+  type AdminActionState,
+} from '@/lib/admin/action-state';
+import { runImport } from '@/lib/irs/run-import';
 import {
   eqValue,
   fakeSupabase,
@@ -31,10 +41,9 @@ import {
   type RecordedCall,
   type RecordedQuery,
 } from '@/lib/admin/test-helpers';
-import { hideKey } from '@/lib/admin/hides';
 import { FOUNDING_PARTNER_VECTORS, NEW_WEST_SYMPHONY_EIN } from '@/lib/match/vectors';
 
-import { reapplyAdminHides } from './data/actions';
+import { runIrsRefreshNow } from './data/actions';
 import AdminDataPage from './data/page';
 import AdminExportsPage from './exports/page';
 import AdminMatchPage from './match/page';
@@ -69,6 +78,8 @@ const ORGANIZATION = {
   name: 'New West Symphony',
   city_normalized: 'Thousand Oaks',
   irs_status: 'active',
+  admin_hidden: false,
+  merged_into: null as string | null,
   verified: true,
   featured: true,
   featured_comped: false,
@@ -107,6 +118,7 @@ const NEWS = [
     headline: 'The coalition meets in November',
     source: 'coalition',
     status: 'published',
+    moderated: false,
     category: 'Coalition',
     featured: true,
     external: false,
@@ -120,14 +132,21 @@ const NEWS = [
     slug: 'feed-item',
     headline: 'Food drive this weekend',
     source: 'rss',
-    status: 'hidden',
+    // Hidden by an admin: moderated, with the status left as it was.
+    status: 'published',
+    moderated: true,
     category: null,
     featured: false,
     external: true,
     url: 'https://foodshare.example.org/drive',
     published_at: '2026-10-26T17:00:00Z',
     created_at: '2026-10-26T17:00:00Z',
-    organizations: { name: 'Food Share', slug: 'food-share-oxnard' },
+    organizations: {
+      name: 'Food Share',
+      slug: 'food-share-oxnard',
+      irs_status: 'active',
+      admin_hidden: false,
+    },
   },
   {
     id: '77777777-7777-4777-8777-777777777777',
@@ -135,13 +154,19 @@ const NEWS = [
     headline: 'Our spring gala',
     source: 'member',
     status: 'draft',
+    moderated: false,
     category: 'Arts and culture',
     featured: false,
     external: false,
     url: null,
     published_at: null,
     created_at: '2026-10-25T17:00:00Z',
-    organizations: { name: 'Ojai Arts', slug: 'ojai-arts-ojai' },
+    organizations: {
+      name: 'Ojai Arts',
+      slug: 'ojai-arts-ojai',
+      irs_status: 'active',
+      admin_hidden: false,
+    },
   },
 ];
 
@@ -180,6 +205,8 @@ function respond(call: RecordedCall) {
   switch (q.table) {
     case 'organizations':
       if (q.action !== 'select') return { data: null };
+      // Nothing was merged into the organization unless a test says so.
+      if (eqValue(q, 'merged_into') !== undefined) return { data: [] };
       return single ? { data: ORGANIZATION } : { data: [ORGANIZATION], count: 1 };
     case 'memberships':
       return {
@@ -197,7 +224,9 @@ function respond(call: RecordedCall) {
       return { data: single ? { email: 'director@newwestsymphony.org' } : [] };
     case 'news_items':
       if (q.action === 'select' && eqValue(q, 'id'))
-        return { data: { id: NEWS_ID, source: 'coalition', status: 'published' } };
+        return {
+          data: { id: NEWS_ID, source: 'coalition', status: 'published', moderated: false },
+        };
       if (q.action === 'select' && q.columns === 'slug') return { data: [] };
       return q.action === 'select' ? { data: NEWS, count: NEWS.length } : { data: null };
     case 'policy_positions':
@@ -348,17 +377,59 @@ describe('Organizations', () => {
     expect(list.modifiers).toContainEqual({ method: 'range', args: [0, 49] });
   });
 
-  it('links only an active organization to its public profile', async () => {
+  it.each([
+    ['the IRS lists as revoked', { irs_status: 'revoked' }, 'Hidden: IRS status revoked', false],
+    ['an admin hid', { admin_hidden: true }, 'Hidden: admin hide', true],
+    [
+      'was merged into another',
+      { admin_hidden: true, merged_into: '22222222-2222-4222-8222-222222222222' },
+      'Hidden: merged into another organization',
+      true,
+    ],
+    [
+      'an admin hid and the IRS lists as unknown',
+      { admin_hidden: true, irs_status: 'unknown' },
+      'Hidden: admin hide, IRS status unknown',
+      true,
+    ],
+  ])(
+    'shows Hidden instead of a public profile link for an organization %s',
+    async (_label, row, text, adminHidden) => {
+      fakeWith((call) =>
+        isQuery(call, 'organizations', 'select') && !single(call)
+          ? { data: [{ ...ORGANIZATION, ...row }], count: 1 }
+          : undefined,
+      );
+      render(await AdminOrganizationsPage({ searchParams: Promise.resolve({}) }));
+      const table = screen.getByRole('table', { name: 'Organizations' });
+      expect(within(table).queryByRole('link', { name: 'New West Symphony' })).toBeNull();
+      expect(within(table).getByText(text)).toBeInTheDocument();
+      // The row edit's box is the admin hide only; an IRS status never ticks it.
+      const hidden = within(table).getByLabelText('Hidden from the site');
+      if (adminHidden) expect(hidden).toBeChecked();
+      else expect(hidden).not.toBeChecked();
+    },
+  );
+
+  it('tells the admin that unticking the hide on a merged row undoes the merge record', async () => {
     fakeWith((call) =>
       isQuery(call, 'organizations', 'select') && !single(call)
-        ? { data: [{ ...ORGANIZATION, irs_status: 'revoked' }], count: 1 }
+        ? {
+            data: [
+              {
+                ...ORGANIZATION,
+                admin_hidden: true,
+                merged_into: '22222222-2222-4222-8222-222222222222',
+              },
+            ],
+            count: 1,
+          }
         : undefined,
     );
     render(await AdminOrganizationsPage({ searchParams: Promise.resolve({}) }));
-    const table = screen.getByRole('table', { name: 'Organizations' });
-    expect(within(table).queryByRole('link', { name: 'New West Symphony' })).toBeNull();
-    expect(within(table).getByText('Hidden: IRS status revoked')).toBeInTheDocument();
-    expect(within(table).getByLabelText('Hidden from the site')).toBeChecked();
+    expect(screen.getByLabelText('Hidden from the site')).toHaveAccessibleDescription(
+      /clears the merge record/,
+    );
   });
 
   it('searches by EIN prefix when the text is digits', async () => {
@@ -392,25 +463,32 @@ describe('Organizations', () => {
     expect(screen.getByRole('link', { name: /directory\/new-west-symphony/ })).toBeInTheDocument();
     // The name field says the IRS refresh sets it again.
     expect(screen.getByLabelText('Name')).toHaveAccessibleDescription(/IRS refresh/);
+    // The IRS status is read-only information; the hide is the admin hide box.
+    expect(screen.queryByRole('combobox', { name: 'IRS status' })).toBeNull();
+    expect(
+      screen.getByText('From the IRS file. The monthly refresh sets it; it is not edited here.'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Not hidden')).toBeInTheDocument();
+    expect(screen.getByLabelText('Hidden from the site')).not.toBeChecked();
+    expect(screen.getByLabelText('Hidden from the site')).toHaveAccessibleDescription(
+      /The IRS refresh never changes this/,
+    );
+    expect(screen.queryByRole('region', { name: 'Merged into this organization' })).toBeNull();
   });
 
-  it('shows a hidden organization with its admin hide and no public profile link', async () => {
+  it('shows a merged organization: where it went, no public profile link and no merge form', async () => {
+    const TARGET_ID = '22222222-2222-4222-8222-222222222222';
     fakeWith((call) => {
       if (isQuery(call, 'organizations', 'select') && single(call)) {
-        return { data: { ...ORGANIZATION, irs_status: 'active' } };
-      }
-      if (isQuery(call, 'settings', 'select') && single(call)) {
+        if (eqValue(call as RecordedQuery, 'id') === TARGET_ID) {
+          return { data: { id: TARGET_ID, ein: '770000002', name: 'New West Symphony Orchestra' } };
+        }
         return {
           data: {
-            key: hideKey(ORG_ID),
-            value: {
-              ein: '770000009',
-              name: 'New West Symphony',
-              reason: 'merged',
-              irs_status: 'unknown',
-              target_ein: '770406042',
-              at: '2026-10-01T16:00:00Z',
-            },
+            ...ORGANIZATION,
+            name: 'New West Symphony (duplicate)',
+            admin_hidden: true,
+            merged_into: TARGET_ID,
           },
         };
       }
@@ -428,14 +506,106 @@ describe('Organizations', () => {
       return undefined;
     });
     render(await AdminOrganizationPage({ params: Promise.resolve({ id: ORG_ID }) }));
+    const facts = screen.getByText('Admin hide').closest('div') as HTMLElement;
+    expect(facts).toHaveTextContent('Merged into New West Symphony Orchestra (77-0000002)');
     expect(
-      screen.getByText(
-        'Merged into 77-0406042 on October 1, 2026. The IRS refresh showed it again; the Data screen hides it again.',
-      ),
-    ).toBeInTheDocument();
+      within(facts).getByRole('link', { name: 'New West Symphony Orchestra' }),
+    ).toHaveAttribute('href', `/admin/organizations/${TARGET_ID}`);
+    // The IRS status is information, not a field, and stays as the IRS has it.
+    expect(screen.getByText('Active')).toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'IRS status' })).toBeNull();
+    // No public profile link while it is hidden.
+    expect(screen.queryByRole('link', { name: /directory\// })).toBeNull();
+    expect(screen.getByText('Hidden')).toBeInTheDocument();
+    // The hide box is ticked and says what unticking does to the merge.
+    expect(screen.getByLabelText('Hidden from the site')).toBeChecked();
+    expect(screen.getByLabelText('Hidden from the site')).toHaveAccessibleDescription(
+      /clears the merge record/,
+    );
+    // Already merged, so no second merge form.
+    expect(screen.queryByLabelText('Target EIN')).toBeNull();
+    expect(screen.getByText(/is already merged/)).toBeInTheDocument();
     // A Stripe-billed membership is shown, never edited here.
     expect(screen.getByText(/Stripe bills this membership/)).toBeInTheDocument();
     expect(screen.queryByLabelText('Comped tier')).toBeNull();
+  });
+
+  it('lists the organizations merged into this one on its edit page', async () => {
+    const custom = fakeWith((call) =>
+      isQuery(call, 'organizations', 'select') && !single(call)
+        ? {
+            data: [
+              {
+                id: '88888888-8888-4888-8888-888888888888',
+                ein: '770000009',
+                name: 'New West Symphony League',
+              },
+            ],
+          }
+        : undefined,
+    );
+    render(await AdminOrganizationPage({ params: Promise.resolve({ id: ORG_ID }) }));
+    const section = screen.getByRole('region', { name: 'Merged into this organization' });
+    expect(within(section).getByRole('link', { name: 'New West Symphony League' })).toHaveAttribute(
+      'href',
+      '/admin/organizations/88888888-8888-4888-8888-888888888888',
+    );
+    expect(within(section).getByText('(77-0000009)')).toBeInTheDocument();
+    const read = custom.calls.find(
+      (call) => isQuery(call, 'organizations', 'select') && !single(call),
+    ) as RecordedQuery;
+    expect(eqValue(read, 'merged_into')).toBe(ORG_ID);
+  });
+
+  it('puts a cause area or city error on its group, named by the group and every box in it', async () => {
+    const user = userEvent.setup();
+    const action = vi.fn(async (_state: AdminActionState, formData: FormData) =>
+      actionError(
+        'Check the fields marked below.',
+        {
+          cause_areas: 'Choose cause areas from the list.',
+          cities_served: 'Keep each city to 100 characters or fewer.',
+        },
+        [],
+        formValues(formData),
+      ),
+    );
+    render(
+      <OrganizationEditForm
+        action={action}
+        organization={{
+          id: ORG_ID,
+          name: 'New West Symphony',
+          mission: null,
+          website: null,
+          donate_url: null,
+          cause_areas: ['arts_culture'],
+          cities_served: [],
+          countywide: false,
+          donor_match_eligible: true,
+          featured_comped: false,
+          founding_partner: false,
+          admin_hidden: false,
+          merged: false,
+        }}
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    const causes = await screen.findByRole('group', { name: 'Cause areas' });
+    expect(causes).toHaveAccessibleDescription('Choose cause areas from the list.');
+    expect(screen.getByLabelText('Arts and culture')).toHaveAccessibleDescription(
+      'Choose cause areas from the list.',
+    );
+    expect(screen.getByLabelText('Arts and culture')).toBeChecked();
+    const cities = screen.getByRole('group', { name: 'Cities served' });
+    expect(cities).toHaveAccessibleDescription(
+      'Leave every city unticked when the cities are not known. Keep each city to 100 characters or fewer.',
+    );
+    expect(screen.getByLabelText('Ojai')).toHaveAccessibleDescription(
+      'Keep each city to 100 characters or fewer.',
+    );
+    // The error sits in the group, under its legend, once.
+    expect(within(causes).getAllByText('Choose cause areas from the list.')).toHaveLength(1);
   });
 
   it('saves an edit, recomputes Featured through the rpc and reports the result', async () => {
@@ -452,7 +622,6 @@ describe('Organizations', () => {
         countywide: 'on',
         donor_match_eligible: 'on',
         featured_comped: 'on',
-        irs_status: 'active',
       }),
     );
     expect(state).toMatchObject({
@@ -474,14 +643,14 @@ describe('Organizations', () => {
       donor_match_eligible: true,
       featured_comped: true,
       founding_partner: false,
-      irs_status: 'active',
+      admin_hidden: false,
     });
   });
 
   it('refuses a website that is not http and writes nothing', async () => {
     const state = await updateOrganization(
       IDLE_STATE,
-      form({ id: ORG_ID, name: 'X', website: 'javascript:alert(1)', irs_status: 'active' }),
+      form({ id: ORG_ID, name: 'X', website: 'javascript:alert(1)' }),
     );
     expect(state.status).toBe('error');
     expect(state.fieldErrors.website).toMatch(/https:\/\//);
@@ -504,7 +673,6 @@ describe('Organizations', () => {
         name: 'New West Symphony',
         founding_partner: 'on',
         donor_match_eligible: 'on',
-        irs_status: 'active',
       }),
     );
     expect(state.status).toBe('ok');
@@ -525,43 +693,75 @@ describe('Organizations', () => {
     });
   });
 
-  it('records a hide so the IRS refresh cannot quietly undo it, and clears it on unhide', async () => {
+  it('hides with admin_hidden alone, never the IRS status, and says the refresh keeps it', async () => {
     const hiding = await updateOrganization(
       IDLE_STATE,
-      form({ id: ORG_ID, name: 'New West Symphony', irs_status: 'revoked' }),
+      form({ id: ORG_ID, name: 'New West Symphony', admin_hidden: 'on' }),
     );
     expect(hiding.status).toBe('ok');
-    expect(fake.writes()).toEqual([
-      'update organizations',
-      'upsert settings',
-      'rpc reconcile_featured',
-    ]);
-    const upsert = fake.calls.find((call) => isQuery(call, 'settings', 'upsert'));
-    expect((upsert as RecordedQuery).values).toMatchObject({
-      key: hideKey(ORG_ID),
-      value: { reason: 'hidden', irs_status: 'revoked', ein: '770406042' },
-    });
-
-    const unhide = fakeWith((call) =>
-      isQuery(call, 'organizations', 'select') && single(call)
-        ? { data: { ...ORGANIZATION, irs_status: 'revoked' } }
-        : undefined,
+    expect(hiding.details).toContain(
+      'Hidden from the Directory, News and Donor Match. The IRS refresh never undoes an admin hide.',
     );
-    await updateOrganization(
-      IDLE_STATE,
-      form({ id: ORG_ID, name: 'New West Symphony', irs_status: 'active' }),
-    );
-    expect(unhide.writes()).toEqual([
-      'update organizations',
-      'delete settings',
-      'rpc reconcile_featured',
-    ]);
+    // No settings record any more: the flag on the row is the hide.
+    expect(fake.writes()).toEqual(['update organizations', 'rpc reconcile_featured']);
+    const update = fake.calls.find((call) => isQuery(call, 'organizations', 'update'));
+    expect((update as RecordedQuery).values).toMatchObject({ admin_hidden: true });
+    expect((update as RecordedQuery).values).not.toHaveProperty('irs_status');
   });
 
-  it('saves the row edit: flags, and Hidden as IRS status unknown with the hide recorded', async () => {
+  it('unhides an admin hide and says when the IRS status still keeps it hidden', async () => {
+    const custom = fakeWith((call) =>
+      isQuery(call, 'organizations', 'select') && single(call)
+        ? { data: { ...ORGANIZATION, admin_hidden: true, irs_status: 'revoked' } }
+        : undefined,
+    );
+    const state = await updateOrganization(
+      IDLE_STATE,
+      form({ id: ORG_ID, name: 'New West Symphony' }),
+    );
+    expect(state.details).toEqual([
+      'The admin hide is removed.',
+      'It stays hidden while the IRS lists it as revoked. The IRS refresh decides that.',
+    ]);
+    expect(custom.writes()).toEqual(['update organizations', 'rpc reconcile_featured']);
+    const update = custom.calls.find((call) => isQuery(call, 'organizations', 'update'));
+    expect((update as RecordedQuery).values).toMatchObject({ admin_hidden: false });
+    expect((update as RecordedQuery).values).not.toHaveProperty('merged_into');
+  });
+
+  it('clears the merge record when an admin unhides a merged organization', async () => {
+    const custom = fakeWith((call) =>
+      isQuery(call, 'organizations', 'select') && single(call)
+        ? {
+            data: {
+              ...ORGANIZATION,
+              admin_hidden: true,
+              merged_into: '22222222-2222-4222-8222-222222222222',
+            },
+          }
+        : undefined,
+    );
     const state = await quickEditOrganization(
       IDLE_STATE,
-      form({ id: ORG_ID, featured_comped: 'on', founding_partner: 'on', hidden: 'on' }),
+      form({ id: ORG_ID, donor_match_eligible: 'on' }),
+    );
+    expect(state.details).toContain(
+      'Shown again, and no longer recorded as merged. What the merge moved stays with the other organization.',
+    );
+    const update = custom.calls.find((call) => isQuery(call, 'organizations', 'update'));
+    expect((update as RecordedQuery).values).toEqual({
+      donor_match_eligible: true,
+      featured_comped: false,
+      founding_partner: false,
+      admin_hidden: false,
+      merged_into: null,
+    });
+  });
+
+  it('saves the row edit: the flags and the admin hide', async () => {
+    const state = await quickEditOrganization(
+      IDLE_STATE,
+      form({ id: ORG_ID, featured_comped: 'on', founding_partner: 'on', admin_hidden: 'on' }),
     );
     expect(state.status).toBe('ok');
     const update = fake.calls.find((call) => isQuery(call, 'organizations', 'update'));
@@ -569,13 +769,9 @@ describe('Organizations', () => {
       donor_match_eligible: false,
       featured_comped: true,
       founding_partner: true,
-      irs_status: 'unknown',
+      admin_hidden: true,
     });
-    expect(fake.writes()).toEqual([
-      'update organizations',
-      'upsert settings',
-      'rpc reconcile_featured',
-    ]);
+    expect(fake.writes()).toEqual(['update organizations', 'rpc reconcile_featured']);
   });
 
   it('comps a membership, refuses one Stripe bills, and ends a comp', async () => {
@@ -620,14 +816,21 @@ describe('Organizations', () => {
 });
 
 describe('News', () => {
-  it('lists items with Hide or Unhide, Feature only on coalition items, and a category select', async () => {
+  it('lists items with Hide or Unhide by the admin hide, Feature only on coalition items, and a category select', async () => {
     render(await AdminNewsPage({ searchParams: Promise.resolve({}) }));
     const table = screen.getByRole('table', { name: 'News items' });
     const [, coalition, rss, draft] = within(table).getAllByRole('row');
     expect(within(coalition).getByRole('button', { name: /^Hide / })).toBeInTheDocument();
     expect(within(coalition).getByRole('button', { name: /^Unfeature / })).toBeInTheDocument();
     expect(within(coalition).getByText('Ventura County Nonprofits')).toBeInTheDocument();
+    // A published coalition story on the feed links to its page.
+    expect(
+      within(coalition).getByRole('link', { name: 'The coalition meets in November' }),
+    ).toHaveAttribute('href', '/news/coalition-meets-2026-10-27');
+    // The admin hide shows beside the status, which stays the member's.
     expect(within(rss).getByRole('button', { name: /^Unhide / })).toBeInTheDocument();
+    expect(within(rss).getByText('Published')).toBeInTheDocument();
+    expect(within(rss).getByText('Hidden by an admin')).toBeInTheDocument();
     expect(within(rss).queryByRole('button', { name: /Feature/ })).toBeNull();
     expect(within(rss).getByRole('link', { name: /Food drive this weekend/ })).toHaveAttribute(
       'href',
@@ -638,31 +841,161 @@ describe('News', () => {
     expect(within(draft).queryByRole('button', { name: /hide/i })).toBeNull();
     expect(within(draft).getByText('Draft: not on the feed')).toBeInTheDocument();
     expect(screen.getByLabelText('Headline')).toBeInTheDocument();
+    expect(screen.getByLabelText('Admin hide')).toHaveValue('');
   });
 
-  it('hides only a published story and unhides only a hidden one', async () => {
+  it('filters by the admin hide and keeps the filter in the page links', async () => {
+    const custom = fakeWith((call) =>
+      isQuery(call, 'news_items', 'select') && !single(call)
+        ? { data: NEWS, count: 120 }
+        : undefined,
+    );
+    render(await AdminNewsPage({ searchParams: Promise.resolve({ moderated: 'yes' }) }));
+    const read = custom.calls.find((call) =>
+      isQuery(call, 'news_items', 'select'),
+    ) as RecordedQuery;
+    expect(eqValue(read, 'moderated')).toBe(true);
+    expect(read.columns).toContain('organizations(name, slug, irs_status, admin_hidden)');
+    expect(screen.getByLabelText('Admin hide')).toHaveValue('yes');
+    const pages = screen.getByRole('navigation', { name: 'News pages' });
+    expect(within(pages).getByRole('link', { name: 'Next' })).toHaveAttribute(
+      'href',
+      '/admin/news?moderated=yes&page=2',
+    );
+  });
+
+  it('links no story page and says why for a story whose organization is hidden', async () => {
+    fakeWith((call) =>
+      isQuery(call, 'news_items', 'select') && !single(call)
+        ? {
+            data: [
+              {
+                ...NEWS[2],
+                status: 'published',
+                published_at: '2026-10-25T17:00:00Z',
+                organizations: { ...NEWS[2].organizations, admin_hidden: true },
+              },
+            ],
+            count: 1,
+          }
+        : undefined,
+    );
+    render(await AdminNewsPage({ searchParams: Promise.resolve({}) }));
+    const table = screen.getByRole('table', { name: 'News items' });
+    expect(within(table).queryByRole('link', { name: 'Our spring gala' })).toBeNull();
+    expect(
+      within(table).getByText('Profile hidden, so its stories are off the feed'),
+    ).toBeInTheDocument();
+  });
+
+  it('hides and unhides through the admin hide alone and never touches the status', async () => {
     const hidden = fakeWith((call) =>
-      isQuery(call, 'news_items', 'update') ? { data: [{ id: NEWS_ID }] } : undefined,
+      isQuery(call, 'news_items', 'update')
+        ? { data: [{ id: NEWS_ID, status: 'published' }] }
+        : undefined,
     );
     const hide = await setNewsVisibility(IDLE_STATE, form({ id: NEWS_ID, visibility: 'hide' }));
     expect(hide.message).toBe('Story hidden.');
     const update = hidden.calls.find((call) => isQuery(call, 'news_items', 'update'));
-    expect((update as RecordedQuery).values).toEqual({ status: 'hidden' });
+    expect((update as RecordedQuery).values).toEqual({ moderated: true });
     expect((update as RecordedQuery).filters).toEqual([
       { method: 'eq', args: ['id', NEWS_ID] },
-      { method: 'eq', args: ['status', 'published'] },
+      { method: 'eq', args: ['moderated', false] },
+      { method: 'neq', args: ['status', 'draft'] },
     ]);
 
     const unhidden = fakeWith((call) =>
-      isQuery(call, 'news_items', 'update') ? { data: [{ id: NEWS_ID }] } : undefined,
+      isQuery(call, 'news_items', 'update')
+        ? { data: [{ id: NEWS_ID, status: 'published' }] }
+        : undefined,
     );
-    await setNewsVisibility(IDLE_STATE, form({ id: NEWS_ID, visibility: 'unhide' }));
+    const unhide = await setNewsVisibility(IDLE_STATE, form({ id: NEWS_ID, visibility: 'unhide' }));
+    expect(unhide.message).toBe('Admin hide lifted.');
     const back = unhidden.calls.find((call) => isQuery(call, 'news_items', 'update'));
-    expect((back as RecordedQuery).values).toEqual({ status: 'published' });
-    expect(eqValue(back as RecordedQuery, 'status')).toBe('hidden');
+    expect((back as RecordedQuery).values).toEqual({ moderated: false });
+    expect((back as RecordedQuery).filters).toEqual([
+      { method: 'eq', args: ['id', NEWS_ID] },
+      { method: 'eq', args: ['moderated', true] },
+    ]);
   });
 
-  it('never publishes a draft: hiding one changes no row and says why', async () => {
+  it.each([
+    ['hidden', 'The member hid it too, so it stays off the feed.'],
+    ['draft', 'It is still a draft, so it stays off the feed.'],
+  ])(
+    'lifts the admin hide on a story the member left %s and gives the reason it stays off the feed',
+    async (status, reason) => {
+      fakeWith((call) =>
+        isQuery(call, 'news_items', 'update') ? { data: [{ id: NEWS_ID, status }] } : undefined,
+      );
+      const state = await setNewsVisibility(
+        IDLE_STATE,
+        form({ id: NEWS_ID, visibility: 'unhide' }),
+      );
+      expect(state).toMatchObject({
+        status: 'ok',
+        message: 'Admin hide lifted.',
+        details: [reason],
+      });
+    },
+  );
+
+  it('shows on screen why an unhidden story stays off the feed, also after the page refreshes', async () => {
+    const user = userEvent.setup();
+    const rssId = NEWS[1].id;
+    let lifted = false;
+    fakeWith((call) => {
+      if (isQuery(call, 'news_items', 'update')) {
+        lifted = true;
+        return { data: [{ id: rssId, status: 'hidden' }] };
+      }
+      // After the write the list shows the row as the member left it: hidden by the member.
+      if (lifted && isQuery(call, 'news_items', 'select') && !single(call)) {
+        return {
+          data: NEWS.map((item) =>
+            item.id === rssId ? { ...item, status: 'hidden', moderated: false } : item,
+          ),
+          count: NEWS.length,
+        };
+      }
+      return undefined;
+    });
+    const { rerender } = render(await AdminNewsPage({ searchParams: Promise.resolve({}) }));
+    await user.click(screen.getByRole('button', { name: 'Unhide Food drive this weekend' }));
+    const notice = await screen.findByRole('status');
+    expect(notice).toHaveTextContent('Admin hide lifted.');
+    expect(notice).toHaveTextContent('The member hid it too, so it stays off the feed.');
+
+    // The page drawn again, as the action's revalidation does: the row now offers Hide and shows
+    // the member's status, and the reason is still there under it.
+    rerender(await AdminNewsPage({ searchParams: Promise.resolve({}) }));
+    const rss = within(screen.getByRole('table', { name: 'News items' })).getAllByRole('row')[2];
+    expect(
+      within(rss).getByRole('button', { name: 'Hide Food drive this weekend' }),
+    ).toBeInTheDocument();
+    expect(within(rss).getByText('Hidden by the member')).toBeInTheDocument();
+    expect(
+      within(rss).getByText('The member hid it too, so it stays off the feed.'),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps a row quiet after a plain success and still shows a success with details', () => {
+    const { container, rerender } = render(
+      <ActionMessage state={actionOk('Story hidden.')} showSuccess={false} />,
+    );
+    expect(container).toBeEmptyDOMElement();
+    rerender(
+      <ActionMessage
+        state={actionOk('Admin hide lifted.', ['It is still a draft, so it stays off the feed.'])}
+        showSuccess={false}
+      />,
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'It is still a draft, so it stays off the feed.',
+    );
+  });
+
+  it('never touches a draft: hiding one changes no row and says why', async () => {
     fakeWith((call) => (isQuery(call, 'news_items', 'update') ? { data: [] } : undefined));
     const state = await setNewsVisibility(
       IDLE_STATE,
@@ -670,7 +1003,7 @@ describe('News', () => {
     );
     expect(state).toMatchObject({
       status: 'error',
-      message: 'Only a published story can be hidden. This one is a draft or already hidden.',
+      message: 'This story is a draft or already hidden by an admin, so there is nothing to hide.',
     });
   });
 
@@ -895,8 +1228,13 @@ describe('Donor Match', () => {
 });
 
 describe('Exports and Data', () => {
-  it('links both CSV route handlers as plain downloads', async () => {
+  it('links both CSV route handlers with plain anchors in the Button style, for the 44px targets', async () => {
     render(await AdminExportsPage());
+    // Plain anchors, so the browser fetches the file on every click. No download attribute, so
+    // an error or a sign-in redirect shows in the tab instead of being saved as the CSV.
+    for (const link of screen.getAllByRole('link')) {
+      expect(link).not.toHaveAttribute('download');
+    }
     expect(screen.getByRole('link', { name: 'Download the Prospects CSV' })).toHaveAttribute(
       'href',
       '/admin/exports/prospects.csv',
@@ -905,16 +1243,17 @@ describe('Exports and Data', () => {
       'href',
       '/admin/exports/members.csv',
     );
-    // The Button classes give each a 44px target.
     for (const name of ['Download the Prospects CSV', 'Download the members CSV']) {
       expect(screen.getByRole('link', { name })).toHaveClass('vcn-btn', 'vcn-btn-secondary');
     }
+    expect(screen.getByText(/in the public Directory that has not verified/)).toBeInTheDocument();
   });
 
-  it('shows the import log, the refresh button and the review rows', async () => {
+  it('shows the import log, the refresh button and the review rows, and no re-hide list', async () => {
     render(await AdminDataPage({ searchParams: Promise.resolve({}) }));
     expect(screen.getByRole('button', { name: 'Run the IRS refresh now' })).toBeInTheDocument();
     expect(screen.getByText(/can take a few minutes/)).toBeInTheDocument();
+    expect(screen.getByText(/neither is an admin hide or merge/)).toBeInTheDocument();
     const log = screen.getByRole('table', { name: 'Import log' });
     expect(within(log).getByText('Updated: 3,852')).toBeInTheDocument();
     expect(within(log).getByText('October 2026 file')).toBeInTheDocument();
@@ -927,49 +1266,31 @@ describe('Exports and Data', () => {
     );
     expect(reviewRead?.modifiers).toContainEqual({ method: 'range', args: [0, 99] });
     expect(eqValue(reviewRead!, 'resolved')).toBe(false);
-    expect(screen.getByText('None. Every admin hide and merge is in place.')).toBeInTheDocument();
+    // The refresh never writes an admin hide, so there is nothing to put back.
+    expect(screen.queryByRole('button', { name: 'Hide them again' })).toBeNull();
+    expect(fake.sequence()).not.toContain('select settings');
+    expect(fake.sequence()).not.toContain('select organizations');
   });
 
-  const HIDE_ROW = {
-    key: hideKey(ORG_ID),
-    value: {
-      ein: '770406042',
-      name: 'New West Symphony (duplicate)',
-      reason: 'merged',
-      irs_status: 'unknown',
-      target_ein: '770000002',
-      at: '2026-10-01T16:00:00Z',
-    },
-  };
-
-  function undoneWorld() {
-    return fakeWith((call) => {
-      if (isQuery(call, 'settings', 'select') && !single(call)) return { data: [HIDE_ROW] };
-      if (isQuery(call, 'organizations', 'select') && !single(call)) {
-        return { data: [{ id: ORG_ID, irs_status: 'active' }] };
-      }
-      if (isQuery(call, 'organizations', 'update')) return { data: [{ id: ORG_ID }] };
-      return undefined;
+  it('runs the refresh and writes nothing after it', async () => {
+    vi.mocked(runImport).mockResolvedValue({
+      asOf: { month: 'October', year: 2026 },
+      kept: 3855,
+      counts: { new: 0, updated: 3855, dropped: 0 },
+      hidden: [],
+    } as unknown as Awaited<ReturnType<typeof runImport>>);
+    const state = await runIrsRefreshNow();
+    expect(state).toMatchObject({
+      status: 'ok',
+      message: 'The refresh finished: the October 2026 IRS file, 3,855 county organizations kept.',
     });
-  }
-
-  it('lists the admin hides the refresh undid, with a button to put them back', async () => {
-    undoneWorld();
-    render(await AdminDataPage({ searchParams: Promise.resolve({}) }));
-    const table = screen.getByRole('table', { name: 'Admin hides the refresh undid' });
-    expect(
-      within(table).getByRole('link', { name: 'New West Symphony (duplicate)' }),
-    ).toHaveAttribute('href', `/admin/organizations/${ORG_ID}`);
-    expect(within(table).getByText('Merged into 77-0000002')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Hide them again' })).toBeInTheDocument();
-  });
-
-  it('puts the undone hides back with the status the admin chose', async () => {
-    const world = undoneWorld();
-    const state = await reapplyAdminHides();
-    expect(state).toMatchObject({ status: 'ok', message: '1 organization is hidden again.' });
-    const update = world.calls.find((call) => isQuery(call, 'organizations', 'update'));
-    expect((update as RecordedQuery).values).toEqual({ irs_status: 'unknown' });
-    expect(eqValue(update as RecordedQuery, 'irs_status')).toBe('active');
+    expect(state.details).toEqual([
+      'New: 0',
+      'Updated: 3,855',
+      'Dropped: 0',
+      'Profiles hidden this run: 0',
+    ]);
+    expect(runImport).toHaveBeenCalledTimes(1);
+    expect(fake.calls).toEqual([]);
   });
 });

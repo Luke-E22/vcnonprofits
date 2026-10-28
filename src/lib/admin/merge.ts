@@ -1,14 +1,13 @@
 // Merge a duplicate organization into another one (SPEC 5.12 "merge duplicates").
 //
-// Everything that belongs to the source moves to the target: news_items, org_claims, rss_feeds,
-// sign_ons, the membership when the target has none, and the claim itself when the target is
-// unclaimed. The source is then hidden: irs_status 'unknown', out of Donor Match, and no longer
-// claimed or verified, since its claim now lives on the target. It is never deleted.
-//
-// The merge is recorded as an admin hide (settings admin.hidden.<id>, see hides.ts), not in the
-// public mission. irs_status is an IRS refresh column, so a monthly refresh can show the source
-// again while its EIN is active in the IRS file; the record lets the Data screen hide it again, and
-// donor_match_eligible, which the refresh never writes, keeps it out of Donor Match meanwhile.
+// Everything that belongs to the source moves to the target: news_items, org_claims (but for an
+// open claim by someone who already has one open on the target), rss_feeds, sign_ons, the
+// membership when the target has none, and the claim itself when the target is unclaimed.
+// Organizations merged into the source earlier now point at the target. The source is
+// then hidden: admin_hidden true and merged_into the target, and no longer claimed or verified,
+// since its claim now lives on the target. It is never deleted, and its irs_status is left as the
+// IRS has it. The IRS refresh never writes admin_hidden or merged_into, so a merge outlives every
+// refresh, and match_candidates leaves an admin-hidden row out of Donor Match.
 //
 // Why there is no transaction: supabase-js talks to PostgREST, which runs each request in its own
 // transaction and has no way to group several. A database function could, but this unit adds no
@@ -16,18 +15,26 @@
 //   1. The checks read first. A refusal writes nothing.
 //   2. The child rows move, one table at a time, each reading what it needs just before it
 //      writes. Each move is "every row of the source", so a second run moves whatever the first
-//      one left behind and moves nothing twice.
+//      one left behind and moves nothing twice. Long id and guid lists are read a page at a time
+//      and sent in chunks (chunkForFilter), so no request passes the gateway's URL limit.
 //   3. Featured is recomputed (reconcile_featured), since a membership may have moved.
-//   4. The merge is recorded, then the source is hidden last. Until that write lands the source
-//      is still active and visible, so a failure part way leaves no row attached to a hidden
-//      organization: running the merge again finishes the job.
+//   4. The source is hidden and marked merged last. Until that write lands merged_into is empty,
+//      so a failure part way leaves a source the merge can run on again to finish the job.
 
 import 'server-only';
 
 import { formatEin } from '@/lib/data/format';
+import { chunkForFilter } from '@/lib/irs/run-import';
 import type { AdminSupabaseClient } from '@/lib/supabase/admin';
 
-import { readHide, recordHide } from './hides';
+/** Rows per page when the merge reads every imported story of the source. */
+const PAGE_SIZE = 1000;
+
+/**
+ * The claim statuses org_claims_open_per_person_key covers: one open claim per organization per
+ * person.
+ */
+const OPEN_CLAIM_STATUSES = ['pending', 'approved'];
 
 /** A merge that cannot go ahead. Nothing was written. */
 export class MergeRefusedError extends Error {
@@ -51,13 +58,20 @@ export interface MergeOutcome {
   signOnDuplicatesRemoved: number;
   rssFeedsMoved: number;
   newsItemsMoved: number;
-  /** RSS stories both organizations imported: the source's copy is hidden and moved. */
+  /** RSS stories both organizations imported: the source's copy is hidden by the admin and moved. */
   newsDuplicatesHidden: number;
   claimsMoved: number;
+  /**
+   * Open claims left with the source because the same person already has an open claim on the
+   * target, which the one-open-claim index would refuse a second of.
+   */
+  claimsKept: number;
   membership: 'moved' | 'kept' | 'none';
   /** True when the source's claimant now holds the target. */
   claimTransferred: boolean;
   profilesMoved: number;
+  /** Organizations merged into the source earlier, now recorded as merged into the target. */
+  earlierMergesMoved: number;
   /** Things the admin must finish by hand. */
   notes: string[];
 }
@@ -68,6 +82,8 @@ interface OrganizationRow {
   name: string;
   slug: string;
   irs_status: string;
+  admin_hidden: boolean;
+  merged_into: string | null;
   claimed_by: string | null;
   verified: boolean;
   verified_at: string | null;
@@ -76,7 +92,7 @@ interface OrganizationRow {
 }
 
 const ORG_COLUMNS =
-  'id, ein, name, slug, irs_status, claimed_by, verified, verified_at, founding_partner, featured_comped' as const;
+  'id, ein, name, slug, irs_status, admin_hidden, merged_into, claimed_by, verified, verified_at, founding_partner, featured_comped' as const;
 
 type Failure = { message: string } | null;
 
@@ -86,6 +102,20 @@ function check(context: string, error: Failure): void {
 
 function count(rows: unknown): number {
   return Array.isArray(rows) ? rows.length : 0;
+}
+
+/** Why a target cannot take a merge, or null when it can: it must be public. */
+function hiddenTargetReason(target: OrganizationRow): string | null {
+  if (target.merged_into) {
+    return `${target.name} was itself merged into another organization. Merge into that one instead.`;
+  }
+  if (target.admin_hidden) {
+    return `${target.name} is hidden by an admin. Unhide it first, or merge into a visible organization.`;
+  }
+  if (target.irs_status !== 'active') {
+    return `${target.name} is hidden (IRS status ${target.irs_status}). Merge into an active organization.`;
+  }
+  return null;
 }
 
 export async function mergeOrganizations(
@@ -108,6 +138,23 @@ export async function mergeOrganizations(
   const source = sourceRead.data as OrganizationRow | null;
   if (!source) throw new MergeRefusedError('This organization no longer exists.');
 
+  // A source merged before is done: merged_into is written last, so a merge that stopped part way
+  // left it empty and may run again.
+  if (source.merged_into) {
+    const earlierRead = await admin
+      .from('organizations')
+      .select('ein')
+      .eq('id', source.merged_into)
+      .maybeSingle();
+    check('reading the earlier merge', earlierRead.error);
+    const earlier = earlierRead.data as { ein: string } | null;
+    throw new MergeRefusedError(
+      earlier
+        ? `${source.name} was already merged into ${formatEin(earlier.ein)}.`
+        : `${source.name} was already merged.`,
+    );
+  }
+
   const targetRead = await admin
     .from('organizations')
     .select(ORG_COLUMNS)
@@ -119,21 +166,8 @@ export async function mergeOrganizations(
   if (target.id === source.id) {
     throw new MergeRefusedError('An organization cannot be merged into itself.');
   }
-  if (target.irs_status !== 'active') {
-    throw new MergeRefusedError(
-      `${target.name} is hidden (IRS status ${target.irs_status}). Merge into an active organization.`,
-    );
-  }
-  // A source merged before and still hidden is done. One the IRS refresh showed again may be
-  // merged again: every step below is safe to repeat, and the last one hides it once more.
-  const earlier = await readHide(admin, source.id);
-  if (earlier?.reason === 'merged' && source.irs_status !== 'active') {
-    throw new MergeRefusedError(
-      earlier.targetEin
-        ? `${source.name} was already merged into ${formatEin(earlier.targetEin)}.`
-        : `${source.name} was already merged.`,
-    );
-  }
+  const hiddenTarget = hiddenTargetReason(target);
+  if (hiddenTarget) throw new MergeRefusedError(hiddenTarget);
   if (source.claimed_by && target.claimed_by && source.claimed_by !== target.claimed_by) {
     throw new MergeRefusedError(
       'Both organizations are claimed by different people. Settle which claim stands before merging.',
@@ -188,37 +222,43 @@ export async function mergeOrganizations(
   check('moving RSS feeds', feedsMoved.error);
 
   // 2c. news_items: unique on (org_id, rss_guid). A story both organizations imported from the
-  // same feed is hidden and loses its guid on the source's copy, so it can move without a clash.
-  const sourceGuids = await admin
-    .from('news_items')
-    .select('id, rss_guid')
-    .eq('org_id', source.id)
-    .not('rss_guid', 'is', null);
-  check('reading imported stories', sourceGuids.error);
-  const guidRows = (sourceGuids.data ?? []) as Array<{ id: string; rss_guid: string }>;
-  let newsDuplicatesHidden = 0;
-  if (guidRows.length > 0) {
+  // same feed loses its guid on the source's copy, so it can move without a clash, and is hidden
+  // the way an admin hides any story (moderated), so the feed does not show it twice. Its status
+  // is not touched. A feed with a long history has thousands of guids, usually item URLs, so the
+  // source's are read a page at a time and the lookups and writes go in chunks.
+  const guidRows: Array<{ id: string; rss_guid: string }> = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const page = await admin
+      .from('news_items')
+      .select('id, rss_guid')
+      .eq('org_id', source.id)
+      .not('rss_guid', 'is', null)
+      .order('id')
+      .range(from, from + PAGE_SIZE - 1);
+    check('reading imported stories', page.error);
+    const rows = (page.data ?? []) as Array<{ id: string; rss_guid: string }>;
+    guidRows.push(...rows);
+    if (rows.length < PAGE_SIZE) break;
+  }
+  const taken = new Set<string>();
+  for (const guids of chunkForFilter(guidRows.map((row) => row.rss_guid))) {
     const targetGuids = await admin
       .from('news_items')
       .select('rss_guid')
       .eq('org_id', target.id)
-      .in(
-        'rss_guid',
-        guidRows.map((row) => row.rss_guid),
-      );
+      .in('rss_guid', guids);
     check("reading the target's imported stories", targetGuids.error);
-    const taken = new Set(
-      ((targetGuids.data ?? []) as Array<{ rss_guid: string }>).map((row) => row.rss_guid),
-    );
-    const duplicates = guidRows.filter((row) => taken.has(row.rss_guid)).map((row) => row.id);
-    if (duplicates.length > 0) {
-      const hidden = await admin
-        .from('news_items')
-        .update({ status: 'hidden', rss_guid: null })
-        .in('id', duplicates);
-      check('hiding duplicate imported stories', hidden.error);
-      newsDuplicatesHidden = duplicates.length;
+    for (const row of (targetGuids.data ?? []) as Array<{ rss_guid: string }>) {
+      taken.add(row.rss_guid);
     }
+  }
+  const duplicateStories = guidRows.filter((row) => taken.has(row.rss_guid)).map((row) => row.id);
+  for (const ids of chunkForFilter(duplicateStories)) {
+    const hidden = await admin
+      .from('news_items')
+      .update({ moderated: true, rss_guid: null })
+      .in('id', ids);
+    check('hiding duplicate imported stories', hidden.error);
   }
   const newsMoved = await admin
     .from('news_items')
@@ -227,13 +267,44 @@ export async function mergeOrganizations(
     .select('id');
   check('moving stories', newsMoved.error);
 
-  // 2d. org_claims.
-  const claimsMoved = await admin
+  // 2d. org_claims: one open (pending or approved) claim per organization per person
+  // (org_claims_open_per_person_key). A person with an open claim on both organizations, such as
+  // the same claimant on both, which the checks allow, or a pending document claim on each,
+  // keeps the target's. The source's stays with the source, hidden with it, so the move never
+  // breaks the index; nothing is deleted and no status changes.
+  const sourceOpenClaims = await admin
     .from('org_claims')
-    .update({ org_id: target.id })
+    .select('id, user_id, status')
     .eq('org_id', source.id)
-    .select('id');
+    .in('status', OPEN_CLAIM_STATUSES);
+  check('reading claims', sourceOpenClaims.error);
+  const targetOpenClaims = await admin
+    .from('org_claims')
+    .select('user_id')
+    .eq('org_id', target.id)
+    .in('status', OPEN_CLAIM_STATUSES);
+  check("reading the target's claims", targetOpenClaims.error);
+  const openOnTarget = new Set(
+    ((targetOpenClaims.data ?? []) as Array<{ user_id: string }>).map((row) => row.user_id),
+  );
+  const keptClaims = (
+    (sourceOpenClaims.data ?? []) as Array<{ id: string; user_id: string; status: string }>
+  ).filter((row) => openOnTarget.has(row.user_id));
+  let claimsMove = admin.from('org_claims').update({ org_id: target.id }).eq('org_id', source.id);
+  if (keptClaims.length > 0) {
+    claimsMove = claimsMove.not('id', 'in', `(${keptClaims.map((row) => row.id).join(',')})`);
+  }
+  const claimsMoved = await claimsMove.select('id');
   check('moving claims', claimsMoved.error);
+  if (keptClaims.length > 0) {
+    const pending = keptClaims.filter((row) => row.status === 'pending').length;
+    notes.push(
+      `${keptClaims.length === 1 ? 'One open claim' : `${keptClaims.length} open claims`} stayed with ${source.name}, because the same person already has an open claim on ${target.name}.` +
+        (pending > 0
+          ? ` Settle the pending ${pending === 1 ? 'one' : 'ones'} on ${source.name} in the claims queue.`
+          : ''),
+    );
+  }
 
   // 2e. memberships: unique on org_id, so it moves only when the target has none.
   let membership: MergeOutcome['membership'] = 'none';
@@ -277,6 +348,15 @@ export async function mergeOrganizations(
     profilesMoved = count(profiles.data);
   }
 
+  // 2g. Organizations merged into the source earlier now point at the target, so the target's
+  // page lists every organization that ended up in it.
+  const earlierMerges = await admin
+    .from('organizations')
+    .update({ merged_into: target.id })
+    .eq('merged_into', source.id)
+    .select('id');
+  check('moving earlier merges', earlierMerges.error);
+
   if (source.founding_partner || source.featured_comped) {
     notes.push(
       `${source.name} was a founding partner or had a Featured comp. Set those flags on ${target.name} by hand if they should carry over.`,
@@ -287,26 +367,13 @@ export async function mergeOrganizations(
   const reconciled = await admin.rpc('reconcile_featured');
   check('recomputing Featured', reconciled.error);
 
-  // 4. Record the merge, then hide the source last. Its claim now lives on the target, so the
-  // source keeps no claimant and no Verified tag if a refresh ever shows it again.
-  try {
-    await recordHide(admin, {
-      orgId: source.id,
-      ein: source.ein,
-      name: source.name,
-      reason: 'merged',
-      irsStatus: 'unknown',
-      targetEin: target.ein,
-      at: new Date().toISOString(),
-    });
-  } catch (error) {
-    throw new Error(`Merge stopped while recording the merge: ${(error as Error).message}`);
-  }
+  // 4. Hide the source and mark it merged, last. Its claim now lives on the target, so the source
+  // keeps no claimant and no Verified tag. irs_status stays as the IRS has it.
   const marked = await admin
     .from('organizations')
     .update({
-      irs_status: 'unknown',
-      donor_match_eligible: false,
+      admin_hidden: true,
+      merged_into: target.id,
       ...(source.claimed_by ? { claimed_by: null, verified: false, verified_at: null } : {}),
     })
     .eq('id', source.id);
@@ -319,11 +386,13 @@ export async function mergeOrganizations(
     signOnDuplicatesRemoved: duplicateSignOns.length,
     rssFeedsMoved: count(feedsMoved.data),
     newsItemsMoved: count(newsMoved.data),
-    newsDuplicatesHidden,
+    newsDuplicatesHidden: duplicateStories.length,
     claimsMoved: count(claimsMoved.data),
+    claimsKept: keptClaims.length,
     membership,
     claimTransferred,
     profilesMoved,
+    earlierMergesMoved: count(earlierMerges.data),
     notes,
   };
 }
@@ -351,5 +420,8 @@ export function mergeSummary(outcome: MergeOutcome): string[] {
   );
   if (outcome.claimTransferred) lines.push('Claim moved to the target');
   if (outcome.profilesMoved > 0) lines.push(`Member profiles moved: ${outcome.profilesMoved}`);
+  if (outcome.earlierMergesMoved > 0) {
+    lines.push(`Earlier merges now pointing at the target: ${outcome.earlierMergesMoved}`);
+  }
   return [...lines, ...outcome.notes];
 }

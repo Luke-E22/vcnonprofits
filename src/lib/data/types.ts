@@ -36,7 +36,10 @@ export const ORGANIZATION_PICK_MAX_LIMIT = 50;
 /** How many ids one getOrganizationsByIds call reads. A quiz result holds eight. */
 export const ORGANIZATION_IDS_LIMIT = 100;
 
-/** What an OrgCard needs: the search_organizations row without its running total. */
+/**
+ * What an OrgCard needs: the search_organizations row without its running total. updated_at comes
+ * with it so a page (the sitemap) can date a profile without a second read.
+ */
 export type OrgCardData = Omit<SearchOrganizationsRow, 'total_count'>;
 
 /**
@@ -53,6 +56,7 @@ export type MatchResultOrganization = OrgCardData &
     | 'founding_partner'
     | 'donor_match_eligible'
     | 'irs_status'
+    | 'revenue_source'
   >;
 
 export interface SearchOrganizationsParams {
@@ -60,7 +64,11 @@ export interface SearchOrganizationsParams {
   q?: string | null;
   /** Cause area keys from src/data/cause-areas.ts; labels are accepted and mapped to keys. */
   causes?: readonly string[] | null;
-  /** A city_normalized value. */
+  /**
+   * A city option from src/data/cities.ts CITY_OPTIONS, which covers every place
+   * placesForCityOption lists for it (Thousand Oaks includes Newbury Park (Thousand Oaks) and
+   * Westlake Village), or any other string, read as one city_normalized value.
+   */
   city?: string | null;
   verifiedOnly?: boolean;
   /** A revenue band, or a Size filter value from src/data/revenue-bands.ts. */
@@ -92,7 +100,10 @@ export type NewsItemWithOrg = NewsItem & { organization: NewsOrganizationRef | n
 export interface ListNewsParams {
   /** A news category: a cause area label or 'Coalition'. */
   category?: string | null;
-  /** The posting organization's city_normalized. */
+  /**
+   * The posting organization's city: a CITY_OPTIONS value, which covers the places
+   * placesForCityOption lists for it, or any other string, read as one city_normalized value.
+   */
   city?: string | null;
   coalitionOnly?: boolean;
   /** 1-based. */
@@ -134,6 +145,11 @@ export interface QuizResultInput {
   /** Only when the donor opted in to receive results. */
   email?: string | null;
   questionBankVersion: number;
+  /**
+   * How many of resultOrgIds were shown as the top results; the rest are the five more. Recorded so
+   * a results page splits the list as it was assembled, whatever match.results_count says later.
+   */
+  shownCount?: number | null;
 }
 
 /** The caption under each home page Stat. Null when the figure has no source and must not ship. */
@@ -178,11 +194,14 @@ export interface DataSource {
   /** The Directory list (SPEC 5.4), mirroring search_organizations in the migrations. */
   searchOrganizations(params: SearchOrganizationsParams): Promise<Paged<OrgCardData>>;
   /**
-   * One profile (SPEC 5.5). Active rows only: a revoked or unknown organization is hidden (SPEC
-   * 7.3 and 12), which is also what the public organizations policy does in the migrations.
+   * One profile (SPEC 5.5). Public rows only: a revoked or unknown organization (SPEC 7.3 and 12)
+   * and one an admin hid or merged away (admin_hidden) are left out, which is also what the public
+   * organizations policy does in the migrations. Every organization read below follows the same
+   * rule explicitly, because a member's own select policy would otherwise show them their own
+   * hidden organization on a public page.
    */
   getOrganizationBySlug(slug: string): Promise<Organization | null>;
-  /** By nine-digit EIN, with or without the dash. Active rows only, as above. */
+  /** By nine-digit EIN, with or without the dash. Public rows only, as above. */
   getOrganizationByEin(ein: string): Promise<Organization | null>;
   /** Name or EIN lookup for the join and claim flows. */
   findOrganizationsByNameOrEin(q: string, limit?: number): Promise<OrgPick[]>;
@@ -195,8 +214,18 @@ export interface DataSource {
   /** Every organization Donor Match may score (SPEC 6.6), in the shape src/lib/match expects. */
   getMatchCandidates(): Promise<OrgCandidate[]>;
   saveQuizResult(input: QuizResultInput): Promise<{ id: string }>;
+  /** shown_count is null for a result saved before the column existed or without a count. */
   getQuizResult(id: string): Promise<QuizResult | null>;
-  /** The News feed (SPEC 5.6): published, dated in the past, newest first. */
+  /**
+   * Record the donor's opt-in address on a saved result (SPEC 5.2), after the results email went
+   * out. Throws for an id that is not a UUID or names no saved result.
+   */
+  setQuizResultEmail(id: string, email: string): Promise<void>;
+  /**
+   * The News feed (SPEC 5.6): published, dated in the past, newest first. Every public News read
+   * leaves out an item an admin moderated, and a member or RSS item whose organization the public
+   * cannot see, so a story never goes out under the coalition's name instead.
+   */
   listNews(params: ListNewsParams): Promise<Paged<NewsItemWithOrg>>;
   /** A member or coalition story (SPEC 3). External RSS items have no story page and return null. */
   getNewsBySlug(slug: string): Promise<NewsItemWithOrg | null>;

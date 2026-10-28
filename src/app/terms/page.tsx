@@ -19,7 +19,10 @@ export default function TermsPage() {
         {
           id: 'what-the-site-does',
           heading: 'What the site does',
-          body: "The site lists the county's nonprofits and links to each organization's own pages, and it never processes donations.",
+          // Not "the county's nonprofits": the Directory holds what the IRS import kept. Not "links
+          // to each organization's own pages": an IRS-seeded profile has no website or donate page
+          // until the organization adds one, and the profile links out only when it has them.
+          body: "The site lists nonprofits across Ventura County, drawn from public IRS records, and links to an organization's own website and donate page when its profile has them. It never processes donations.",
         },
         // [CONFIRM entity type, SPEC 12 and SPEC 14 item 7]: what the site may say about
         // membership fees and lobbying depends on the entity type, so both sections stay unwritten

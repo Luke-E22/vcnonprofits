@@ -16,6 +16,7 @@ export {
   hasPlaceholder,
   positionHref,
   signOnLine,
+  unlistedSignOnLine,
 } from './format';
 export { SIGN_ON_IDLE } from './types';
 export type { SignOnAction, SignOnFormState, SignOnViewer } from './types';

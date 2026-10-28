@@ -1,14 +1,14 @@
 {
-  "_comment": "Sample stories for preview mode only (src/lib/data/fixtures.ts). None of them was published anywhere, and the two that carry an organization's name say so in their own text: the founding partners' names stand in for a member so the feed can show a member story and an RSS item. The coalition announcement is the coalition's own. Each names its organization by slug (a founding partner from supabase/seed.sql) or none for a coalition announcement; the fixture reader resolves org_id from organizations.json. Slugs and excerpts were generated with src/lib/news, as the news unit does.",
+  "_comment": "Sample stories for preview mode only (src/lib/data/fixtures.ts). None of them was published anywhere, and each says it is a sample in its own text. The coalition announcement is written as the coalition's own; the founding partners' names stand in for a member so the feed can show a member story and an RSS item. Each names its organization by slug (a founding partner from supabase/seed.sql) or none for a coalition announcement; the fixture reader resolves org_id from organizations.json. Slugs and excerpts were generated with src/lib/news, as the news unit does.",
   "items": [
     {
       "id": "712c6473-9194-4dd0-aafc-4d0e0bf2414f",
       "org_slug": null,
       "org_name": null,
-      "slug": "ventura-county-nonprofits-opens-the-directory-to-every-2026-10-06",
-      "headline": "Ventura County Nonprofits opens the Directory to every nonprofit in the county",
-      "excerpt": "Every nonprofit the IRS lists in Ventura County now has a profile in the Directory. Profiles are seeded from the IRS Exempt Organizations Business Master File and stay listed free.",
-      "body": "Every nonprofit the IRS lists in Ventura County now has a profile in the Directory. Profiles are seeded from the IRS Exempt Organizations Business Master File and stay listed free.\n\nIf you lead one of them, claim your profile to update it, post to News and join the coalition. Claiming takes a few minutes and does not require a membership.\n\nDonor Match opens with the Directory. Twelve questions, three organizations that fit you. Featured placements are labeled, and every result still has to match your answers.",
+      "slug": "sample-coalition-announcement-the-directory-and-donor-match-2026-10-06",
+      "headline": "Sample coalition announcement: the Directory and Donor Match open",
+      "excerpt": "This announcement is a sample for preview mode. Nonprofits the IRS lists in Ventura County as charities, civic leagues and business leagues are in the Directory, with profiles seeded from the IRS Exempt Organizations Business Master File.",
+      "body": "This announcement is a sample for preview mode. Nonprofits the IRS lists in Ventura County as charities, civic leagues and business leagues are in the Directory, with profiles seeded from the IRS Exempt Organizations Business Master File.\n\nEvery listing is free. If you lead one of these organizations, claim your profile to update it, post to News and join the coalition. Claiming does not require a membership.\n\nDonor Match opens with the Directory. Twelve questions, three organizations that fit you. Featured placements are labeled, and every result still has to match your answers.",
       "url": null,
       "external": false,
       "category": "Coalition",

@@ -1,9 +1,13 @@
 // The DataSource backed by Supabase. Public reads go through the request-scoped server client from
-// src/lib/supabase/server.ts, so row level security applies to every query and a member sees their
-// own organization while the public sees active rows. The service role client is used only where
+// src/lib/supabase/server.ts, so row level security applies to every query. The member select
+// policies also show a member their own organization and stories when they are hidden from the
+// public, so every public read here also says what the public policies say: active, not hidden by
+// an admin (admin_hidden), and for News not moderated. The service role client is used only where
 // the migrations grant nothing else: match_candidates (service_role only) and quiz_results, which
 // has no public policy by design. The service role never reaches the browser: this module imports
-// 'server-only'. Where the migrations define a SQL function, it is called through rpc.
+// 'server-only'. Where the migrations define a SQL function, it is called through rpc. A read that
+// needs every row (the Donor Match candidates) pages by id, because PostgREST cuts each response
+// at the project's max rows setting.
 
 import 'server-only';
 
@@ -11,12 +15,14 @@ import { createAdminClient, type AdminSupabaseClient } from '@/lib/supabase/admi
 import { createClient, type ServerSupabaseClient } from '@/lib/supabase/server';
 import type { Organization, PolicyPosition, QuizResult } from '@/lib/supabase/types';
 import type { OrgCandidate } from '@/lib/match/types';
+import type { MatchCandidate as MatchCandidateRow } from '@/lib/supabase/types';
 
 import {
   clampPickLimit,
   einDigits,
+  hasPublicSource,
   hasStoryPage,
-  isPublishedNews,
+  isPublicNews,
   isUuid,
   normalizeNewsParams,
   normalizeSearchParams,
@@ -62,17 +68,131 @@ export interface SupabaseDataSourceOptions {
 
 /** The embedded organization columns the feed and the sign-on list need. */
 const NEWS_SELECT = '*, organizations(name, slug, city_normalized)' as const;
+/**
+ * A member or RSS story keeps its organization only while the public can see it; a coalition
+ * announcement has none. Used in an or filter with the embedded organization nulled by the filters
+ * publicNewsFilters adds, so a story whose organization is hidden is left out of the page and its
+ * count, never credited to the coalition.
+ */
+const PUBLIC_SOURCE_FILTER = 'source.eq.coalition,organizations.not.is.null';
 const SIGN_ON_SELECT = 'signed_at, organizations(name, slug, city_normalized)' as const;
 const ORG_PICK_SELECT = 'id, slug, name, ein, city_normalized, verified, claimed_by' as const;
 /** OrgCard columns plus what the Why this matched line needs (MatchResultOrganization). */
 const RESULT_ORG_SELECT =
-  'id, slug, name, city_normalized, revenue_band, cause_areas, mission, verified, featured, match_vector, countywide, cities_served, founding_partner, donor_match_eligible, irs_status' as const;
+  'id, slug, name, city_normalized, revenue_band, cause_areas, mission, verified, featured, updated_at, match_vector, countywide, cities_served, founding_partner, donor_match_eligible, irs_status, revenue_source' as const;
 
 /** Member and coalition stories are the only ones with a page (SPEC 3, 5.6). */
 const STORY_SOURCES = ['member', 'coalition'] as const;
 
+/**
+ * The filters every public News read adds to a news_items query that embeds organizations:
+ * published, not moderated by an admin, the embedded organization kept only while it is public
+ * (active and not admin_hidden), and the story kept only when it has a public source.
+ */
+function publicNewsFilters<
+  B extends {
+    eq(column: string, value: unknown): B;
+    or(filters: string): B;
+  },
+>(builder: B): B {
+  return builder
+    .eq('status', 'published')
+    .eq('moderated', false)
+    .eq('organizations.irs_status', 'active')
+    .eq('organizations.admin_hidden', false)
+    .or(PUBLIC_SOURCE_FILTER);
+}
+
 function fail(context: string, error: { message: string } | null): never {
   throw new Error(`${context}: ${error?.message ?? 'unknown error'}`);
+}
+
+/**
+ * Rows asked for per request by readAllById. PostgREST cuts every response, a set-returning
+ * function's included, at the project's max rows setting: 1000 on a hosted Supabase project unless
+ * it is changed.
+ */
+export const READ_ALL_PAGE_SIZE = 1000;
+
+type PageResponse<Row> = PromiseLike<{ data: Row[] | null; error: { message: string } | null }>;
+
+/**
+ * Every row of a read that max rows would otherwise cut, a page at a time in id order. Each page
+ * starts after the last id of the one before (keyset paging), so no row is skipped or read twice
+ * and the result does not depend on how Postgres happens to scan the table. The read ends on an
+ * empty page or on a page shorter than one before it, which can only be the last; a short first
+ * page is not taken as the end, since max rows may be set below the page size.
+ */
+async function readAllById<Row extends { id: string }>(
+  context: string,
+  readPage: (afterId: string | null, limit: number) => PageResponse<Row>,
+): Promise<Row[]> {
+  const rows: Row[] = [];
+  let afterId: string | null = null;
+  let fullest = 0;
+  for (;;) {
+    const { data, error } = await readPage(afterId, READ_ALL_PAGE_SIZE);
+    if (error) fail(context, error);
+    const page = data ?? [];
+    if (page.length === 0) break;
+    const lastId = page[page.length - 1].id;
+    // uuid text in canonical lowercase sorts as Postgres sorts uuid, so each page must end past
+    // the one before. Anything else would loop or read rows twice.
+    if (afterId !== null && !(lastId > afterId)) {
+      fail(context, { message: 'a page did not move past the last id it was given' });
+    }
+    rows.push(...page);
+    if (page.length < fullest) break;
+    fullest = page.length;
+    afterId = lastId;
+  }
+  return rows;
+}
+
+/**
+ * Every organization Donor Match may score. match_candidates (service role only) leaves out hidden
+ * profiles. It returns more rows than a hosted project's default max rows (3,291 for the October
+ * 2026 IRS file), so it is read in pages by id and every candidate is scored, in an order that
+ * does not depend on the scan. It does not return verified, which breaks ties in the ranking, so
+ * the verified ids are read beside it through readClient unless a row already carries the flag.
+ * Those rows are public: the data source passes the request client, and the filters say what the
+ * public policy says. The admin Donor Match preview may pass its service role client for both.
+ */
+export async function readMatchCandidates(
+  admin: AdminSupabaseClient,
+  readClient: () => Promise<ServerSupabaseClient>,
+): Promise<OrgCandidate[]> {
+  const rows = await readAllById<MatchCandidateRow & { verified?: boolean | null }>(
+    'match_candidates',
+    (afterId, limit) => {
+      const page = admin.rpc('match_candidates').order('id', { ascending: true }).limit(limit);
+      return afterId ? page.gt('id', afterId) : page;
+    },
+  );
+  if (rows.length === 0) return [];
+  let verifiedIds: Set<string> | null = null;
+  if (!rows.every((row) => typeof row.verified === 'boolean')) {
+    const supabase = await readClient();
+    const verified = await readAllById('verified organizations', (afterId, limit) => {
+      const page = supabase
+        .from('organizations')
+        .select('id')
+        .eq('verified', true)
+        .eq('irs_status', 'active')
+        .eq('admin_hidden', false)
+        .order('id', { ascending: true })
+        .limit(limit);
+      return afterId ? page.gt('id', afterId) : page;
+    });
+    verifiedIds = new Set(verified.map((row) => row.id));
+  }
+  return rows.map((row) =>
+    toOrgCandidate(
+      row,
+      row.featured_active,
+      verifiedIds ? verifiedIds.has(row.id) : row.verified === true,
+    ),
+  );
 }
 
 /**
@@ -124,10 +244,13 @@ export class SupabaseDataSource implements DataSource {
   async searchOrganizations(params: SearchOrganizationsParams): Promise<Paged<OrgCardData>> {
     const p = normalizeSearchParams(params);
     const supabase = await this.client();
+    // A city filter goes to the cities parameter as every place it covers, and city stays null,
+    // so the function ranks and pages the whole city in one query. The function itself leaves out
+    // hidden profiles (irs_status not active, or admin_hidden).
     const { data, error } = await supabase.rpc('search_organizations', {
       q: p.q,
       causes: p.causes.length > 0 ? p.causes : undefined,
-      city: p.city ?? undefined,
+      cities: p.cities ?? undefined,
       verified_only: p.verifiedOnly,
       size: p.size ?? undefined,
       page: p.page,
@@ -160,6 +283,8 @@ export class SupabaseDataSource implements DataSource {
       .from('organizations')
       .select('*')
       .eq('ein', digits)
+      .eq('irs_status', 'active')
+      .eq('admin_hidden', false)
       .maybeSingle();
     if (error) fail('organizations by ein', error);
     return visibleOrganization(data);
@@ -171,7 +296,11 @@ export class SupabaseDataSource implements DataSource {
     const cap = clampPickLimit(limit);
     const supabase = await this.client();
     const ein = einDigits(query);
-    let builder = supabase.from('organizations').select(ORG_PICK_SELECT).eq('irs_status', 'active');
+    let builder = supabase
+      .from('organizations')
+      .select(ORG_PICK_SELECT)
+      .eq('irs_status', 'active')
+      .eq('admin_hidden', false);
     if (ein) {
       builder = builder.eq('ein', ein);
     } else {
@@ -191,22 +320,22 @@ export class SupabaseDataSource implements DataSource {
     const wanted = uniqueUuids(ids, ORGANIZATION_IDS_LIMIT);
     if (wanted.length === 0) return [];
     const supabase = await this.client();
-    // The public policy already limits this to active rows; the filter says so in the query too.
+    // The public policy already limits this to public rows; the filters say so in the query too.
     const { data, error } = await supabase
       .from('organizations')
       .select(RESULT_ORG_SELECT)
       .in('id', wanted)
-      .eq('irs_status', 'active');
+      .eq('irs_status', 'active')
+      .eq('admin_hidden', false);
     if (error) fail('organizations by id', error);
     return orderByIds(data ?? [], wanted).map(toMatchResultOrganization);
   }
 
   // Donor Match
 
+  /** Every organization Donor Match may score (readMatchCandidates). */
   async getMatchCandidates(): Promise<OrgCandidate[]> {
-    const { data, error } = await this.admin().rpc('match_candidates');
-    if (error) fail('match_candidates', error);
-    return (data ?? []).map((row) => toOrgCandidate(row, row.featured_active));
+    return readMatchCandidates(this.admin(), () => this.client());
   }
 
   async saveQuizResult(input: QuizResultInput): Promise<{ id: string }> {
@@ -219,6 +348,7 @@ export class SupabaseDataSource implements DataSource {
         result_org_ids: [...input.resultOrgIds],
         featured_org_ids: [...input.featuredOrgIds],
         email: input.email ?? null,
+        shown_count: input.shownCount ?? null,
       })
       .select('id')
       .single();
@@ -234,7 +364,20 @@ export class SupabaseDataSource implements DataSource {
       .eq('id', id)
       .maybeSingle();
     if (error) fail('quiz_results by id', error);
-    return data ?? null;
+    return data ? { ...data, shown_count: data.shown_count ?? null } : null;
+  }
+
+  async setQuizResultEmail(id: string, email: string): Promise<void> {
+    if (!isUuid(id)) throw new Error('quiz_results email: the id is not a quiz result id.');
+    const { data, error } = await this.admin()
+      .from('quiz_results')
+      .update({ email })
+      .eq('id', id)
+      .select('id');
+    if (error) fail('quiz_results email', error);
+    if (!data || data.length === 0) {
+      throw new Error('quiz_results email: no quiz result has that id.');
+    }
   }
 
   // News
@@ -243,19 +386,18 @@ export class SupabaseDataSource implements DataSource {
     const p = normalizeNewsParams(params);
     const supabase = await this.client();
     const nowIso = this.now().toISOString();
-    let builder = supabase
-      .from('news_items')
-      .select(NEWS_SELECT, { count: 'exact' })
-      .eq('status', 'published')
+    let builder = publicNewsFilters(
+      supabase.from('news_items').select(NEWS_SELECT, { count: 'exact' }),
+    )
       .not('published_at', 'is', null)
       .lte('published_at', nowIso);
     if (p.category) builder = builder.eq('category', p.category);
     if (p.coalitionOnly) builder = builder.eq('source', 'coalition');
-    if (p.city) {
-      // Filtering on the embedded organization nulls it out on rows that do not match; dropping
-      // those rows is what makes the filter apply to the stories themselves.
+    if (p.cities) {
+      // Every place the city covers. Filtering on the embedded organization nulls it out on rows
+      // that do not match; dropping those rows is what makes the filter apply to the stories.
       builder = builder
-        .eq('organizations.city_normalized', p.city)
+        .in('organizations.city_normalized', p.cities)
         .filter('organizations', 'not.is', null);
     }
     const { from, to } = pageRange(p.page, p.perPage);
@@ -275,7 +417,8 @@ export class SupabaseDataSource implements DataSource {
       fail('news_items list', error);
     }
     return {
-      items: (data ?? []).map(toNewsItemWithOrg),
+      // The query already keeps public sources only; the check is repeated on the rows.
+      items: (data ?? []).map(toNewsItemWithOrg).filter(hasPublicSource),
       total: count ?? 0,
       page: p.page,
       perPage: p.perPage,
@@ -286,18 +429,16 @@ export class SupabaseDataSource implements DataSource {
     const wanted = slug.trim();
     if (!wanted) return null;
     const supabase = await this.client();
-    const { data, error } = await supabase
-      .from('news_items')
-      .select(NEWS_SELECT)
-      .eq('slug', wanted)
-      .eq('status', 'published')
+    const { data, error } = await publicNewsFilters(
+      supabase.from('news_items').select(NEWS_SELECT).eq('slug', wanted),
+    )
       .eq('external', false)
       .in('source', [...STORY_SOURCES])
       .maybeSingle();
     if (error) fail('news_items by slug', error);
-    if (!data || !isPublishedNews(data, this.now())) return null;
+    if (!data) return null;
     const item = toNewsItemWithOrg(data);
-    return hasStoryPage(item) ? item : null;
+    return isPublicNews(item, this.now()) && hasStoryPage(item) ? item : null;
   }
 
   async listLatestNews(limit: number): Promise<NewsItemWithOrg[]> {
@@ -308,11 +449,9 @@ export class SupabaseDataSource implements DataSource {
   async listNewsForOrganization(orgId: string, limit: number): Promise<NewsItemWithOrg[]> {
     if (!isUuid(orgId)) return [];
     const supabase = await this.client();
-    const { data, error } = await supabase
-      .from('news_items')
-      .select(NEWS_SELECT)
-      .eq('org_id', orgId)
-      .eq('status', 'published')
+    const { data, error } = await publicNewsFilters(
+      supabase.from('news_items').select(NEWS_SELECT).eq('org_id', orgId),
+    )
       .not('published_at', 'is', null)
       .lte('published_at', this.now().toISOString())
       .order('published_at', { ascending: false })
@@ -320,7 +459,7 @@ export class SupabaseDataSource implements DataSource {
       .order('id', { ascending: true })
       .limit(Math.max(0, Math.floor(limit)));
     if (error) fail('news_items for organization', error);
-    return (data ?? []).map(toNewsItemWithOrg);
+    return (data ?? []).map(toNewsItemWithOrg).filter(hasPublicSource);
   }
 
   // Policy Agenda
@@ -381,15 +520,20 @@ export class SupabaseDataSource implements DataSource {
     if (error) fail('policy_positions by slug', error);
     if (!position) return null;
 
+    // The embedded filters null out an organization the public cannot see without dropping its
+    // row, for a member reading their own hidden organization too.
     const signed = await supabase
       .from('sign_ons')
       .select(SIGN_ON_SELECT)
       .eq('position_id', position.id)
+      .eq('organizations.irs_status', 'active')
+      .eq('organizations.admin_hidden', false)
       .order('signed_at', { ascending: true });
     if (signed.error) fail('sign_ons for position', signed.error);
 
-    // Every sign-on row is public, so the rows are the count. An organization RLS hides (no
-    // longer active) comes back null and is left off the list; its signature still counts.
+    // Every sign-on row is public, so the rows are the count. An organization that is not public
+    // (no longer active, or hidden by an admin) comes back null and is left off the list; its
+    // signature still counts.
     const rows = signed.data ?? [];
     const signedOrganizations: SignedOrganization[] = [];
     for (const row of rows) {

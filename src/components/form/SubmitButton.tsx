@@ -2,14 +2,17 @@
 
 import type { MouseEvent } from 'react';
 import { useFormStatus } from 'react-dom';
-import { Button, type ButtonProps } from '@/components/ui';
+import { Button, type ButtonActionProps } from '@/components/ui';
 
 /**
  * The submit control of a form. While the form's action runs it shows the pending label, tells
  * assistive tech it is busy and ignores further clicks, without leaving the tab order. Both labels
  * share one grid cell so the button keeps its width.
  */
-export interface SubmitButtonProps extends Omit<ButtonProps, 'href' | 'type'> {
+export interface SubmitButtonProps extends Omit<
+  ButtonActionProps,
+  'href' | 'type' | 'target' | 'rel'
+> {
   pendingLabel?: string;
 }
 

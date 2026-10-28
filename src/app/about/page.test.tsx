@@ -134,8 +134,42 @@ describe('About page', () => {
     await renderAbout();
     const text = region('What we are').textContent ?? '';
     expect(text).not.toMatch(/every nonprofit the IRS/i);
+    expect(text).not.toMatch(/the county.s nonprofits/i);
     expect(text).not.toMatch(/run by/i);
-    expect(text).toContain('every listing is free');
+    expect(text).toContain(
+      'The Directory lists nonprofits across the county, drawn from public IRS records, and every listing is free.',
+    );
+  });
+
+  it('promises a sign-on count for each position, not a list of every signer', async () => {
+    await renderAbout();
+    const text = region('What we are').textContent ?? '';
+    expect(text).toContain(
+      'The Policy Agenda sets out the positions we take and how many organizations signed each one.',
+    );
+    expect(text).not.toMatch(/the organizations that sign them/i);
+  });
+
+  it('calls itself a coalition for the nonprofits of Ventura County, never the coalition of every one', async () => {
+    await renderAbout();
+    expect(
+      screen.getByText(
+        'Ventura County Nonprofits is a coalition for the nonprofits of Ventura County.',
+      ),
+    ).toHaveClass('t-lead');
+    expect(String(metadata.description)).toContain(
+      'a coalition for the nonprofits of Ventura County',
+    );
+    for (const text of [document.body.textContent ?? '', String(metadata.description)]) {
+      expect(text).not.toMatch(/coalition of every/i);
+    }
+  });
+
+  it('makes no deductibility or tax status claim', async () => {
+    await renderAbout();
+    const text = (document.body.textContent ?? '').toLowerCase();
+    expect(text).not.toContain('deductible');
+    expect(text).not.toContain('501(c)');
   });
 
   it('marks who runs the coalition as a gold placeholder in preview mode only', async () => {
@@ -167,6 +201,14 @@ describe('About page', () => {
     ];
     await renderAbout();
     const section = region('Policy Agenda');
+    // The count includes a signature whose profile is no longer public, so the intro promises a
+    // count, not a list of every signer.
+    expect(
+      within(section).getByText(
+        'Each position states the position, the evidence and the ask, and shows how many organizations signed it.',
+      ),
+    ).toBeInTheDocument();
+    expect(section.textContent).not.toMatch(/lists every organization/i);
     const cards = within(section).getAllByRole('link');
     expect(cards.map((card) => card.getAttribute('href'))).toEqual([
       '/about/policy/fund-the-organizations-already-doing-the-work',
@@ -207,7 +249,7 @@ describe('About page', () => {
     const section = region('Sector numbers');
     const stats = Array.from(section.querySelectorAll('.vcn-stat'));
     expect(stats.map((stat) => stat.querySelector('.vcn-stat-label')?.textContent)).toEqual([
-      'Registered nonprofits',
+      'Nonprofits drawn from IRS records',
       'Incorporated cities',
       'Reported revenue of listed organizations',
       'Example published figure',
@@ -225,7 +267,7 @@ describe('About page', () => {
     await renderAbout();
     const stats = region('Sector numbers').querySelectorAll('.vcn-stat');
     expect(stats).toHaveLength(1);
-    expect(stats[0]).toHaveTextContent('Registered nonprofits');
+    expect(stats[0]).toHaveTextContent('Nonprofits drawn from IRS records');
   });
 
   it('says contact details are being finalized, and nothing else, while site config has none', async () => {

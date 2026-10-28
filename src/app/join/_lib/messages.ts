@@ -17,6 +17,8 @@ export const CHOOSE_A_PLAN = 'Choose one of the member plans.';
 export const CHECKOUT_FAILED = 'We could not open checkout.';
 export const SIGN_IN_TO_CONTINUE = 'Sign in to continue.';
 export const ORG_REQUIRED = 'Choose your organization.';
+/** A founding partner or an organization with a coalition Featured comp asked for the add-on. */
+export const ALREADY_FEATURED = 'Your organization is Featured already.';
 /** Checkout reported a full cause, but the recount could not say which. */
 export const FEATURED_FULL_UNNAMED = 'Featured is full in a cause area your organization lists.';
 export const ORG_NOT_FOUND =
@@ -47,6 +49,12 @@ export function checkoutNotice(
         tone: 'pacific',
         title: MEMBERSHIP_EXISTS,
         action: { label: 'Go to your dashboard', href: '/dashboard' },
+      };
+    case 'already_featured':
+      return {
+        tone: 'gold',
+        title: ALREADY_FEATURED,
+        body: 'It carries the Featured tag through the coalition, so there is no add-on to buy. Clear the Featured box to continue with your plan alone.',
       };
     case 'featured_cap_reached': {
       const labels = context.fullCauseLabels ?? [];

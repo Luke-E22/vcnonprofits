@@ -37,7 +37,7 @@ export function MergeForm({
       <CheckboxField
         id="confirm"
         label={`Hide ${organizationName} after the merge`}
-        hint="It is marked IRS status unknown, taken out of Donor Match and recorded as merged, so the Data screen can hide it again if the IRS refresh shows it. Nothing is deleted."
+        hint="It is hidden by an admin and recorded as merged into the target, so it leaves the Directory, News and Donor Match and the IRS refresh never shows it again. Its IRS status is left as it is, and nothing is deleted."
         defaultChecked={checkedDefault(values, 'confirm', false)}
         error={state.fieldErrors.confirm}
       />

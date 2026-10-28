@@ -16,7 +16,7 @@ const dataMock = vi.hoisted(() => ({
   getStats: vi.fn(),
 }));
 vi.mock('server-only', () => ({}));
-vi.mock('@/lib/data', () => ({ data: dataMock, isPreviewMode: () => true }));
+vi.mock('@/lib/data', () => ({ data: dataMock }));
 vi.mock('./actions', () => ({ emailMyMatches: vi.fn() }));
 
 import MatchResultsPage, { metadata } from './page';
@@ -90,6 +90,7 @@ function quizResult(overrides: Partial<QuizResult> = {}): QuizResult {
     result_org_ids: ALL.map((o) => o.id),
     featured_org_ids: [SYMPHONY.id],
     email: null,
+    shown_count: 3,
     created_at: '2026-10-28T10:00:00Z',
     updated_at: '2026-10-28T10:00:00Z',
     ...overrides,
@@ -188,12 +189,20 @@ describe('/match/results/[id]', () => {
     expect(screen.queryByText(/^Three organizations/)).not.toBeInTheDocument();
   });
 
-  it.each([1, 2, 5])(
-    'keeps a saved result as it was saved when match.results_count is later %i',
-    async (resultsCount) => {
+  it.each([
+    [3, 1],
+    [3, 2],
+    [3, 5],
+    [null, 1],
+    [null, 2],
+    [null, 5],
+  ])(
+    'keeps a result saved with shown_count %s as it was saved when match.results_count is later %i',
+    async (shownCount, resultsCount) => {
       const featuredTwo = quizResult({
         result_org_ids: [SYMPHONY.id, ORGANIC[7]!.id, ...ORGANIC.slice(0, 6).map((o) => o.id)],
         featured_org_ids: [SYMPHONY.id, ORGANIC[7]!.id],
+        shown_count: shownCount,
       });
       dataMock.getQuizResult.mockResolvedValue(featuredTwo);
       dataMock.getPublicSettings.mockResolvedValue({ 'match.results_count': resultsCount });
@@ -206,6 +215,70 @@ describe('/match/results/[id]', () => {
       expect(screen.getByText('See five more matches')).toBeInTheDocument();
     },
   );
+
+  it('splits at the saved shown_count without reading the settings', async () => {
+    // Saved with results_count 4 from a small pool: four shown, then two more.
+    dataMock.getQuizResult.mockResolvedValue(
+      quizResult({
+        result_org_ids: [SYMPHONY, ...ORGANIC.slice(0, 5)].map((o) => o.id),
+        shown_count: 4,
+      }),
+    );
+    await renderPage();
+    expect(cardNames(topCards())).toEqual([
+      'New West Symphony',
+      'Organization 2',
+      'Organization 3',
+      'Organization 4',
+    ]);
+    expect(screen.getByText('Four organizations that fit what you told us.')).toBeInTheDocument();
+    expect(screen.getByText('See two more matches')).toBeInTheDocument();
+    expect(dataMock.getPublicSettings).not.toHaveBeenCalled();
+  });
+
+  it('reads match.results_count only for a result saved before shown_count', async () => {
+    dataMock.getQuizResult.mockResolvedValue(
+      quizResult({
+        result_org_ids: [SYMPHONY, ...ORGANIC.slice(0, 5)].map((o) => o.id),
+        shown_count: null,
+      }),
+    );
+    await renderPage();
+    expect(dataMock.getPublicSettings).toHaveBeenCalledTimes(1);
+    expect(topCards()).toHaveLength(3);
+    expect(screen.getByText('See three more matches')).toBeInTheDocument();
+  });
+
+  it('adds the ProPublica line under a list whose card revenue came from ProPublica', async () => {
+    const enriched = { ...ORGANIC[0]!, revenue_source: 'propublica' };
+    dataMock.getOrganizationsByIds.mockImplementation(async (ids: string[]) =>
+      ids
+        .map((id) => (id === enriched.id ? enriched : POOL.find((o) => o.id === id)))
+        .filter(Boolean),
+    );
+    await renderPage();
+    expect(
+      screen.getByText(`${SOURCE} Revenue for Organization 2: ProPublica Nonprofit Explorer.`),
+    ).toHaveClass('t-caption');
+    // The five more carry IRS revenue only, so their line stays as it was.
+    const details = screen.getByText('See five more matches').closest('details') as HTMLElement;
+    expect(within(details).getByText(SOURCE)).toBeInTheDocument();
+  });
+
+  it('dates the ProPublica line when a card carries the return tax period', async () => {
+    const enriched = { ...ORGANIC[0]!, revenue_source: 'propublica', revenue_tax_period: '202406' };
+    dataMock.getOrganizationsByIds.mockImplementation(async (ids: string[]) =>
+      ids
+        .map((id) => (id === enriched.id ? enriched : POOL.find((o) => o.id === id)))
+        .filter(Boolean),
+    );
+    await renderPage();
+    expect(
+      screen.getByText(
+        `${SOURCE} Revenue for Organization 2: ProPublica Nonprofit Explorer, return for the tax period ending June 2024.`,
+      ),
+    ).toHaveClass('t-caption');
+  });
 
   it('reveals the next five organic matches behind See five more matches', async () => {
     await renderPage();

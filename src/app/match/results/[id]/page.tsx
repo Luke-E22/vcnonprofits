@@ -61,8 +61,18 @@ export default async function MatchResultsPage({ params }: { params: Promise<{ i
   const loaded = await loadMatchResults(id);
   if (!loaded) notFound();
   const { result, shown, more } = loaded;
-  // Every card shows IRS figures (revenue band, city, cause areas), so each list carries the source.
-  const sourceCaption = resultsSourceCaption(await readSourceMonth());
+  // Every card shows IRS figures (revenue band, city, cause areas), so each list carries the source,
+  // plus ProPublica for a card whose revenue came from a newer return, dated by its tax period
+  // when the card carries one.
+  const asOf = await readSourceMonth();
+  const shownCaption = resultsSourceCaption(
+    asOf,
+    shown.map((card) => card.org),
+  );
+  const moreCaption = resultsSourceCaption(
+    asOf,
+    more.map((card) => card.org),
+  );
   const lead = resultsLead(shown.length);
 
   return (
@@ -86,9 +96,7 @@ export default async function MatchResultsPage({ params }: { params: Promise<{ i
             <div className="flex flex-col gap-space-1">
               {/* SPEC 5.3 and 12: the disclosure always renders, Featured result or not. */}
               <p className="t-caption text-ink-muted">{FEATURED_DISCLOSURE}</p>
-              {shown.length > 0 ? (
-                <p className="t-caption text-ink-muted">{sourceCaption}</p>
-              ) : null}
+              {shown.length > 0 ? <p className="t-caption text-ink-muted">{shownCaption}</p> : null}
             </div>
           </section>
 
@@ -117,7 +125,7 @@ export default async function MatchResultsPage({ params }: { params: Promise<{ i
                   More matches
                 </h2>
                 <MatchGrid cards={more} labelledBy="match-more-heading" />
-                <p className="t-caption text-ink-muted">{sourceCaption}</p>
+                <p className="t-caption text-ink-muted">{moreCaption}</p>
               </div>
             </details>
           ) : null}

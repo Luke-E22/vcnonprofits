@@ -249,6 +249,42 @@ describe('createMembershipCheckout', () => {
     );
     expect(sessionsCreate).toHaveBeenCalledTimes(1);
   });
+
+  it('refuses the Featured line item for an admin Featured comp or a founding partner with already_featured', async () => {
+    const { stripe, sessionsCreate } = fakeStripe();
+    // An admin comp with no membership row passes the one-subscription check.
+    const comped = fakeStore({
+      organizations: { org_1: { featured_comped: true } },
+      memberships: [],
+    });
+    expect(
+      await codeOf(
+        createMembershipCheckout(
+          { ...input, tier: 'monthly', featured: true },
+          { stripe, store: comped, env: PRICE_ENV },
+        ),
+      ),
+    ).toBe('already_featured');
+    const founding = fakeStore({ organizations: { org_1: { founding_partner: true } } });
+    expect(
+      await codeOf(
+        createMembershipCheckout(
+          { ...input, featured: true },
+          { stripe, store: founding, env: PRICE_ENV },
+        ),
+      ),
+    ).toBe('already_featured');
+    expect(sessionsCreate).not.toHaveBeenCalled();
+
+    // The same organization may still buy a plan without the add-on.
+    await createMembershipCheckout(
+      { ...input, tier: 'monthly' },
+      { stripe, store: comped, env: PRICE_ENV },
+    );
+    expect(sessionsCreate.mock.calls[0][0].line_items).toEqual([
+      { price: 'price_monthly', quantity: 1 },
+    ]);
+  });
 });
 
 describe('addFeaturedToMembership', () => {
@@ -341,6 +377,11 @@ describe('addFeaturedToMembership', () => {
         addFeaturedToMembership({ orgId: 'org_1' }, { stripe, store: canceled, env: PRICE_ENV }),
       ),
     ).toBe('membership_not_active');
+    expect(itemsCreate).not.toHaveBeenCalled();
+  });
+
+  it('refuses a founding partner or an admin Featured comp with already_featured, charging nothing', async () => {
+    const { stripe, itemsCreate, retrieve } = fakeStripe();
     const founding = fakeStore({
       organizations: { org_1: { founding_partner: true } },
       memberships: [
@@ -356,7 +397,35 @@ describe('addFeaturedToMembership', () => {
       await codeOf(
         addFeaturedToMembership({ orgId: 'org_1' }, { stripe, store: founding, env: PRICE_ENV }),
       ),
-    ).toBe('membership_not_active');
+    ).toBe('already_featured');
+
+    // A comped organization can still hold a paid membership; the add-on would charge it for
+    // something it already has.
+    const comped = fakeStore({
+      organizations: { org_1: { featured_comped: true, featured: true } },
+      memberships: [fakeMembership()],
+    });
+    const error = await addFeaturedToMembership(
+      { orgId: 'org_1' },
+      { stripe, store: comped, env: PRICE_ENV },
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(StripeSetupError);
+    expect((error as StripeSetupError).code).toBe('already_featured');
+    expect((error as StripeSetupError).message).not.toMatch(/!/);
+
+    const foundingWithPaidPlan = fakeStore({
+      organizations: { org_1: { founding_partner: true } },
+      memberships: [fakeMembership()],
+    });
+    expect(
+      await codeOf(
+        addFeaturedToMembership(
+          { orgId: 'org_1' },
+          { stripe, store: foundingWithPaidPlan, env: PRICE_ENV },
+        ),
+      ),
+    ).toBe('already_featured');
+    expect(retrieve).not.toHaveBeenCalled();
     expect(itemsCreate).not.toHaveBeenCalled();
   });
 

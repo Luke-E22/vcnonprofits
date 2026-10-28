@@ -1,6 +1,10 @@
 // /news: the county feed (SPEC 5.6). One column of NewsItem rows at prose width, filtered by
 // category, city and "Coalition only" through the URL, 30 to a page with real pagination. The
-// query, including the city option to place mapping, is in news-query.ts.
+// city filter is a city option (one of the ten cities or Unincorporated Ventura County) and goes
+// to the data layer as it is: listNews reads it as every place the option covers
+// (placesForCityOption in src/data/cities.ts) and returns one ranked, paged result. The data layer
+// also leaves out a story an admin moderated and a member or imported story whose organization
+// the public cannot see, so nothing here filters again.
 
 import type { Metadata } from 'next';
 import { Rss } from 'lucide-react';
@@ -10,8 +14,6 @@ import { NewsFilters, NewsList, newsEmptyState } from '@/components/news';
 import { newsHref, parseNewsSearchParams, type SearchParamsInput } from '@/components/news/filters';
 import { Container, Section } from '@/components/site';
 import { data, isPreviewMode } from '@/lib/data';
-
-import { listNewsPage } from './news-query';
 
 const LEAD = "What the county's nonprofits are publishing, in one feed.";
 
@@ -32,7 +34,7 @@ interface NewsPageProps {
 
 export default async function NewsPage({ searchParams }: NewsPageProps) {
   const { page, ...filters } = parseNewsSearchParams(await searchParams);
-  const result = await listNewsPage(data, filters, page);
+  const result = await data.listNews({ ...filters, page });
   const totalPages = Math.max(1, Math.ceil(result.total / result.perPage));
   const empty = newsEmptyState(filters, page);
 

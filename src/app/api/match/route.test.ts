@@ -180,6 +180,9 @@ describe('POST /api/match', () => {
       ...expected.more.map((entry) => entry.org.id),
     ]);
     expect(saved.resultOrgIds).toHaveLength(3 + 5);
+    // The shown count travels with the list, so the results page splits it as it was assembled.
+    expect(saved.shownCount).toBe(expected.resultOrgIds.length);
+    expect(saved.shownCount).toBe(3);
 
     // Featured placements lead the shown results and at least one shown result is organic.
     const shown: string[] = saved.resultOrgIds.slice(0, 3);
@@ -191,6 +194,39 @@ describe('POST /api/match', () => {
     // An ineligible organization is never scored.
     const ineligible = pool.find((org) => !org.donor_match_eligible);
     expect(saved.resultOrgIds).not.toContain(ineligible?.id);
+  });
+
+  it('orders equal scores the same way on every post, verified first, and not by name', async () => {
+    const twin = vector({
+      'cause.arts_culture': 1,
+      'beneficiary.community': 0.6,
+      'giving.money': 1,
+      'horizon.build': 0.8,
+    });
+    const names = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot', 'Golf', 'Hotel'];
+    const twins = names.map((name, i) =>
+      makeOrg({ id: `tie-${i + 1}`, slug: `tie-${i + 1}`, name, vector: twin }),
+    );
+    const verifiedTwin = makeOrg({
+      id: 'tie-9',
+      slug: 'tie-9',
+      name: 'India',
+      verified: true,
+      vector: twin,
+    });
+    dataMock.getMatchCandidates.mockResolvedValue([...twins, verifiedTwin]);
+
+    await POST(post({ answers: ARTS }));
+    // The same answers with their keys in another order are the same donor.
+    await POST(post({ answers: Object.fromEntries(Object.entries(ARTS).reverse()) }));
+    const [first, second] = dataMock.saveQuizResult.mock.calls.map(
+      (call) => call[0].resultOrgIds as string[],
+    );
+    expect(first).toHaveLength(3 + 5);
+    expect(second).toEqual(first);
+    expect(first?.[0]).toBe('tie-9');
+    const alphabetical = twins.map((org) => org.id).slice(0, 7);
+    expect(first?.slice(1)).not.toEqual(alphabetical);
   });
 
   it('accepts the city question after My city', async () => {
@@ -214,6 +250,7 @@ describe('POST /api/match', () => {
     const saved = dataMock.saveQuizResult.mock.calls[0]?.[0];
     expect(saved.featuredOrgIds).toHaveLength(1);
     expect(saved.resultOrgIds).toHaveLength(4 + 5);
+    expect(saved.shownCount).toBe(4);
   });
 
   it('falls back to the default settings when the read fails or a value is out of range', async () => {

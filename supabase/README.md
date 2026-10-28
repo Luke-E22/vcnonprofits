@@ -14,6 +14,10 @@ supabase/
     20261027000300_rls.sql          is_admin(), my_org_id(), membership_in_good_standing(), can_sign_on(), guard triggers, policies
     20261027000400_functions.sql    search_organizations, match_candidates, reconcile_featured, the news quota trigger and so on
     20261027000500_storage.sql      logos (public) and claim-evidence (private) buckets and policies
+    20261027000600_revenue_source.sql  revenue_source, revenue_tax_period and the ProPublica columns
+    20261027000700_verified_at.sql  organizations.verified_at and one open claim per person
+    20261028000100_integration.sql  admin hide and merge, News moderation, shown_count, the rss_guid
+                                    constraint, the waitlist key, search_organizations with cities
   seed.sql                          settings, the two founding partners, the first policy position
   migrations.test.ts                static checks on the SQL (RLS everywhere, timestamps, no em dash)
 ```
@@ -22,8 +26,19 @@ supabase/
 
 Either path works. Run the files in filename order; each one depends on the one before it.
 
-**SQL editor.** In the Supabase dashboard open SQL editor, paste `20261027000100_extensions.sql`,
-run it, and repeat for 0200, 0300, 0400 and 0500. Then paste and run `seed.sql`.
+**SQL editor.** In the Supabase dashboard open SQL editor, then paste and run each file in this
+order:
+
+1. `20261027000100_extensions.sql`
+2. `20261027000200_tables.sql`
+3. `20261027000300_rls.sql`
+4. `20261027000400_functions.sql`
+5. `20261027000500_storage.sql`
+6. `20261027000600_revenue_source.sql`
+7. `20261027000700_verified_at.sql`
+8. `20261028000100_integration.sql`
+
+Then paste and run `seed.sql`.
 
 **CLI.** With the Supabase CLI installed and the project linked:
 
@@ -86,6 +101,36 @@ items come through the service role.
 `settings_get()` is callable with the anon key but returns only the `match.*`, `stats.*` and
 `featured.*` keys, which hold tunables and the generated home page stats. Every other key is admin
 only.
+
+## Admin hides, merges and News moderation
+
+`20261028000100_integration.sql` gives the admin screens columns of their own, so a hide never
+rides on a column the IRS refresh or a member writes:
+
+- `organizations.admin_hidden`: an admin hides an organization. A merge sets `admin_hidden` and
+  `merged_into` (the organization it was merged into, never itself) on the source. Neither
+  touches `irs_status`, which stays the IRS's word on the exemption.
+- `news_items.moderated`: an admin hides a story by setting it and unhides by clearing it; the
+  story's `status` is not touched. A member hides and unhides their own story through `status`
+  (`published` and `hidden`), and only while `moderated` is false.
+
+The public sees an organization only while `irs_status = 'active' and not admin_hidden`, and a
+story only while it is published, due and not moderated. `search_organizations`,
+`organization_by_slug` and `match_candidates` leave hidden organizations out for every caller.
+Two guard triggers, `organizations_guard_admin_columns` and `news_items_guard_moderation`, refuse
+a change to any of the three columns from anyone but an admin, the service role or a direct
+connection, and the member update and delete policies on `news_items` skip a moderated story.
+
+The IRS refresh never writes `admin_hidden`, `merged_into` or `moderated` (`IRS_REFRESH_COLUMNS`
+in `src/lib/irs/map-row.ts`), so a hide or a merge outlives every monthly run. A hidden
+organization the file stops listing is still marked `unknown`, which changes nothing the public
+sees.
+
+The same file makes `(org_id, rss_guid)` on `news_items` a real unique constraint, so the RSS
+import can upsert with `onConflict: 'org_id,rss_guid'`, and adds one Featured waitlist row per
+organization, cause area and email address in any case (a repeat insert fails with `23505`).
+`search_organizations` takes `cities`, every place a Directory city option covers, and returns
+`updated_at` for the sitemap.
 
 ## Types
 

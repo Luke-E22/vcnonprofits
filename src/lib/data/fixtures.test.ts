@@ -6,6 +6,8 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { emptyVector } from '@/lib/match/types';
+import { excerptFromMarkdown } from '@/lib/news/excerpt';
+import { newsSlug } from '@/lib/news/slug';
 import type { Organization } from '@/lib/supabase/types';
 
 import {
@@ -103,6 +105,27 @@ const NO_VECTOR = makeOrganization({
   name: 'No Vector Club',
   city_normalized: 'Camarillo',
   cause_areas: ['community_civic'],
+});
+
+const HIDDEN = makeOrganization({
+  ein: '711111111',
+  slug: 'admin-hidden-society-ventura',
+  name: 'Admin Hidden Society',
+  admin_hidden: true,
+  verified: true,
+  claimed_by: UUIDS.b,
+  cause_areas: ['health'],
+  match_vector: { ...emptyVector(), 'cause.health': 1 },
+});
+
+const MERGED = makeOrganization({
+  ein: '722222222',
+  slug: 'merged-duplicate-ventura',
+  name: 'Merged Duplicate',
+  admin_hidden: true,
+  merged_into: '00000000-0000-4000-8000-000123456789',
+  cause_areas: ['basic_needs'],
+  match_vector: { ...emptyVector(), 'cause.basic_needs': 1 },
 });
 
 const ORGANIZATIONS: Organization[] = [
@@ -281,6 +304,7 @@ describe('FixtureDataSource searchOrganizations', () => {
         mission: null,
         verified: true,
         featured: false,
+        updated_at: LAND_CONSERVANCY.updated_at,
       },
     ]);
   });
@@ -401,6 +425,54 @@ describe('FixtureDataSource searchOrganizations', () => {
     ]);
   });
 
+  it('filters a city option on every place it covers, in one ranked and paged list', async () => {
+    const newburyPark = makeOrganization({
+      ein: '810000001',
+      slug: 'conejo-food-pantry-newbury-park',
+      name: 'Conejo Food Pantry',
+      city_normalized: 'Newbury Park (Thousand Oaks)',
+      cause_areas: ['basic_needs'],
+    });
+    const westlake = makeOrganization({
+      ein: '810000002',
+      slug: 'westlake-arts-guild-westlake-village',
+      name: 'Westlake Arts Guild',
+      city_normalized: 'Westlake Village',
+      verified: true,
+    });
+    const thousandOaks = makeOrganization({
+      ein: '810000003',
+      slug: 'thousand-oaks-food-bank-thousand-oaks',
+      name: 'Thousand Oaks Food Bank',
+      city_normalized: 'Thousand Oaks',
+      cause_areas: ['basic_needs'],
+    });
+    const data = source({
+      organizations: [...ORGANIZATIONS, newburyPark, westlake, thousandOaks],
+    });
+    const all = await data.searchOrganizations({ city: 'Thousand Oaks' });
+    expect(all.items.map((item) => item.name)).toEqual([
+      'Westlake Arts Guild',
+      'Conejo Food Pantry',
+      'Thousand Oaks Food Bank',
+    ]);
+    expect(all.total).toBe(3);
+    const page2 = await data.searchOrganizations({ city: 'Thousand Oaks', perPage: 2, page: 2 });
+    expect(page2.items.map((item) => item.name)).toEqual(['Thousand Oaks Food Bank']);
+    expect(page2.total).toBe(3);
+    // The search keeps its ranking inside the city.
+    const food = await data.searchOrganizations({ city: 'Thousand Oaks', q: 'food' });
+    expect(food.items.map((item) => item.name)).toEqual([
+      'Conejo Food Pantry',
+      'Thousand Oaks Food Bank',
+    ]);
+    // A raw place value is one place.
+    const place = await data.searchOrganizations({ city: 'Westlake Village' });
+    expect(place.items.map((item) => item.name)).toEqual(['Westlake Arts Guild']);
+    const ojai = await source().searchOrganizations({ city: 'Ojai' });
+    expect(ojai.items.map((item) => item.name)).toEqual(['Ojai Valley Land Conservancy']);
+  });
+
   it('puts verified organizations first even when a search term ranks another higher', async () => {
     // Both words are in Food Share's name; Startup Ventura has "county" only in its mission, so
     // it scores lower and leads only because it is verified.
@@ -462,6 +534,15 @@ describe('FixtureDataSource searchOrganizations', () => {
     const bySearch = await source().searchOrganizations({ q: 'revoked' });
     expect(bySearch.items).toEqual([]);
   });
+
+  it('leaves out an organization an admin hid or merged, as the public policy does', async () => {
+    const data = source({ organizations: [...ORGANIZATIONS, HIDDEN, MERGED] });
+    const names = (await data.searchOrganizations({})).items.map((item) => item.name);
+    expect(names).not.toContain(HIDDEN.name);
+    expect(names).not.toContain(MERGED.name);
+    expect((await data.searchOrganizations({ q: 'hidden' })).items).toEqual([]);
+    expect((await data.searchOrganizations({})).total).toBe(6);
+  });
 });
 
 describe('FixtureDataSource organization lookups', () => {
@@ -502,12 +583,14 @@ describe('FixtureDataSource organization lookups', () => {
       mission: 'Programs for founders across Ventura County.',
       verified: true,
       featured: true,
+      updated_at: STARTUP_VENTURA.updated_at,
       match_vector: STARTUP_VENTURA.match_vector,
       countywide: true,
       cities_served: [],
       founding_partner: true,
       donor_match_eligible: true,
       irs_status: 'active',
+      revenue_source: 'irs_bmf',
     });
     expect(await source().getOrganizationsByIds([])).toEqual([]);
     expect(await source().getOrganizationsByIds(['nope'])).toEqual([]);
@@ -544,11 +627,49 @@ describe('FixtureDataSource organization lookups', () => {
     expect(await source().findOrganizationsByNameOrEin('v')).toEqual([]);
     expect(await source().findOrganizationsByNameOrEin('revoked')).toEqual([]);
   });
+
+  it('hides an organization an admin hid or merged from every lookup, claimed or not', async () => {
+    const data = source({ organizations: [...ORGANIZATIONS, HIDDEN, MERGED] });
+    expect(await data.getOrganizationBySlug(HIDDEN.slug)).toBeNull();
+    expect(await data.getOrganizationBySlug(MERGED.slug)).toBeNull();
+    expect(await data.getOrganizationByEin(HIDDEN.ein)).toBeNull();
+    expect(await data.findOrganizationsByNameOrEin('hidden')).toEqual([]);
+    expect(await data.findOrganizationsByNameOrEin(MERGED.ein)).toEqual([]);
+    expect(await data.getOrganizationsByIds([HIDDEN.id, MERGED.id, FOOD_SHARE.id])).toHaveLength(1);
+    const slugs = (await data.getMatchCandidates()).map((c) => c.slug);
+    expect(slugs).not.toContain(HIDDEN.slug);
+    expect(slugs).not.toContain(MERGED.slug);
+  });
+
+  it('fills verified_at, admin_hidden and merged_into on a fixture row that lacks them', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'vcn-coerce-'));
+    try {
+      const partial = Object.fromEntries(
+        Object.entries(FOOD_SHARE).filter(
+          ([key]) => !['verified_at', 'admin_hidden', 'merged_into'].includes(key),
+        ),
+      );
+      expect(Object.keys(partial)).not.toContain('admin_hidden');
+      await writeFile(path.join(dir, 'organizations.json'), JSON.stringify([partial, MERGED]));
+      const data = new FixtureDataSource({ fixturesDir: dir, now: () => NOW, log: quiet });
+      const org = await data.getOrganizationBySlug(FOOD_SHARE.slug);
+      expect(org?.verified_at).toBeNull();
+      expect(org?.admin_hidden).toBe(false);
+      expect(org?.merged_into).toBeNull();
+      expect(await data.getOrganizationBySlug(MERGED.slug)).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('FixtureDataSource getMatchCandidates', () => {
   it('returns eligible, active organizations with a vector, Featured live for founding partners only', async () => {
     const candidates = await source().getMatchCandidates();
+    expect(candidates.find((c) => c.slug === 'startup-ventura-ventura')?.verified).toBe(true);
+    expect(candidates.find((c) => c.slug === 'oxnard-youth-music-project-oxnard')?.verified).toBe(
+      false,
+    );
     expect(candidates.map((c) => c.slug).sort()).toEqual([
       'food-share-of-ventura-county-oxnard',
       'ojai-valley-land-conservancy-ojai',
@@ -603,6 +724,7 @@ describe('FixtureDataSource quiz results', () => {
       featuredOrgIds: [STARTUP_VENTURA.id],
       email: null,
       questionBankVersion: 1,
+      shownCount: 1,
     };
     const { id } = await data.saveQuizResult(input);
     expect(id).toMatch(/^[0-9a-f-]{36}$/);
@@ -617,12 +739,54 @@ describe('FixtureDataSource quiz results', () => {
       result_org_ids: input.resultOrgIds,
       featured_org_ids: input.featuredOrgIds,
       email: null,
+      shown_count: 1,
       created_at: NOW.toISOString(),
       updated_at: NOW.toISOString(),
     });
     const second = await data.saveQuizResult({ ...input, email: 'donor@example.org' });
     expect(second.id).not.toBe(id);
     expect((await data.getQuizResult(second.id))?.email).toBe('donor@example.org');
+  });
+
+  it('reads a result saved before shown_count existed with a null count', async () => {
+    const id = '88888888-8888-4888-8888-888888888888';
+    await writeFile(
+      path.join(dir, `${id}.json`),
+      JSON.stringify({ id, answers: {}, result_org_ids: [], featured_org_ids: [], email: null }),
+    );
+    expect((await source({ cacheDir: dir }).getQuizResult(id))?.shown_count).toBeNull();
+  });
+
+  it('records the opt-in email by rewriting the saved result file', async () => {
+    let clock = NOW;
+    const data = source({ cacheDir: dir, now: () => clock });
+    const { id } = await data.saveQuizResult({
+      answers: { q1: 'across_county' },
+      donorVector: {},
+      resultOrgIds: [STARTUP_VENTURA.id],
+      featuredOrgIds: [],
+      questionBankVersion: 1,
+      shownCount: 1,
+    });
+    clock = new Date('2026-10-27T13:00:00Z');
+    await data.setQuizResultEmail(id, 'donor@example.org');
+    const row = await data.getQuizResult(id);
+    expect(row?.email).toBe('donor@example.org');
+    expect(row?.updated_at).toBe('2026-10-27T13:00:00.000Z');
+    expect(row?.created_at).toBe(NOW.toISOString());
+    expect(row?.result_org_ids).toEqual([STARTUP_VENTURA.id]);
+    expect(row?.shown_count).toBe(1);
+    const onDisk = JSON.parse(await readFile(path.join(dir, `${id}.json`), 'utf8')) as {
+      email: string;
+    };
+    expect(onDisk.email).toBe('donor@example.org');
+
+    await expect(data.setQuizResultEmail('../package', 'donor@example.org')).rejects.toThrow(
+      'not a quiz result id',
+    );
+    await expect(
+      data.setQuizResultEmail('99999999-9999-4999-8999-999999999999', 'donor@example.org'),
+    ).rejects.toThrow('no quiz result has that id');
   });
 
   it('returns null for an unknown id and never treats an id as a path', async () => {
@@ -688,6 +852,104 @@ describe('FixtureDataSource news', () => {
     expect(await source().listNewsForOrganization(FOOD_SHARE.id, 5)).toEqual([]);
   });
 
+  it('filters a city option on every place its organizations sit in', async () => {
+    const ojaiValley = makeOrganization({
+      ein: '820000001',
+      slug: 'ojai-valley-museum-ojai-valley',
+      name: 'Ojai Valley Museum',
+      city_normalized: 'Ojai Valley',
+    });
+    const data = source({
+      organizations: [...ORGANIZATIONS, ojaiValley],
+      news: [
+        ...NEWS,
+        {
+          ...makeNewsItem({
+            id: '66666666-6666-4666-8666-666666666666',
+            headline: 'Museum story',
+            slug: 'museum-story-2026-10-18',
+            published_at: '2026-10-18T16:00:00Z',
+          }),
+          org_slug: 'ojai-valley-museum-ojai-valley',
+        },
+      ],
+    });
+    const ojai = await data.listNews({ city: 'Ojai' });
+    expect(ojai.items.map((item) => item.headline)).toEqual([
+      'Museum story',
+      'Conservancy RSS item',
+    ]);
+    expect(ojai.total).toBe(2);
+    const place = await data.listNews({ city: 'Ojai Valley' });
+    expect(place.items.map((item) => item.headline)).toEqual(['Museum story']);
+  });
+
+  it('leaves out a moderated story and a story whose organization is hidden, everywhere', async () => {
+    const hiddenStory: NewsFixtureRow = {
+      ...makeNewsItem({
+        id: '77777777-7777-4777-8777-777777777777',
+        headline: 'From a hidden organization',
+        slug: 'from-a-hidden-organization-2026-10-19',
+        published_at: '2026-10-19T16:00:00Z',
+      }),
+      org_slug: HIDDEN.slug,
+      org_name: HIDDEN.name,
+    };
+    const moderatedStory: NewsFixtureRow = {
+      ...makeNewsItem({
+        id: '88888888-8888-4888-8888-888888888888',
+        headline: 'Moderated by an admin',
+        slug: 'moderated-by-an-admin-2026-10-21',
+        published_at: '2026-10-21T16:00:00Z',
+        moderated: true,
+      }),
+      org_slug: 'startup-ventura-ventura',
+    };
+    const moderatedCoalition: NewsFixtureRow = {
+      ...makeNewsItem({
+        id: '99999999-9999-4999-8999-999999999999',
+        headline: 'Moderated coalition item',
+        slug: 'moderated-coalition-item-2026-10-22',
+        source: 'coalition',
+        published_at: '2026-10-22T16:00:00Z',
+        moderated: true,
+      }),
+      org_slug: null,
+    };
+    const revokedStory: NewsFixtureRow = {
+      ...makeNewsItem({
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        headline: 'From a revoked organization',
+        slug: 'from-a-revoked-organization-2026-10-23',
+        source: 'rss',
+        external: true,
+        url: 'https://example.org/revoked',
+        published_at: '2026-10-23T16:00:00Z',
+      }),
+      org_slug: REVOKED.slug,
+    };
+    const data = source({
+      organizations: [...ORGANIZATIONS, HIDDEN],
+      news: [...NEWS, hiddenStory, moderatedStory, moderatedCoalition, revokedStory],
+    });
+    const feed = await data.listNews({});
+    expect(feed.items.map((item) => item.id)).toEqual([UUIDS.c, UUIDS.b, UUIDS.a]);
+    expect(feed.total).toBe(3);
+    expect((await data.listLatestNews(10)).map((item) => item.id)).toEqual([
+      UUIDS.c,
+      UUIDS.b,
+      UUIDS.a,
+    ]);
+    expect(await data.getNewsBySlug('from-a-hidden-organization-2026-10-19')).toBeNull();
+    expect(await data.getNewsBySlug('moderated-by-an-admin-2026-10-21')).toBeNull();
+    expect(await data.getNewsBySlug('moderated-coalition-item-2026-10-22')).toBeNull();
+    expect(await data.listNewsForOrganization(HIDDEN.id, 5)).toEqual([]);
+    expect(await data.listNewsForOrganization(REVOKED.id, 5)).toEqual([]);
+    expect(
+      (await data.listNewsForOrganization(STARTUP_VENTURA.id, 5)).map((item) => item.id),
+    ).toEqual([UUIDS.b]);
+  });
+
   it('keeps the organization name from the fixture when organizations.json has no such row', async () => {
     const data = source({ organizations: [] });
     const { items } = await data.listNews({});
@@ -747,6 +1009,19 @@ describe('FixtureDataSource policy positions', () => {
     expect(await source().getSignOnCount(POSITION_ID)).toBe(2);
     expect(await source().getSignOnCount(DRAFT_ID)).toBe(1);
     expect(await source().getSignOnCount(UUIDS.e)).toBe(0);
+  });
+
+  it('counts a signature from a hidden organization without listing its name', async () => {
+    const data = source({
+      organizations: ORGANIZATIONS.map((org) =>
+        org === LAND_CONSERVANCY ? { ...org, admin_hidden: true } : org,
+      ),
+    });
+    const position = await data.getPolicyPosition('fund-the-organizations-already-doing-the-work');
+    expect(position?.signOnCount).toBe(2);
+    expect(position?.signedOrganizations).toEqual([
+      { name: 'Startup Ventura', city: 'Ventura', slug: 'startup-ventura-ventura' },
+    ]);
   });
 
   it('names a signed organization from the sign-on row when organizations.json lacks it', async () => {
@@ -931,17 +1206,28 @@ describe('the committed fixtures in data/fixtures', () => {
     const external = parsed.items.find((item) => item.source === 'rss');
     expect(external?.external).toBe(true);
     expect(external?.url).toMatch(/^https:\/\//);
+    // The coalition story says what the import does, not more: subsections other than 03, 04
+    // and 06 and county-line rows are left out, so it never says every nonprofit has a profile.
+    expect(`${coalition?.headline}\n${coalition?.body}`).not.toMatch(/\bevery nonprofit\b/i);
+    expect(coalition?.body).toMatch(/charities, civic leagues and business leagues/);
     for (const item of parsed.items) {
       expect(item.published_at, item.headline).toMatch(/^2026-10-/);
       expect(item.status).toBe('published');
       expect(item.headline).not.toMatch(/!/);
       expect(item.excerpt?.length ?? 0).toBeLessThanOrEqual(240);
+      // Every story is clearly a sample, in its headline and its excerpt.
+      expect(item.headline, item.headline).toMatch(/^Sample /);
+      expect(item.excerpt, item.headline).toMatch(/sample for preview mode/);
+      if (item.body) {
+        expect(item.excerpt, item.headline).toBe(excerptFromMarkdown(item.body));
+        expect(item.slug, item.headline).toBe(
+          newsSlug(item.headline, new Date(item.published_at ?? '')),
+        );
+      }
       if (item.org_slug) {
         expect(foundingPartnerSlugs).toContain(item.org_slug);
         // A story under a real organization's name says it is a sample, in the headline and in
         // the excerpt, so it never reads as an event that happened (CLAUDE.md: never invent one).
-        expect(item.headline, item.headline).toMatch(/^Sample /);
-        expect(item.excerpt, item.headline).toMatch(/sample for preview mode/);
         expect(`${item.excerpt}\n${item.body ?? ''}`, item.headline).toMatch(/stands in/);
       }
     }

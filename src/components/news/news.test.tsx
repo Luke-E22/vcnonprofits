@@ -16,9 +16,9 @@ import {
   NewsFilters,
   NewsList,
   hasNewsFilters,
-  hasVisibleSource,
   newsEmptyState,
   newsHref,
+  newsSourceName,
   parseNewsCategory,
   parseNewsCity,
   parseNewsPage,
@@ -116,22 +116,24 @@ describe('newsEmptyState', () => {
   });
 });
 
-describe('hasVisibleSource', () => {
+describe('newsSourceName', () => {
   const org = { name: 'Startup Ventura', slug: 'startup-ventura-ventura', city_normalized: null };
-  it('shows coalition items and stories whose organization the public can see', () => {
-    expect(hasVisibleSource({ source: 'coalition', organization: null })).toBe(true);
-    expect(hasVisibleSource({ source: 'member', organization: org })).toBe(true);
-    expect(hasVisibleSource({ source: 'rss', organization: org })).toBe(true);
+  it('credits a coalition announcement to the coalition and a story to its organization', () => {
+    expect(newsSourceName({ source: 'coalition', organization: null })).toBe(
+      'Ventura County Nonprofits',
+    );
+    expect(newsSourceName({ source: 'member', organization: org })).toBe('Startup Ventura');
+    expect(newsSourceName({ source: 'rss', organization: org })).toBe('Startup Ventura');
   });
 
-  it('never shows a member or imported story with no visible organization', () => {
-    expect(hasVisibleSource({ source: 'member', organization: null })).toBe(false);
-    expect(hasVisibleSource({ source: 'rss', organization: null })).toBe(false);
+  it('never credits a member or imported story with no organization to the coalition', () => {
+    expect(newsSourceName({ source: 'member', organization: null })).toBeNull();
+    expect(newsSourceName({ source: 'rss', organization: null })).toBeNull();
   });
 });
 
 describe('NewsFilters', () => {
-  it('gives every filter chip a 44px touch target without restyling the Tag', () => {
+  it('sets every filter chip as a vcn-tag on a plain vcn-chips row with no local hit area classes', () => {
     render(<NewsFilters filters={NO_NEWS_FILTERS} />);
     const chips = [
       screen.getByRole('button', { name: 'Health' }),
@@ -139,9 +141,12 @@ describe('NewsFilters', () => {
     ];
     for (const chip of chips) {
       expect(chip).toHaveClass('vcn-tag');
-      const holder = chip.closest('ul, div');
-      expect(holder?.className).toContain('[&_button]:before:top-[calc((100%-44px)/2)]');
+      const row = chip.closest('.vcn-chips');
+      expect(row).not.toBeNull();
+      // ui.css owns the hit area now; no local extension classes are left on the row.
+      expect(row?.className).toBe('vcn-chips');
     }
+    expect(screen.getByRole('button', { name: 'Health' }).closest('ul')).toHaveClass('vcn-chips');
   });
 
   it('labels every control and marks the active filters', () => {
@@ -191,19 +196,10 @@ describe('NewsFilters', () => {
 });
 
 describe('NewsList', () => {
-  it('leaves out a member story whose organization the public cannot see', () => {
+  it('renders the rows it is given in order and credits a coalition announcement to the coalition', () => {
     render(
       <NewsList
         items={[
-          {
-            ...makeNewsItem({
-              id: '22222222-2222-4222-8222-222222222222',
-              org_id: '00000000-0000-4000-8000-000770000009',
-              headline: 'From a hidden profile',
-              slug: 'from-a-hidden-profile',
-            }),
-            organization: null,
-          },
           {
             ...makeNewsItem({
               id: '33333333-3333-4333-8333-333333333333',
@@ -213,11 +209,32 @@ describe('NewsList', () => {
             }),
             organization: null,
           },
+          {
+            ...makeNewsItem({
+              id: '44444444-4444-4444-8444-444444444444',
+              headline: 'An imported story',
+              slug: 'an-imported-story-abcd1234',
+              source: 'rss',
+              external: true,
+              url: 'https://startup.example.org/post',
+            }),
+            organization: {
+              name: 'Startup Ventura',
+              slug: 'startup-ventura-ventura',
+              city_normalized: 'Ventura',
+            },
+          },
         ]}
       />,
     );
-    expect(screen.queryByText('From a hidden profile')).toBeNull();
-    expect(screen.getByRole('link', { name: /A coalition announcement/ })).toBeInTheDocument();
+    const links = screen.getAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '/news/a-coalition-announcement',
+      'https://startup.example.org/post',
+    ]);
+    expect(links[0]).toHaveTextContent('Ventura County Nonprofits');
+    expect(links[1]).toHaveTextContent('Startup Ventura');
+    expect(links[1]).toHaveAttribute('target', '_blank');
   });
 
   it('renders NewsItem rows in the news list column', () => {

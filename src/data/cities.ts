@@ -92,3 +92,18 @@ export function matchCityOf(cityNormalized: string | null | undefined): CityOpti
 export function isCityOption(value: unknown): value is CityOption {
   return typeof value === 'string' && (CITY_OPTIONS as readonly string[]).includes(value);
 }
+
+/**
+ * Every city_normalized value a quiz or filter city option covers: the city itself, then each
+ * postal or unincorporated place MATCH_CITY_OF_PLACE maps to it, in that table's order. Thousand
+ * Oaks covers Newbury Park (Thousand Oaks) and Westlake Village, Ojai covers Ojai Valley, and
+ * Unincorporated Ventura County covers every place mapped to it (the option is not itself a
+ * city_normalized value). This is the inverse of matchCityOf.
+ */
+export function placesForCityOption(option: CityOption): string[] {
+  const own = (CITIES as readonly string[]).includes(option) ? [option] : [];
+  const covered = Object.entries(MATCH_CITY_OF_PLACE)
+    .filter(([, city]) => city === option)
+    .map(([place]) => place);
+  return [...own, ...covered];
+}

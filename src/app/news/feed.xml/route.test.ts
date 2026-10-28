@@ -14,9 +14,9 @@ vi.mock('@/lib/data', () => ({
 
 import { site } from '@/config/site';
 import { FixtureDataSource, type NewsFixtureRow } from '@/lib/data/fixtures';
-import { makeOrganization } from '@/lib/data/test-helpers';
+import { makeNewsItem, makeOrganization } from '@/lib/data/test-helpers';
 
-import { FEED_ITEM_LIMIT } from './news-feed';
+import { FEED_ITEM_LIMIT, newsToRssItem } from './news-feed';
 import { GET } from './route';
 
 const BASE = site.url.replace(/\/+$/, '');
@@ -61,9 +61,31 @@ function story(seed: Partial<NewsFixtureRow> & Pick<NewsFixtureRow, 'headline'>)
   };
 }
 
+const merged = makeOrganization({
+  ein: '770000003',
+  slug: 'merged-duplicate-ventura',
+  name: 'Merged Duplicate',
+  admin_hidden: true,
+  merged_into: shelter.id,
+});
+/** Organizations the IRS no longer lists as active, which the public organizations policy hides. */
+const revoked = makeOrganization({
+  ein: '770000009',
+  slug: 'closed-clinic-ventura',
+  name: 'Closed Clinic',
+  cause_areas: ['health'],
+  irs_status: 'revoked',
+});
+const unlisted = makeOrganization({
+  ein: '770000010',
+  slug: 'missing-from-the-file-ventura',
+  name: 'Missing From The File',
+  irs_status: 'unknown',
+});
+
 function useNews(news: NewsFixtureRow[]) {
   holder.source = new FixtureDataSource({
-    organizations: [shelter, orchestra],
+    organizations: [shelter, orchestra, merged, revoked, unlisted],
     news,
     policyPositions: [],
     signOns: [],
@@ -195,23 +217,112 @@ describe('GET /news/feed.xml', () => {
     expect(items.every((item) => item.source === undefined)).toBe(true);
   });
 
-  it('leaves out a story whose organization the public cannot see instead of crediting the coalition', async () => {
+  it('leaves out every story from an organization that is revoked, unknown to the IRS or missing, instead of crediting the coalition', async () => {
     useNews([
       ...SAMPLE,
       story({
-        headline: 'From a hidden profile',
+        headline: 'From a revoked profile',
         excerpt: 'The organization is no longer listed.',
-        org_id: '00000000-0000-4000-8000-000770000009',
+        org_slug: revoked.slug,
         category: 'Health',
-        slug: 'from-a-hidden-profile-2026-10-25',
+        slug: 'from-a-revoked-profile-2026-10-25',
         published_at: '2026-10-25T16:00:00Z',
+      }),
+      story({
+        headline: 'Imported for a revoked profile',
+        org_slug: revoked.slug,
+        category: 'Health',
+        source: 'rss',
+        external: true,
+        url: 'https://clinic.example.org/post',
+        rss_guid: 'clinic-1',
+        slug: 'imported-for-a-revoked-profile-2026-10-26-abcd1234',
+        published_at: '2026-10-26T16:00:00Z',
+      }),
+      story({
+        headline: 'From a profile the IRS file dropped',
+        org_slug: unlisted.slug,
+        category: 'Health',
+        slug: 'from-a-profile-the-irs-file-dropped-2026-10-27',
+        published_at: '2026-10-27T16:00:00Z',
+      }),
+      story({
+        headline: 'From an organization with no row',
+        org_id: '00000000-0000-4000-8000-000770000099',
+        category: 'Health',
+        slug: 'from-an-organization-with-no-row-2026-10-27',
+        published_at: '2026-10-27T17:00:00Z',
       }),
     ]);
     const xml = await (await get()).text();
     expect(XMLValidator.validate(xml)).toBe(true);
-    expect(xml).not.toContain('From a hidden profile');
+    for (const text of [
+      'revoked profile',
+      'IRS file dropped',
+      'with no row',
+      'Closed Clinic',
+      'Missing From The File',
+    ]) {
+      expect(xml).not.toContain(text);
+    }
     expect(itemsOf(xml)).toHaveLength(3);
     expect(parser.parse(xml).rss.channel.lastBuildDate).toBe('Tue, 20 Oct 2026 16:00:00 GMT');
+
+    // The Health feed, where every one of them was filed, is an empty feed, not a credit to anyone.
+    const health = await get('?category=Health');
+    expect(health.status).toBe(200);
+    const healthXml = await health.text();
+    expect(XMLValidator.validate(healthXml)).toBe(true);
+    expect(itemsOf(healthXml)).toHaveLength(0);
+    expect(healthXml).not.toContain('Ventura County Nonprofits</dc:creator>');
+  });
+
+  it('leaves out a story an admin moderated and every story from an organization an admin hid', async () => {
+    useNews([
+      ...SAMPLE,
+      story({
+        headline: 'Hidden by an admin',
+        org_slug: shelter.slug,
+        moderated: true,
+        published_at: '2026-10-24T16:00:00Z',
+      }),
+      story({
+        headline: 'From a merged duplicate',
+        org_slug: merged.slug,
+        published_at: '2026-10-25T16:00:00Z',
+      }),
+      story({
+        headline: 'Imported for a merged duplicate',
+        org_slug: merged.slug,
+        source: 'rss',
+        external: true,
+        url: 'https://merged.example.org/post',
+        rss_guid: 'merged-1',
+        slug: 'imported-for-a-merged-duplicate-2026-10-26-abcd1234',
+        published_at: '2026-10-26T16:00:00Z',
+      }),
+    ]);
+    const xml = await (await get()).text();
+    expect(itemsOf(xml).map((item) => item.title)).toEqual([
+      'Shelter & kitchen <open> before winter',
+      'Youth orchestra fills the hall',
+      'The coalition opens the Directory',
+    ]);
+    expect(xml).not.toContain('Merged Duplicate');
+  });
+
+  it('names no creator for a member story that comes back with no organization', () => {
+    const orphan = {
+      ...makeNewsItem({
+        id: '66666666-6666-4666-8666-666666666666',
+        org_id: '00000000-0000-4000-8000-000770000009',
+        headline: 'A member story with no organization',
+        slug: 'a-member-story-with-no-organization',
+      }),
+      organization: null,
+    };
+    expect(newsToRssItem(orphan, BASE).creator).toBeNull();
+    expect(newsToRssItem({ ...orphan, source: 'coalition' }, BASE).creator).toBe(site.name);
   });
 
   it('is not cached at the edge for a request that carries a Supabase session cookie', async () => {

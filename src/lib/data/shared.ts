@@ -2,6 +2,7 @@
 // here touches a file, the network or a database.
 
 import { causeKeyFromLabel, isCauseKey } from '@/data/cause-areas';
+import { isCityOption, placesForCityOption } from '@/data/cities';
 import { isRevenueBand, revenueBandForSizeFilter, type RevenueBand } from '@/data/revenue-bands';
 import { normalizeVector, type OrgCandidate } from '@/lib/match/types';
 import type {
@@ -59,12 +60,25 @@ export function pageRange(page: number, perPage: number): { from: number; to: nu
   return { from, to: from + perPage - 1 };
 }
 
+/**
+ * The city_normalized values a city filter covers: every place a CITY_OPTIONS value covers
+ * (placesForCityOption), or the value itself as one place. Null for no filter.
+ */
+export function placesForCityFilter(city: string | null | undefined): string[] | null {
+  const trimmed = (city ?? '').trim();
+  if (!trimmed) return null;
+  return isCityOption(trimmed) ? placesForCityOption(trimmed) : [trimmed];
+}
+
 export interface NormalizedSearchParams {
   /** Trimmed; empty lists everything. */
   q: string;
   /** Cause keys, labels mapped to keys, duplicates removed. */
   causes: string[];
+  /** The city filter as given, trimmed. */
   city: string | null;
+  /** The city_normalized values the city filter covers (placesForCityFilter), or null. */
+  cities: string[] | null;
   verifiedOnly: boolean;
   /** The revenue band to filter on, or null for no size filter. */
   size: RevenueBand | null;
@@ -96,6 +110,7 @@ export function normalizeSearchParams(params: SearchOrganizationsParams): Normal
     q: (params.q ?? '').trim(),
     causes,
     city: city || null,
+    cities: placesForCityFilter(city),
     verifiedOnly: Boolean(params.verifiedOnly),
     size: revenueBandOf(params.size),
     page: clampPage(params.page),
@@ -105,7 +120,10 @@ export function normalizeSearchParams(params: SearchOrganizationsParams): Normal
 
 export interface NormalizedNewsParams {
   category: string | null;
+  /** The city filter as given, trimmed. */
   city: string | null;
+  /** The city_normalized values the city filter covers (placesForCityFilter), or null. */
+  cities: string[] | null;
   coalitionOnly: boolean;
   page: number;
   perPage: number;
@@ -117,6 +135,7 @@ export function normalizeNewsParams(params: ListNewsParams): NormalizedNewsParam
   return {
     category: category || null,
     city: city || null,
+    cities: placesForCityFilter(city),
     coalitionOnly: Boolean(params.coalitionOnly),
     page: clampPage(params.page),
     perPage: clampPerPage(params.perPage, NEWS_PAGE_SIZE, NEWS_MAX_PAGE_SIZE),
@@ -135,6 +154,28 @@ export function isPublishedNews(
   if (item.status !== 'published' || !item.published_at) return false;
   const publishedAt = new Date(item.published_at);
   return !Number.isNaN(publishedAt.getTime()) && publishedAt.getTime() <= now.getTime();
+}
+
+/**
+ * A coalition announcement is the coalition's own. A member story or an RSS item goes out under
+ * its organization, and only while the public can see that organization: a profile the IRS
+ * refresh or an admin hid comes back with no organization, and its stories are left out rather
+ * than shown under the coalition's name (SPEC 5.6, 12).
+ */
+export function hasPublicSource(item: Pick<NewsItemWithOrg, 'source' | 'organization'>): boolean {
+  return item.source === 'coalition' || item.organization !== null;
+}
+
+/**
+ * A story the public may read on any page: published and dated in the past, not hidden by an
+ * admin (moderated), and with a public source (hasPublicSource). The Supabase backend asks the
+ * database for the same rows; this is the same rule in JavaScript.
+ */
+export function isPublicNews(
+  item: Pick<NewsItemWithOrg, 'status' | 'published_at' | 'moderated' | 'source' | 'organization'>,
+  now: Date,
+): boolean {
+  return isPublishedNews(item, now) && item.moderated !== true && hasPublicSource(item);
 }
 
 /** Member and coalition stories have a page at /news/[slug]; RSS items only link out (SPEC 5.6). */
@@ -169,14 +210,22 @@ export function isPublicSettingKey(key: string): boolean {
 }
 
 /**
- * SPEC 7.3 and 12: a profile is public only while its IRS status is active. The same rule the
- * organizations_public_select policy applies, so preview mode shows what production shows. A
- * member still reads their own hidden organization through the dashboard, not through this.
+ * SPEC 7.3 and 12: a profile is public only while its IRS status is active and no admin has hidden
+ * it or merged it into another (admin_hidden). The same rule the organizations_public_select
+ * policy applies, so preview mode shows what production shows. A member still reads their own
+ * hidden organization through the dashboard, not through this.
  */
-export function visibleOrganization<T extends Pick<Organization, 'irs_status'>>(
+export function isPublicOrganization(
+  row: Pick<Organization, 'irs_status' | 'admin_hidden'>,
+): boolean {
+  return row.irs_status === 'active' && row.admin_hidden !== true;
+}
+
+/** The row when it is public (isPublicOrganization), else null. */
+export function visibleOrganization<T extends Pick<Organization, 'irs_status' | 'admin_hidden'>>(
   row: T | null | undefined,
 ): T | null {
-  return row && row.irs_status === 'active' ? row : null;
+  return row && isPublicOrganization(row) ? row : null;
 }
 
 /** The distinct canonical UUIDs in a list, in order, capped. Anything else is dropped. */
@@ -215,6 +264,7 @@ export function toOrgCardData(row: SearchOrganizationsRow | OrgCardData): OrgCar
     mission: row.mission,
     verified: row.verified,
     featured: row.featured,
+    updated_at: row.updated_at,
   };
 }
 
@@ -230,6 +280,7 @@ export function toMatchResultOrganization(
     founding_partner: row.founding_partner,
     donor_match_eligible: row.donor_match_eligible,
     irs_status: row.irs_status,
+    revenue_source: row.revenue_source,
   };
 }
 
@@ -252,7 +303,9 @@ export function toOrgPick(row: OrgPickSource): OrgPick {
 
 /**
  * A match_candidates row, or an organizations row with featured_active decided by the caller, as
- * the OrgCandidate src/lib/match scores. The stored jsonb is coerced to a complete vector.
+ * the OrgCandidate src/lib/match scores. The stored jsonb is coerced to a complete vector. verified
+ * is read when the row carries it (an organizations row does; a match_candidates row does not, so
+ * the caller passes it), and breaks ties in the ranking.
  */
 export function toOrgCandidate(
   row: Pick<
@@ -267,8 +320,9 @@ export function toOrgCandidate(
     | 'donor_match_eligible'
     | 'irs_status'
     | 'match_vector'
-  >,
+  > & { verified?: boolean | null },
   featuredActive: boolean,
+  verified: boolean = row.verified === true,
 ): OrgCandidate {
   return {
     id: row.id,
@@ -281,6 +335,7 @@ export function toOrgCandidate(
     founding_partner: row.founding_partner,
     donor_match_eligible: row.donor_match_eligible,
     irs_status: row.irs_status,
+    verified,
     vector: normalizeVector(row.match_vector),
   };
 }

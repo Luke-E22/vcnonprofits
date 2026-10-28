@@ -14,6 +14,10 @@
 //   sign-ons.json        empty: no organization has signed anything yet (this unit)
 //   stats.json           the stats.* keys, written by the seed unit when it runs
 // Quiz results are written to .cache/quiz-results/<id>.json, which git ignores.
+//
+// Every read applies the public rules the Supabase backend asks the database for: an organization
+// is shown while it is active and not admin_hidden, and a News story while it is published, due,
+// not moderated, and either a coalition announcement or from an organization that is shown.
 
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -28,8 +32,9 @@ import {
   compareNewsNewestFirst,
   einDigits,
   hasStoryPage,
+  isPublicNews,
+  isPublicOrganization,
   isPublicSettingKey,
-  isPublishedNews,
   isUuid,
   normalizeNewsParams,
   normalizeSearchParams,
@@ -114,7 +119,8 @@ interface SignOnRecord {
   position_id: string;
   org_id: string | null;
   signed_at: string;
-  organization: SignedOrganization;
+  /** Null when the organization is no longer public: the signature counts, the name is not listed. */
+  organization: SignedOrganization | null;
 }
 
 interface SearchDocument {
@@ -226,6 +232,9 @@ function coerceOrganization(raw: unknown): Organization | null {
     irs_status: text(raw.irs_status) ?? 'active',
     claimed_by: text(raw.claimed_by),
     verified: bool(raw.verified),
+    verified_at: text(raw.verified_at),
+    admin_hidden: bool(raw.admin_hidden),
+    merged_into: text(raw.merged_into),
     featured: bool(raw.featured),
     featured_comped: bool(raw.featured_comped),
     founding_partner: bool(raw.founding_partner),
@@ -284,6 +293,7 @@ function coerceNewsRow(raw: unknown): NewsFixtureRow | null {
     category: text(raw.category),
     featured: bool(raw.featured),
     status: text(raw.status) ?? 'published',
+    moderated: bool(raw.moderated),
     source: text(raw.source) ?? 'member',
     published_at: text(raw.published_at),
     rss_guid: text(raw.rss_guid),
@@ -588,15 +598,18 @@ export class FixtureDataSource implements DataSource {
     const documents = new Map(organizations.map((org) => [org.id, searchDocument(org)]));
 
     const news: NewsItemWithOrg[] = newsRows.map((row) => {
-      const org =
+      const found =
         (row.org_slug && bySlug.get(row.org_slug)) || (row.org_id && byId.get(row.org_id)) || null;
+      // An organization that is no longer public comes back as no organization, as the embedded
+      // organization does under RLS, so its stories are left out of every public read.
+      const org = visibleOrganization(found);
       const fallback: NewsOrganizationRef | null =
-        row.org_slug && row.org_name
+        !found && row.org_slug && row.org_name
           ? { name: row.org_name, slug: row.org_slug, city_normalized: null }
           : null;
       return {
         id: row.id,
-        org_id: org?.id ?? row.org_id ?? null,
+        org_id: found?.id ?? row.org_id ?? null,
         slug: row.slug,
         headline: row.headline,
         excerpt: row.excerpt,
@@ -606,6 +619,7 @@ export class FixtureDataSource implements DataSource {
         category: row.category,
         featured: row.featured,
         status: row.status,
+        moderated: row.moderated,
         source: row.source,
         published_at: row.published_at,
         rss_guid: row.rss_guid,
@@ -623,8 +637,10 @@ export class FixtureDataSource implements DataSource {
       const position = positionBySlug.get(row.position_slug);
       if (!position) continue;
       const org = bySlug.get(row.org_slug) ?? null;
-      const organization: SignedOrganization = org
-        ? { name: org.name, city: org.city_normalized, slug: org.slug }
+      const organization: SignedOrganization | null = org
+        ? isPublicOrganization(org)
+          ? { name: org.name, city: org.city_normalized, slug: org.slug }
+          : null
         : { name: row.org_name ?? row.org_slug, city: row.org_city ?? null, slug: row.org_slug };
       signOns.push({
         id: row.id ?? randomUUID(),
@@ -649,10 +665,10 @@ export class FixtureDataSource implements DataSource {
 
     const scored: { org: Organization; score: number }[] = [];
     for (const org of organizations) {
-      if (org.irs_status !== 'active') continue;
+      if (!isPublicOrganization(org)) continue;
       if (p.causes.length > 0 && !org.cause_areas.some((cause) => p.causes.includes(cause)))
         continue;
-      if (p.city && org.city_normalized !== p.city) continue;
+      if (p.cities && !(org.city_normalized && p.cities.includes(org.city_normalized))) continue;
       if (p.verifiedOnly && !org.verified) continue;
       if (p.size && org.revenue_band !== p.size) continue;
 
@@ -705,7 +721,7 @@ export class FixtureDataSource implements DataSource {
     const ein = einDigits(query);
     const lower = query.toLowerCase();
     return organizations
-      .filter((org) => org.irs_status === 'active')
+      .filter(isPublicOrganization)
       .filter((org) => (ein ? org.ein === ein : org.name.toLowerCase().includes(lower)))
       .sort((a, b) => Number(b.verified) - Number(a.verified) || a.name.localeCompare(b.name))
       .slice(0, cap)
@@ -716,10 +732,9 @@ export class FixtureDataSource implements DataSource {
     const wanted = uniqueUuids(ids, ORGANIZATION_IDS_LIMIT);
     if (wanted.length === 0) return [];
     const { organizations } = await this.load();
-    return orderByIds(
-      organizations.filter((org) => org.irs_status === 'active'),
-      wanted,
-    ).map(toMatchResultOrganization);
+    return orderByIds(organizations.filter(isPublicOrganization), wanted).map(
+      toMatchResultOrganization,
+    );
   }
 
   // Donor Match
@@ -732,8 +747,7 @@ export class FixtureDataSource implements DataSource {
     const { organizations } = await this.load();
     return organizations
       .filter(
-        (org) =>
-          org.irs_status === 'active' && org.donor_match_eligible && org.match_vector !== null,
+        (org) => isPublicOrganization(org) && org.donor_match_eligible && org.match_vector !== null,
       )
       .map((org) => toOrgCandidate(org, org.founding_partner || org.featured_comped));
   }
@@ -749,27 +763,54 @@ export class FixtureDataSource implements DataSource {
       result_org_ids: [...input.resultOrgIds],
       featured_org_ids: [...input.featuredOrgIds],
       email: input.email ?? null,
+      shown_count: input.shownCount ?? null,
       created_at: stamp,
       updated_at: stamp,
     };
-    await mkdir(this.cacheDir, { recursive: true });
-    await writeFile(path.join(this.cacheDir, `${id}.json`), JSON.stringify(row, null, 2), 'utf8');
+    await this.writeQuizResult(row);
     return { id };
   }
 
+  /** Only a canonical UUID becomes a file name, so a crafted id cannot leave the cache directory. */
+  private quizResultFile(id: string): string | null {
+    return isUuid(id) ? path.join(this.cacheDir, `${id.toLowerCase()}.json`) : null;
+  }
+
+  private async writeQuizResult(row: QuizResult): Promise<void> {
+    const file = this.quizResultFile(row.id);
+    if (!file) throw new Error('quiz result: the id is not a quiz result id.');
+    await mkdir(this.cacheDir, { recursive: true });
+    await writeFile(file, JSON.stringify(row, null, 2), 'utf8');
+  }
+
   async getQuizResult(id: string): Promise<QuizResult | null> {
-    // Only a canonical UUID becomes a file name, so a crafted id cannot leave the cache directory.
-    if (!isUuid(id)) return null;
-    const parsed = await readJson(path.join(this.cacheDir, `${id.toLowerCase()}.json`));
-    return isRecord(parsed) ? (parsed as unknown as QuizResult) : null;
+    const file = this.quizResultFile(id);
+    if (!file) return null;
+    const parsed = await readJson(file);
+    if (!isRecord(parsed)) return null;
+    // A result written before shown_count existed reads as null, as the column does in Postgres.
+    return {
+      ...(parsed as unknown as QuizResult),
+      shown_count: num(parsed.shown_count),
+    };
+  }
+
+  async setQuizResultEmail(id: string, email: string): Promise<void> {
+    if (!this.quizResultFile(id)) {
+      throw new Error('quiz_results email: the id is not a quiz result id.');
+    }
+    const row = await this.getQuizResult(id);
+    if (!row) throw new Error('quiz_results email: no quiz result has that id.');
+    await this.writeQuizResult({ ...row, email, updated_at: this.now().toISOString() });
   }
 
   // News
 
+  /** Every story the public may read (isPublicNews), newest first. */
   private async publishedNews(): Promise<NewsItemWithOrg[]> {
     const { news } = await this.load();
     const now = this.now();
-    return news.filter((item) => isPublishedNews(item, now)).sort(compareNewsNewestFirst);
+    return news.filter((item) => isPublicNews(item, now)).sort(compareNewsNewestFirst);
   }
 
   async listNews(params: ListNewsParams): Promise<Paged<NewsItemWithOrg>> {
@@ -778,7 +819,9 @@ export class FixtureDataSource implements DataSource {
       (item) =>
         (!p.category || item.category === p.category) &&
         (!p.coalitionOnly || item.source === 'coalition') &&
-        (!p.city || item.organization?.city_normalized === p.city),
+        (!p.cities ||
+          (item.organization?.city_normalized != null &&
+            p.cities.includes(item.organization.city_normalized))),
     );
     const start = (p.page - 1) * p.perPage;
     return {
@@ -842,12 +885,14 @@ export class FixtureDataSource implements DataSource {
       .sort(
         (a, b) =>
           Date.parse(a.signed_at) - Date.parse(b.signed_at) ||
-          a.organization.name.localeCompare(b.organization.name),
+          (a.organization?.name ?? '').localeCompare(b.organization?.name ?? ''),
       );
     return {
       ...position,
       signOnCount: signed.length,
-      signedOrganizations: signed.map((signOn) => signOn.organization),
+      signedOrganizations: signed.flatMap((signOn) =>
+        signOn.organization ? [signOn.organization] : [],
+      ),
     };
   }
 

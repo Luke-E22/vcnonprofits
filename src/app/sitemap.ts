@@ -1,6 +1,6 @@
 import type { MetadataRoute } from 'next';
 import { site } from '@/config/site';
-import { data, isPreviewMode } from '@/lib/data';
+import { data } from '@/lib/data';
 import { hasStoryPage } from '@/lib/data/shared';
 import { NEWS_MAX_PAGE_SIZE, type DataSource } from '@/lib/data/types';
 
@@ -61,7 +61,7 @@ async function policyEntries(source: DataSource, origin: string): Promise<Metada
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const origin = site.url.replace(/\/+$/, '');
   const [organizations, stories, positions] = await Promise.all([
-    organizationSitemapEntries(data, { origin, lookupUpdatedAt: isPreviewMode() }),
+    organizationSitemapEntries(data, { origin }),
     storyEntries(data, origin),
     policyEntries(data, origin),
   ]);

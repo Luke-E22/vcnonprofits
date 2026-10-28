@@ -3,6 +3,7 @@
 import { useActionState } from 'react';
 import { CheckboxField, SubmitButton } from '@/components/form';
 import { checkedDefault, IDLE_STATE, type AdminAction } from '@/lib/admin/action-state';
+import { hiddenFromSiteHint } from '@/lib/admin/labels';
 import { ActionMessage } from './AdminActionForm';
 
 export interface OrganizationQuickEditProps {
@@ -13,7 +14,10 @@ export interface OrganizationQuickEditProps {
     donor_match_eligible: boolean;
     featured_comped: boolean;
     founding_partner: boolean;
-    hidden: boolean;
+    /** The admin hide (organizations.admin_hidden), not the IRS status. */
+    admin_hidden: boolean;
+    /** Set when it is the source of a merge: unhiding it undoes the merge. */
+    merged: boolean;
   };
 }
 
@@ -60,11 +64,11 @@ export function OrganizationQuickEdit({ action, organization }: OrganizationQuic
           defaultChecked={checkedDefault(values, 'founding_partner', organization.founding_partner)}
         />
         <CheckboxField
-          id={field('hidden')}
-          name="hidden"
+          id={field('admin_hidden')}
+          name="admin_hidden"
           label="Hidden from the site"
-          hint="Unticking shows it in the Directory again, even when the IRS listed it as revoked."
-          defaultChecked={checkedDefault(values, 'hidden', organization.hidden)}
+          hint={hiddenFromSiteHint(organization.merged)}
+          defaultChecked={checkedDefault(values, 'admin_hidden', organization.admin_hidden)}
         />
         <ActionMessage state={state} />
         <div>

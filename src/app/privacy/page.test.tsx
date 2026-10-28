@@ -49,6 +49,14 @@ describe('privacy page', () => {
     expect(text).toContain('only if you ask to have your results emailed to you');
     expect(text).toContain('for nothing else');
     expect(text).toContain('any document you upload to verify the claim');
+    expect(text).toContain('If you sign in, we keep the email address you sign in with.');
+    expect(text).toContain(
+      'If you join the Featured waitlist, we keep the email address you give and the cause area you chose.',
+    );
+    expect(text).toContain(
+      'When an organization signs a Policy Agenda position, its name and city appear on that position while its profile is public.',
+    );
+    expect(text).toContain('The email address you sign in with is used to sign you in');
     expect(text).toContain('only the person who uploaded it and the people who review claims');
     expect(text).toContain('profile details, logo and News stories');
     expect(text).toContain('Membership is paid through Stripe');

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   EXCERPT_PREVIEW_EMPTY,
+  MODERATED_STATUS,
   SCHEDULE_PAST_ERROR,
   SCHEDULE_REQUIRED_ERROR,
   SCHEDULE_TOO_FAR_ERROR,
@@ -157,5 +158,23 @@ describe('newsStatusLabel', () => {
     expect(
       newsStatusLabel({ status: 'published', published_at: '2026-10-01T00:00:00Z' }, now),
     ).toBe('Published');
+  });
+
+  it('says a story the coalition moderated is hidden by the coalition, whatever its status', () => {
+    expect(MODERATED_STATUS).toBe('Hidden by the coalition');
+    for (const status of ['published', 'hidden', 'draft']) {
+      expect(
+        newsStatusLabel({ status, published_at: '2026-10-01T00:00:00Z', moderated: true }, now),
+      ).toBe(MODERATED_STATUS);
+    }
+    expect(
+      newsStatusLabel(
+        { status: 'hidden', published_at: '2026-10-01T00:00:00Z', moderated: false },
+        now,
+      ),
+    ).toBe('Hidden');
+    expect(newsStatusLabel({ status: 'published', published_at: null, moderated: null }, now)).toBe(
+      'Published',
+    );
   });
 });

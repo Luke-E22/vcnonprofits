@@ -13,7 +13,8 @@ export interface TextFieldProps extends Omit<
   label: string;
   hint?: string;
   error?: string | null;
-  type?: 'text' | 'email' | 'url' | 'tel' | 'password' | 'number' | 'search' | 'date';
+  type?:
+    'text' | 'email' | 'url' | 'tel' | 'password' | 'number' | 'search' | 'date' | 'datetime-local';
 }
 
 export function TextField({

@@ -307,7 +307,14 @@ describe('NewsComposeForm', () => {
     );
     expect(screen.queryByLabelText('Schedule for')).toBeNull();
     await userEvent.click(screen.getByLabelText('Schedule for a later time'));
-    expect(screen.getByLabelText('Schedule for')).toHaveAttribute('min', '2026-10-28T12:00');
+    const scheduleAt = screen.getByLabelText('Schedule for');
+    expect(scheduleAt).toHaveAttribute('min', '2026-10-28T12:00');
+    expect(scheduleAt).toHaveAttribute('type', 'datetime-local');
+    expect(scheduleAt).toHaveAttribute('name', 'schedule_at');
+    expect(scheduleAt).toBeRequired();
+    expect(scheduleAt).toHaveAccessibleDescription(
+      'Pacific time. The story stays off News until then.',
+    );
     await userEvent.type(screen.getByLabelText('Headline'), 'Clinic adds Saturday hours');
     fireEvent.change(screen.getByLabelText('Story'), { target: { value: 'Open Saturdays now.' } });
     fireEvent.submit(screen.getByRole('form', { name: 'Post a story' }));
@@ -317,6 +324,10 @@ describe('NewsComposeForm', () => {
     expect(sent.get('category')).toBe('Health');
     await waitFor(() =>
       expect(screen.getByText('Choose a date and time to publish.')).toBeInTheDocument(),
+    );
+    expect(screen.getByLabelText('Schedule for')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText('Schedule for')).toHaveAccessibleDescription(
+      'Pacific time. The story stays off News until then. Choose a date and time to publish.',
     );
     expect(screen.getByLabelText('Headline')).toHaveValue('Clinic adds Saturday hours');
     expect(screen.getByLabelText('Story')).toHaveValue('Open Saturdays now.');
@@ -509,6 +520,44 @@ describe('ProfileForm', () => {
     expect(screen.getByRole('checkbox', { name: 'Oxnard' })).not.toHaveAttribute(
       'aria-describedby',
     );
+    // The error shows once, under the group's legend, and describes the group itself too.
+    expect(screen.getAllByText('Choose up to five cause areas.')).toHaveLength(1);
+    const causes = screen.getByRole('group', { name: 'Cause areas' });
+    expect(causes).toHaveAccessibleDescription('Choose up to five. Choose up to five cause areas.');
+    expect(screen.getByRole('group', { name: 'Cities served' })).toHaveAccessibleDescription(
+      'Every city where you run programs.',
+    );
+  });
+
+  it('links the cities served error to every city in the group', async () => {
+    const action = vi.fn(async (_state: ActionState, formData: FormData) =>
+      actionError(
+        'Check the fields marked above.',
+        { cities_served: 'Choose cities from the list.' },
+        formValues(formData, ['cause_areas', 'cities_served']),
+      ),
+    );
+    render(
+      <ProfileForm
+        action={action}
+        orgId={ORG_ID}
+        orgName="Food Share"
+        initial={profileInitial()}
+        sliderGroups={SLIDER_GROUPS}
+        logoUrl={null}
+      />,
+    );
+    fireEvent.submit(screen.getByRole('form', { name: 'Your profile' }));
+    await waitFor(() =>
+      expect(screen.getByText('Choose cities from the list.')).toBeInTheDocument(),
+    );
+    expect(screen.getByRole('checkbox', { name: 'Ojai' })).toHaveAccessibleDescription(
+      'Choose cities from the list.',
+    );
+    expect(screen.getByRole('group', { name: 'Cities served' })).toHaveAccessibleDescription(
+      'Every city where you run programs. Choose cities from the list.',
+    );
+    expect(screen.getByRole('checkbox', { name: 'Youth' })).not.toHaveAttribute('aria-describedby');
   });
 
   it('labels every slider in plain words with its value in text', () => {

@@ -1,13 +1,11 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
 import { Pagination } from '@/components/content';
 import { SubmitButton } from '@/components/form';
 import { AdminActionForm } from '@/components/admin/AdminActionForm';
 import { AdminCell, AdminRowHeader, AdminTable } from '@/components/admin/AdminTable';
 import { AdminUnavailable } from '@/components/admin/AdminUnavailable';
-import { formatCount, formatDateCard, formatEin } from '@/lib/data/format';
+import { formatCount, formatEin } from '@/lib/data/format';
 import { getAdminContext } from '@/lib/admin/guard';
-import { hideReasonText, listUndoneHides } from '@/lib/admin/hides';
 import {
   countLines,
   IMPORT_LOG_LIMIT,
@@ -17,15 +15,14 @@ import {
 } from '@/lib/admin/imports';
 import type { SearchParamsRecord } from '@/lib/admin/organizations';
 import { pageParam, queryString, totalPages } from '@/lib/admin/rows';
-import { reapplyAdminHides, resolveReview, runIrsRefreshNow } from './actions';
+import { resolveReview, runIrsRefreshNow } from './actions';
 
 // The refresh streams the 35 MB IRS file and writes a few thousand rows, as the cron route does.
 export const maxDuration = 300;
 
 export const metadata: Metadata = {
   title: 'Data',
-  description:
-    'The IRS import log, a manual IRS refresh, admin hides the refresh undid and the rows waiting for review.',
+  description: 'The IRS import log, a manual IRS refresh and the rows waiting for review.',
 };
 
 const DATE_TIME = new Intl.DateTimeFormat('en-US', {
@@ -65,10 +62,9 @@ export default async function AdminDataPage({
   }
 
   const page = pageParam((await searchParams).page);
-  const [logs, reviews, undone] = await Promise.all([
+  const [logs, reviews] = await Promise.all([
     listImportLogs(context.admin),
     listPendingReviews(context.admin, page),
-    listUndoneHides(context.admin),
   ]);
   const pages = totalPages(reviews.total, REVIEW_PAGE_SIZE);
 
@@ -79,8 +75,8 @@ export default async function AdminDataPage({
         <p className="t-body vcn-prose text-ink-muted">
           The monthly refresh re-reads the IRS Exempt Organizations Business Master File, adds new
           county organizations, updates the IRS columns of existing ones and hides the ones that
-          left the file. Member-edited fields are never overwritten. Organizations an admin hid or
-          merged are hidden again as soon as the run finishes.
+          left the file. Member-edited fields are never overwritten, and neither is an admin hide or
+          merge: the refresh writes the IRS status, never the admin hide.
         </p>
         <AdminActionForm
           action={runIrsRefreshNow}
@@ -94,57 +90,6 @@ export default async function AdminDataPage({
           <SubmitButton variant="secondary" pendingLabel="Running the refresh">
             Run the IRS refresh now
           </SubmitButton>
-        </AdminActionForm>
-      </section>
-
-      <section aria-labelledby="undone-heading" className="flex flex-col gap-space-4">
-        <h3 id="undone-heading" className="t-heading-2">
-          Hidden by an admin, shown again by the refresh
-        </h3>
-        <p className="t-body-sm text-ink-muted">
-          The refresh sets the IRS status from the IRS file, so the monthly run can show an
-          organization an admin hid or merged. They are listed here until they are hidden again.
-        </p>
-        {/*
-          The form wraps the empty line too, so its message stays in view after the list empties.
-        */}
-        <AdminActionForm
-          action={reapplyAdminHides}
-          className="flex flex-col items-start gap-space-3"
-          aria-label="Hide them again"
-        >
-          {undone.length === 0 ? (
-            <p className="t-body">None. Every admin hide and merge is in place.</p>
-          ) : (
-            <>
-              <AdminTable
-                caption="Admin hides the refresh undid"
-                className="w-full"
-                columns={['Name', 'EIN', 'Hidden as', 'Hidden on']}
-              >
-                {undone.map((hide) => (
-                  <tr key={hide.orgId}>
-                    <AdminRowHeader>
-                      <Link
-                        href={`/admin/organizations/${hide.orgId}`}
-                        className="text-link underline underline-offset-2"
-                      >
-                        {hide.name}
-                      </Link>
-                    </AdminRowHeader>
-                    <AdminCell className="whitespace-nowrap font-mono">
-                      {formatEin(hide.ein)}
-                    </AdminCell>
-                    <AdminCell>{hideReasonText(hide)}</AdminCell>
-                    <AdminCell className="whitespace-nowrap">{formatDateCard(hide.at)}</AdminCell>
-                  </tr>
-                ))}
-              </AdminTable>
-              <SubmitButton variant="secondary" pendingLabel="Hiding">
-                Hide them again
-              </SubmitButton>
-            </>
-          )}
         </AdminActionForm>
       </section>
 

@@ -14,6 +14,39 @@ vi.mock('next/navigation', () => ({ redirect: redirectMock }));
 const configuredMock = vi.hoisted(() => vi.fn(() => true));
 vi.mock('@/lib/supabase/env', () => ({ isSupabaseConfigured: configuredMock }));
 
+/**
+ * React's cache() outside a server request calls straight through, so it is replaced with one that
+ * remembers each wrapped function's result until the request scope is reset, as a server request
+ * does. Every test starts a new request.
+ */
+const requestScope = vi.hoisted(() => {
+  const resets: (() => void)[] = [];
+  return {
+    wrapped: 0,
+    resets,
+    newRequest() {
+      for (const reset of resets) reset();
+    },
+  };
+});
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  return {
+    ...actual,
+    cache: <T>(fn: () => T): (() => T) => {
+      requestScope.wrapped += 1;
+      let memo: { value: T } | null = null;
+      requestScope.resets.push(() => {
+        memo = null;
+      });
+      return () => {
+        if (!memo) memo = { value: fn() };
+        return memo.value;
+      };
+    },
+  };
+});
+
 type FakeClient = {
   auth: { getUser: () => Promise<{ data: { user: { id: string } | null }; error: unknown }> };
   from: (table: string) => {
@@ -51,18 +84,33 @@ function profileOf(overrides: Partial<Profile>): Profile {
   };
 }
 
-function fakeClient(user: { id: string } | null, profile: Profile | null): FakeClient {
+function fakeClient(
+  user: { id: string } | null,
+  profile: Profile | null,
+  counts: { auth: number; profile: number } = { auth: 0, profile: 0 },
+): FakeClient {
   return {
-    auth: { getUser: async () => ({ data: { user }, error: null }) },
+    auth: {
+      getUser: async () => {
+        counts.auth += 1;
+        return { data: { user }, error: null };
+      },
+    },
     from: () => ({
       select: () => ({
-        eq: () => ({ maybeSingle: async () => ({ data: profile, error: null }) }),
+        eq: () => ({
+          maybeSingle: async () => {
+            counts.profile += 1;
+            return { data: profile, error: null };
+          },
+        }),
       }),
     }),
   };
 }
 
 beforeEach(() => {
+  requestScope.newRequest();
   configuredMock.mockReturnValue(true);
   createClientMock.mockReset();
   redirectMock.mockClear();
@@ -119,6 +167,38 @@ describe('getUser and getProfile', () => {
     createClientMock.mockResolvedValue(fakeClient(USER, profile));
     expect(await getUser()).toEqual(USER);
     expect(await getProfile()).toEqual(profile);
+  });
+});
+
+describe('one session check per request', () => {
+  it('wraps getUser and getProfile in React cache', () => {
+    expect(requestScope.wrapped).toBe(2);
+  });
+
+  it('verifies the session and reads the profile once however many helpers ask', async () => {
+    const counts = { auth: 0, profile: 0 };
+    const profile = profileOf({ role: 'admin' });
+    createClientMock.mockResolvedValue(fakeClient(USER, profile, counts));
+    expect(await getUser()).toEqual(USER);
+    expect(await getProfile()).toEqual(profile);
+    expect(await getUser()).toEqual(USER);
+    expect(await requireUser('/dashboard')).toEqual(USER);
+    expect(await requireMember('/dashboard')).toEqual(profile);
+    expect(await requireAdmin('/admin')).toEqual(profile);
+    expect(counts).toEqual({ auth: 1, profile: 1 });
+
+    // The next request asks the Auth server again.
+    requestScope.newRequest();
+    expect(await getProfile()).toEqual(profile);
+    expect(counts).toEqual({ auth: 2, profile: 2 });
+  });
+
+  it('reads no profile when the request is signed out', async () => {
+    const counts = { auth: 0, profile: 0 };
+    createClientMock.mockResolvedValue(fakeClient(null, null, counts));
+    expect(await getProfile()).toBeNull();
+    expect(await getUser()).toBeNull();
+    expect(counts).toEqual({ auth: 1, profile: 0 });
   });
 });
 

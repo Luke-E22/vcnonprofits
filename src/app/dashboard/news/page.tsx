@@ -13,6 +13,7 @@ import { postingAllowed } from '@/lib/stripe/featured';
 import { loadMemberPage } from '../_lib/member';
 import { MEMBERSHIP_COLUMNS, type MembershipRow } from '../_lib/membership';
 import {
+  MODERATED_STATUS,
   formatDateTimeCard,
   newsStatusLabel,
   quotaStatus,
@@ -20,6 +21,7 @@ import {
   type NewsListStatus,
 } from '../_lib/news';
 import { MEMBER_NEWS_CATEGORIES } from '../_lib/schemas';
+import { hiddenProfileReason, profileVisibility } from '../_lib/visibility';
 import { composeNews, deleteDraft, publishDraft, setNewsStatus } from './actions';
 
 export const metadata: Metadata = {
@@ -34,7 +36,8 @@ export const metadata: Metadata = {
 const STORY_LIMIT = 100;
 const IMPORT_LIMIT = 25;
 
-const LIST_COLUMNS = 'id, slug, headline, status, source, external, url, published_at, created_at';
+const LIST_COLUMNS =
+  'id, slug, headline, status, source, external, url, published_at, created_at, moderated';
 
 type ListedItem = {
   id: string;
@@ -46,6 +49,8 @@ type ListedItem = {
   url: string | null;
   published_at: string | null;
   created_at: string;
+  /** Set by an admin: the story is hidden by the coalition and the member cannot change it. */
+  moderated: boolean | null;
 };
 
 // Pacific is the interactive color (BRAND.md), so a status label never wears it.
@@ -54,13 +59,21 @@ const STATUS_TONES: Record<NewsListStatus, 'kelp' | 'neutral'> = {
   Scheduled: 'neutral',
   Draft: 'neutral',
   Hidden: 'neutral',
+  [MODERATED_STATUS]: 'neutral',
 };
 
 /** Said beside the disabled compose button when the gold notice above already gives the reason. */
 const CLOSED_SEE_NOTICE = 'Posting is closed, as the notice above explains.';
 
-/** Why posting is closed, for the gold notice. */
-function postingClosedNotice(membership: MembershipRow | null): { title: string; body: string } {
+/**
+ * Why posting is closed, for the gold notice. While the profile is hidden, the hidden profile
+ * notice beside it says the stories are off News, so this one does not say they stay on it.
+ */
+function postingClosedNotice(
+  membership: MembershipRow | null,
+  profileHidden: boolean,
+): { title: string; body: string } {
+  const kept = profileHidden ? '' : 'Your stories stay on News. ';
   if (!membership) {
     return {
       title: 'Posting to News needs a membership.',
@@ -70,18 +83,20 @@ function postingClosedNotice(membership: MembershipRow | null): { title: string;
   if (membership.status === 'canceled') {
     return {
       title: 'Your membership has ended, so posting is closed.',
-      body: 'Your stories stay on News. Join again from the Membership tab to post new ones.',
+      body: `${kept}Join again from the Membership tab to post new ones.`,
     };
   }
   return {
     title: 'Posting is paused because your last payment failed more than 14 days ago.',
-    body: 'Your stories stay on News. Update your card from the Membership tab and posting opens again.',
+    body: `${kept}Update your card from the Membership tab and posting opens again.`,
   };
 }
 
 function itemDate(item: ListedItem, status: NewsListStatus): string {
   if (status === 'Scheduled') return `Publishes ${formatDateTimeCard(item.published_at)}`;
-  if (status === 'Draft') return `Started ${formatDateCard(item.created_at)}`;
+  if (status === 'Draft' || (status === MODERATED_STATUS && item.status === 'draft')) {
+    return `Started ${formatDateCard(item.created_at)}`;
+  }
   return formatDateCard(item.published_at ?? item.created_at);
 }
 
@@ -111,9 +126,25 @@ function StoryTitle({
   );
 }
 
-/** The buttons for one of the member's own stories. Hidden stories have none (see the caption). */
+/**
+ * The buttons for one of the member's own stories. A story the coalition hid has none: the
+ * policies refuse every member write to it, so nothing is offered that would fail.
+ */
 function StoryActions({ item, status }: { item: ListedItem; status: NewsListStatus }) {
-  if (status === 'Hidden') return null;
+  if (status === MODERATED_STATUS) return null;
+  if (status === 'Hidden') {
+    return (
+      <div className="flex flex-wrap gap-space-2 md:justify-end">
+        <ActionButton
+          action={setNewsStatus}
+          fields={{ id: item.id, status: 'published' }}
+          label="Unhide"
+          pendingLabel="Saving"
+          context={item.headline}
+        />
+      </div>
+    );
+  }
   if (status === 'Draft') {
     return (
       <div className="flex flex-wrap gap-space-2 md:justify-end">
@@ -185,8 +216,11 @@ export default async function DashboardNewsPage() {
   // A membership that could not be read is not "no membership": the form stays open, the action
   // reads it again, and the database decides.
   const allowed = membershipUnknown || postingAllowed(membership, now);
+  // While the profile is hidden, News leaves out every story of the organization, so the list
+  // links nowhere public and a notice says why.
+  const hiddenReason = hiddenProfileReason(profileVisibility(organization));
   const quota = membership ? quotaStatus(used, membership.posts_per_year) : null;
-  const notice = allowed ? null : postingClosedNotice(membership);
+  const notice = allowed ? null : postingClosedNotice(membership, hiddenReason !== null);
   const disabledMessage = notice ? CLOSED_SEE_NOTICE : quota?.reached ? quota.blockedMessage : null;
   const firstCause = organization.cause_areas?.[0];
   const defaultCategory = firstCause ? causeLabel(firstCause) : null;
@@ -216,6 +250,14 @@ export default async function DashboardNewsPage() {
             </p>
           </Notice>
         ) : null}
+        {hiddenReason ? (
+          <Notice tone="gold" title="Your stories are off News while your profile is hidden.">
+            <p>
+              {hiddenReason} Stories you post or import are kept and appear on News when the profile
+              is public again.
+            </p>
+          </Notice>
+        ) : null}
         {quota?.reached && allowed ? (
           <p className="t-body-sm text-ink-muted">
             Plans with more posts are in <Link href="/dashboard/membership">Membership</Link>.
@@ -236,8 +278,8 @@ export default async function DashboardNewsPage() {
             Your stories
           </h2>
           <p className="t-caption text-ink-muted">
-            Hide takes a story off News. You cannot unhide it here, because the coalition uses the
-            same Hidden status when it moderates News.
+            Hide takes a story off News and Unhide puts it back. A story the coalition has hidden
+            stays off News and cannot be changed or deleted here.
           </p>
         </div>
         {storiesResult.error ? (
@@ -252,7 +294,10 @@ export default async function DashboardNewsPage() {
             <ul className="flex flex-col border-t border-line">
               {stories.map((item) => {
                 const status = newsStatusLabel(item, now);
-                const href = status === 'Published' && item.slug ? `/news/${item.slug}` : null;
+                const href =
+                  status === 'Published' && item.slug && !hiddenReason
+                    ? `/news/${item.slug}`
+                    : null;
                 return (
                   <li
                     key={item.id}

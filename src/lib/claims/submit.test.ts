@@ -43,7 +43,8 @@ const USER_ROW: Row = {
 
 function tables(org: Partial<ClaimOrganization> = {}, claims: Row[] = []) {
   return {
-    organizations: [{ ...ORG, verified_at: null, ...org }],
+    // admin_hidden false is the column default (not null default false).
+    organizations: [{ ...ORG, verified_at: null, admin_hidden: false, ...org }],
     profiles: [{ ...USER_ROW }],
     org_claims: claims,
   };
@@ -244,6 +245,77 @@ describe('submitDomainClaim', () => {
     expect(db.tables.organizations[0]).toMatchObject({ claimed_by: OTHER });
   });
 
+  it('refuses a profile an admin hid or merged before reading anything else or writing', async () => {
+    for (const org of [{ admin_hidden: true }, { admin_hidden: true, claimed_by: OTHER }]) {
+      const { db, deps } = setup({ org });
+      expect(await submitDomainClaim({ slug: ORG.slug }, deps), JSON.stringify(org)).toEqual({
+        status: 'error',
+        message: CLAIM_COPY.hidden,
+        note: null,
+      });
+      expect(db.calls).toHaveLength(0);
+    }
+    expect(send).not.toHaveBeenCalled();
+
+    // A listed profile (admin_hidden false) goes through as before.
+    const listed = setup({ org: { admin_hidden: false } });
+    expect(await submitDomainClaim({ slug: ORG.slug }, listed.deps)).toEqual({
+      status: 'approved',
+      slug: ORG.slug,
+    });
+  });
+
+  it('approves nothing and takes the claim back when the profile was hidden between the page and the click', async () => {
+    const { db, deps } = setup({});
+    // The page and the re-read saw a listed profile; an admin has since hidden it.
+    db.tables.organizations[0].admin_hidden = true;
+    expect(await submitDomainClaim({ slug: ORG.slug }, deps)).toEqual({
+      status: 'error',
+      message: CLAIM_COPY.hidden,
+      note: null,
+    });
+    expect(db.calls.filter((call) => call.op === 'update')).toHaveLength(0);
+    expect(db.calls.filter((call) => call.op === 'delete')).toEqual([
+      expect.objectContaining({ table: 'org_claims', client: 'admin' }),
+    ]);
+    expect(db.tables.org_claims).toHaveLength(0);
+    expect(db.tables.organizations[0]).toMatchObject({
+      claimed_by: null,
+      verified: false,
+      verified_at: null,
+    });
+    expect(db.tables.profiles[0]).toMatchObject({ role: 'donor', org_id: null });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('takes the claim back when the profile is hidden between the approval read and its write', async () => {
+    const box: { db?: ReturnType<typeof fakeDb> } = {};
+    const { db, deps } = setup({
+      failOn: (call) => {
+        // The approval has read a listed profile; the hide lands just before its write.
+        if (call.table === 'organizations' && call.op === 'update') {
+          box.db!.tables.organizations[0].admin_hidden = true;
+        }
+        return null;
+      },
+    });
+    box.db = db;
+    expect(await submitDomainClaim({ slug: ORG.slug }, deps)).toEqual({
+      status: 'error',
+      message: CLAIM_COPY.hidden,
+      note: null,
+    });
+    expect(db.tables.org_claims).toHaveLength(0);
+    expect(db.tables.organizations[0]).toMatchObject({
+      claimed_by: null,
+      verified: false,
+      verified_at: null,
+      admin_hidden: true,
+    });
+    expect(db.tables.profiles[0]).toMatchObject({ role: 'donor', org_id: null });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('says so when the service role is missing instead of approving', async () => {
     const { db, deps } = setup({ withAdmin: false });
     expect(await submitDomainClaim({ slug: ORG.slug }, deps)).toMatchObject({
@@ -314,6 +386,19 @@ describe('submitDocumentClaim', () => {
       ),
     ).toEqual({ status: 'error', message: CLAIM_COPY.uploadMissing, note: 'Keep me' });
     expect(inserts(elsewhere.db.calls)).toHaveLength(0);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('refuses a profile an admin hid or merged, keeping the note and writing nothing', async () => {
+    const { db, deps, supabase } = setup({
+      org: { admin_hidden: true },
+      storedFiles: { [`${USER}/${ORG_ID}`]: ['1761670000000-letter.pdf'] },
+    });
+    expect(
+      await submitDocumentClaim({ slug: ORG.slug, evidencePath: path, note: 'Keep me' }, deps),
+    ).toEqual({ status: 'error', message: CLAIM_COPY.hidden, note: 'Keep me' });
+    expect(db.calls).toHaveLength(0);
+    expect(supabase.listCalls).toHaveLength(0);
     expect(send).not.toHaveBeenCalled();
   });
 

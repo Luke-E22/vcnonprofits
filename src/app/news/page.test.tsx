@@ -3,7 +3,7 @@
  */
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DataSource } from '@/lib/data/types';
+import type { DataSource, ListNewsParams } from '@/lib/data/types';
 
 const holder = vi.hoisted(() => ({
   source: null as unknown as DataSource,
@@ -371,18 +371,132 @@ describe('/news', () => {
     ]);
   });
 
-  it('leaves out a story whose organization the public cannot see', async () => {
-    useNews([
-      ...THREE,
-      story({
-        headline: 'From a hidden profile',
-        org_id: '00000000-0000-4000-8000-000770000009',
-        published_at: '2026-10-20T16:00:00Z',
-      }),
+  it('passes the city option to the data layer as one paged read', async () => {
+    const calls: ListNewsParams[] = [];
+    holder.source = {
+      listNews: async (params: ListNewsParams) => {
+        calls.push(params);
+        return { items: [], total: 0, page: params.page ?? 1, perPage: 30 };
+      },
+    } as unknown as DataSource;
+    await renderPage({ city: 'thousand oaks', category: 'Health', page: '2' });
+    expect(calls).toEqual([
+      { category: 'Health', city: 'Thousand Oaks', coalitionOnly: false, page: 2 },
     ]);
+  });
+
+  it('leaves out a story an admin moderated and every story from an organization an admin hid', async () => {
+    const hidden = makeOrganization({
+      ein: '770000031',
+      slug: 'merged-duplicate-ventura',
+      name: 'Merged Duplicate',
+      admin_hidden: true,
+      merged_into: startup.id,
+    });
+    useNews(
+      [
+        ...THREE,
+        story({
+          headline: 'Hidden by an admin',
+          org_slug: startup.slug,
+          moderated: true,
+          published_at: '2026-10-21T16:00:00Z',
+        }),
+        story({
+          headline: 'From a merged duplicate',
+          org_slug: hidden.slug,
+          published_at: '2026-10-22T16:00:00Z',
+        }),
+        story({
+          headline: 'Imported for a merged duplicate',
+          org_slug: hidden.slug,
+          source: 'rss',
+          external: true,
+          url: 'https://merged.example.org/post',
+          rss_guid: 'merged-1',
+          slug: 'imported-for-a-merged-duplicate-2026-10-23-abcd1234',
+          published_at: '2026-10-23T16:00:00Z',
+        }),
+      ],
+      [startup, orchestra, hidden],
+    );
     await renderPage();
-    expect(screen.queryByText('From a hidden profile')).toBeNull();
-    expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(3);
+    expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual([
+      'Youth orchestra fills the hall',
+      'Twelve founders finish the program',
+      'The coalition opens the Directory',
+    ]);
+    expect(screen.queryByText('Merged Duplicate')).toBeNull();
+  });
+
+  it('leaves out every story from an organization that is revoked, unknown to the IRS or missing', async () => {
+    const revoked = makeOrganization({
+      ein: '770000009',
+      slug: 'closed-clinic-oxnard',
+      name: 'Closed Clinic',
+      city_normalized: 'Oxnard',
+      cause_areas: ['health'],
+      irs_status: 'revoked',
+    });
+    const unlisted = makeOrganization({
+      ein: '770000010',
+      slug: 'missing-from-the-file-oxnard',
+      name: 'Missing From The File',
+      city_normalized: 'Oxnard',
+      irs_status: 'unknown',
+    });
+    useNews(
+      [
+        ...THREE,
+        story({
+          headline: 'From a revoked profile',
+          org_slug: revoked.slug,
+          category: 'Health',
+          published_at: '2026-10-20T16:00:00Z',
+        }),
+        story({
+          headline: 'Imported for a revoked profile',
+          org_slug: revoked.slug,
+          category: 'Health',
+          source: 'rss',
+          external: true,
+          url: 'https://clinic.example.org/post',
+          rss_guid: 'clinic-1',
+          slug: 'imported-for-a-revoked-profile-2026-10-21-abcd1234',
+          published_at: '2026-10-21T16:00:00Z',
+        }),
+        story({
+          headline: 'From a profile the IRS file dropped',
+          org_slug: unlisted.slug,
+          published_at: '2026-10-22T16:00:00Z',
+        }),
+        story({
+          headline: 'From an organization with no row',
+          org_id: '00000000-0000-4000-8000-000770000099',
+          published_at: '2026-10-23T16:00:00Z',
+        }),
+      ],
+      [startup, orchestra, revoked, unlisted],
+    );
+    await renderPage();
+    expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual([
+      'Youth orchestra fills the hall',
+      'Twelve founders finish the program',
+      'The coalition opens the Directory',
+    ]);
+    expect(screen.queryByText('Closed Clinic')).toBeNull();
+    expect(screen.queryByText('Missing From The File')).toBeNull();
+
+    // Neither does a city or category filter bring them back.
+    cleanup();
+    await renderPage({ city: 'Oxnard' });
+    expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual([
+      'Youth orchestra fills the hall',
+    ]);
+    cleanup();
+    await renderPage({ category: 'Health' });
+    expect(screen.queryAllByRole('heading', { level: 3 })).toHaveLength(0);
+    expect(screen.getByRole('heading', { level: 2, name: 'No stories match' })).toBeInTheDocument();
   });
 
   it('ignores filter values it does not know', async () => {

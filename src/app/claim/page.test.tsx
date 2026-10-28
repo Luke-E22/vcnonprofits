@@ -62,8 +62,26 @@ describe('/claim', () => {
     expect(screen.getByLabelText('Find your organization')).toBeInTheDocument();
     const form = screen.getByRole('search', { name: 'Search for your organization' });
     expect(form).toHaveAttribute('action', '/claim');
-    expect(form.querySelector('input[type="hidden"][name="q"]')).not.toBeNull();
     expect(findOrganizationsByNameOrEin).not.toHaveBeenCalled();
+  });
+
+  it('submits the search box itself as q, so the search works without JavaScript', async () => {
+    await renderPage('food');
+    const box = screen.getByRole('searchbox', { name: 'Find your organization' });
+    expect(box).toHaveAttribute('name', 'q');
+    expect(box).toHaveValue('food');
+    expect(box).toHaveAccessibleDescription('Search by name, or by EIN with or without the dash.');
+
+    const form = screen.getByRole('search', { name: 'Search for your organization' });
+    expect(form.querySelectorAll('input[type="hidden"]')).toHaveLength(0);
+    expect(form.querySelectorAll('[name="q"]')).toHaveLength(1);
+    expect([...new FormData(form as HTMLFormElement).entries()]).toEqual([['q', 'food']]);
+  });
+
+  it('shows the trimmed query it searched for', async () => {
+    await renderPage('  oxnard  ');
+    expect(findOrganizationsByNameOrEin).toHaveBeenCalledWith('oxnard', 10);
+    expect(screen.getByRole('searchbox', { name: 'Find your organization' })).toHaveValue('oxnard');
   });
 
   it('lists up to ten matches with name, city, EIN and a Claim button, or Claimed and Dispute', async () => {

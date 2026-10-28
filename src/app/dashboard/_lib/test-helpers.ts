@@ -190,6 +190,7 @@ export function dashboardOrganization(overrides: Partial<DashboardOrganization> 
     featured_comped: false,
     founding_partner: false,
     irs_status: 'active',
+    admin_hidden: false,
     revenue_amount: null,
     updated_at: '2026-10-01T00:00:00Z',
     ...overrides,

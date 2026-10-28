@@ -1,7 +1,10 @@
 'use client';
 
 import { useEffect } from 'react';
-import { Container, Section } from '@/components/site';
+// Container and Section come from their own files, not the site barrel: this is a client
+// component, and the barrel reaches Header and its server-only account link.
+import { Container } from '@/components/site/Container';
+import { Section } from '@/components/site/Section';
 import { Button } from '@/components/ui';
 
 interface ErrorPageProps {

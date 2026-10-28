@@ -1,6 +1,10 @@
 // News moderation in the admin (SPEC 4 news_items, 5.12, 9): the list filters and read, the
 // coalition compose schema, and the row a coalition announcement is written as. The excerpt comes
 // from the same helper member posts use, so it is the first paragraph and never editorialized.
+//
+// An admin hides a story with news_items.moderated and never through status, which stays the
+// member's own: a draft stays a draft and a story the member hid stays hidden when the admin hide
+// is lifted.
 
 import 'server-only';
 
@@ -9,10 +13,11 @@ import { z } from 'zod';
 import { NEWS_CATEGORIES } from '@/data/cause-areas';
 import { excerptFromMarkdown } from '@/lib/news/excerpt';
 import { newsSlug } from '@/lib/news/slug';
+import { isPublicOrganization, isPublishedNews } from '@/lib/data/shared';
 import type { AdminSupabaseClient } from '@/lib/supabase/admin';
 import { NEWS_SOURCES, NEWS_STATUSES, type NewsItemInsert } from '@/lib/supabase/types';
 
-import { asSingle, pageParam, param } from './rows';
+import { asSingle, pageParam, param, triState, type TriState } from './rows';
 import type { SearchParamsRecord } from './organizations';
 
 export const ADMIN_NEWS_PAGE_SIZE = 50;
@@ -20,6 +25,8 @@ export const ADMIN_NEWS_PAGE_SIZE = 50;
 export interface NewsFilters {
   status: string;
   source: string;
+  /** yes: hidden by an admin; no: not hidden by an admin. */
+  moderated: TriState;
   page: number;
 }
 
@@ -29,6 +36,7 @@ export function parseNewsFilters(searchParams: SearchParamsRecord): NewsFilters 
   return {
     status: (NEWS_STATUSES as readonly string[]).includes(status) ? status : '',
     source: (NEWS_SOURCES as readonly string[]).includes(source) ? source : '',
+    moderated: triState(searchParams.moderated),
     page: pageParam(searchParams.page),
   };
 }
@@ -39,26 +47,43 @@ export interface AdminNewsRow {
   headline: string;
   source: string;
   status: string;
+  /** Hidden by an admin, whatever the status says. */
+  moderated: boolean;
   category: string | null;
   featured: boolean;
   external: boolean;
   url: string | null;
   published_at: string | null;
   created_at: string;
-  organization: { name: string; slug: string } | null;
+  /** public is false while the organization is hidden from the public (isPublicOrganization). */
+  organization: { name: string; slug: string; public: boolean } | null;
+  /**
+   * True while the public can read it: published and due, not hidden by an admin, and from the
+   * coalition or a public organization. The same rule as isPublicNews in src/lib/data/shared.ts.
+   */
+  onFeed: boolean;
 }
 
 const NEWS_COLUMNS =
-  'id, slug, headline, source, status, category, featured, external, url, published_at, created_at, organizations(name, slug)';
+  'id, slug, headline, source, status, moderated, category, featured, external, url, published_at, created_at, organizations(name, slug, irs_status, admin_hidden)';
+
+interface EmbeddedOrganization {
+  name: string;
+  slug: string;
+  irs_status: string;
+  admin_hidden: boolean;
+}
 
 /** Every item, newest first: by publication time, then creation time, so drafts sort too. */
 export async function listAdminNews(
   admin: AdminSupabaseClient,
   filters: NewsFilters,
+  now: Date = new Date(),
 ): Promise<{ rows: AdminNewsRow[]; total: number }> {
   let query = admin.from('news_items').select(NEWS_COLUMNS, { count: 'exact' });
   if (filters.status) query = query.eq('status', filters.status);
   if (filters.source) query = query.eq('source', filters.source);
+  if (filters.moderated) query = query.eq('moderated', filters.moderated === 'yes');
   const from = (filters.page - 1) * ADMIN_NEWS_PAGE_SIZE;
   const { data, error, count, status } = await query
     .order('published_at', { ascending: false, nullsFirst: false })
@@ -69,20 +94,42 @@ export async function listAdminNews(
     if (error.code === 'PGRST103' || status === 416) return { rows: [], total: 0 };
     throw new Error(`Could not list news: ${error.message}`);
   }
-  const rows = ((data ?? []) as unknown as Array<Record<string, unknown>>).map((row) => ({
-    id: String(row.id),
-    slug: (row.slug as string | null) ?? null,
-    headline: String(row.headline),
-    source: String(row.source),
-    status: String(row.status),
-    category: (row.category as string | null) ?? null,
-    featured: Boolean(row.featured),
-    external: Boolean(row.external),
-    url: (row.url as string | null) ?? null,
-    published_at: (row.published_at as string | null) ?? null,
-    created_at: String(row.created_at),
-    organization: asSingle<{ name: string; slug: string }>(row.organizations),
-  }));
+  const rows = ((data ?? []) as unknown as Array<Record<string, unknown>>).map((row) => {
+    const embedded = asSingle<EmbeddedOrganization>(row.organizations);
+    const organization = embedded
+      ? {
+          name: String(embedded.name),
+          slug: String(embedded.slug),
+          public: isPublicOrganization({
+            irs_status: String(embedded.irs_status),
+            admin_hidden: Boolean(embedded.admin_hidden),
+          }),
+        }
+      : null;
+    const source = String(row.source);
+    const status = String(row.status);
+    const moderated = Boolean(row.moderated);
+    const published_at = (row.published_at as string | null) ?? null;
+    return {
+      id: String(row.id),
+      slug: (row.slug as string | null) ?? null,
+      headline: String(row.headline),
+      source,
+      status,
+      moderated,
+      category: (row.category as string | null) ?? null,
+      featured: Boolean(row.featured),
+      external: Boolean(row.external),
+      url: (row.url as string | null) ?? null,
+      published_at,
+      created_at: String(row.created_at),
+      organization,
+      onFeed:
+        isPublishedNews({ status, published_at }, now) &&
+        !moderated &&
+        (source === 'coalition' || organization?.public === true),
+    };
+  });
   return { rows, total: count ?? 0 };
 }
 

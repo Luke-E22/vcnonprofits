@@ -1,5 +1,5 @@
 // Fakes for the claims tests: a tiny in-memory stand-in for the parts of supabase-js the claim
-// flow calls (from().select/insert/update with eq, neq, is and or filters, auth.getUser,
+// flow calls (from().select/insert/update/delete with eq, neq, is and or filters, auth.getUser,
 // storage.list). Every call records which client made it, so a test can tell the request client
 // from the service role.
 // Not part of the public module; only *.test.ts files import it.
@@ -113,6 +113,14 @@ export function fakeDb(seed: Record<string, Row[]>, options: FakeDbOptions = {})
       const returned = pick(row, call.returning);
       return {
         data: call.returning === undefined ? null : call.single ? returned : [returned],
+        error: null,
+      };
+    }
+    if (call.op === 'delete') {
+      const removed = rows.filter(matches);
+      tables[call.table] = rows.filter((row) => !matches(row));
+      return {
+        data: call.returning !== undefined ? removed.map((row) => pick(row, call.returning)) : null,
         error: null,
       };
     }

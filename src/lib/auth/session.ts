@@ -4,38 +4,44 @@
 // configured. The require helpers redirect instead: to /login?next=... when signed out and to /
 // when the role is too low, and they also return null quietly when Supabase is not configured so
 // a database-free build still renders.
+//
+// Both are wrapped in React cache(), so one request verifies the session with the Auth server
+// once and reads the profile once, however many layouts, pages and helpers ask. getProfile reads
+// the user through getUser, so the two share that one verification. Outside a server request
+// (a test, a script) cache() calls straight through.
 
 import 'server-only';
 
 import { redirect } from 'next/navigation';
+import { cache } from 'react';
 import type { User } from '@supabase/supabase-js';
 
 import { isSupabaseConfigured } from '@/lib/supabase/env';
 import { createClient } from '@/lib/supabase/server';
 import type { Profile } from '@/lib/supabase/types';
 
-/** The signed-in user, verified against the Auth server, or null. */
-export async function getUser(): Promise<User | null> {
+/** The signed-in user, verified against the Auth server once per request, or null. */
+export const getUser = cache(async (): Promise<User | null> => {
   const supabase = await createClient();
   if (!supabase) return null;
   const { data, error } = await supabase.auth.getUser();
   if (error || !data.user) return null;
   return data.user;
-}
+});
 
-/** The signed-in person's profiles row, or null. */
-export async function getProfile(): Promise<Profile | null> {
+/** The signed-in person's profiles row, read once per request, or null. */
+export const getProfile = cache(async (): Promise<Profile | null> => {
+  const user = await getUser();
+  if (!user) return null;
   const supabase = await createClient();
   if (!supabase) return null;
-  const { data: userData, error: userError } = await supabase.auth.getUser();
-  if (userError || !userData.user) return null;
   const { data: profile } = await supabase
     .from('profiles')
     .select('*')
-    .eq('id', userData.user.id)
+    .eq('id', user.id)
     .maybeSingle();
   return profile ?? null;
-}
+});
 
 /**
  * Only same-site paths may be used as the post-login destination, so a crafted link cannot send

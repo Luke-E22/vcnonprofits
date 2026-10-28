@@ -11,11 +11,30 @@ export interface SearchFormProps {
   basePath?: string;
 }
 
+/** The URL's parameters a search keeps: every filter, but not the old query or the page. */
+function keptParams(searchParams: URLSearchParams): [string, string][] {
+  return [...searchParams.entries()].filter(([key]) => key !== 'q' && key !== 'page');
+}
+
+/**
+ * The query string for a search: q first, as directoryHref writes it and as the form submits it
+ * without JavaScript, then the filters in the order the URL had them.
+ */
+function searchQuery(term: string, searchParams: URLSearchParams): string {
+  const params = new URLSearchParams(term ? [['q', term]] : []);
+  for (const [key, value] of keptParams(searchParams)) params.append(key, value);
+  return params.toString();
+}
+
 /**
  * The Directory search box (SPEC 5.4). The field keeps its own value; 250ms after the last
  * keystroke it replaces ?q= in the URL, keeping every filter and dropping the page, so the server
  * renders the results. A one-character query is not a search, and an empty box lists everything.
  * Enter searches at once.
+ *
+ * The form is also a plain GET form to the same page, with the active filters in hidden inputs, so
+ * Enter searches before the page hydrates and without JavaScript. Once it has hydrated, the submit
+ * handler takes over and replaces the URL in place.
  */
 export function SearchForm({ basePath = DIRECTORY_PATH }: SearchFormProps) {
   const router = useRouter();
@@ -37,11 +56,7 @@ export function SearchForm({ basePath = DIRECTORY_PATH }: SearchFormProps) {
 
   const search = useCallback(
     (term: string) => {
-      const params = new URLSearchParams(searchParams.toString());
-      if (term) params.set('q', term);
-      else params.delete('q');
-      params.delete('page');
-      const query = params.toString();
+      const query = searchQuery(term, searchParams);
       setRequested(term);
       router.replace(query ? `${basePath}?${query}` : basePath, { scroll: false });
     },
@@ -63,15 +78,20 @@ export function SearchForm({ basePath = DIRECTORY_PATH }: SearchFormProps) {
   }
 
   return (
-    <form role="search" onSubmit={onSubmit} className="w-full">
+    <form role="search" action={basePath} method="get" onSubmit={onSubmit} className="w-full">
       <SearchField
         id="directory-search"
+        name="q"
         label="Find a nonprofit"
         hint='Try "food", "Ojai" or an EIN.'
         placeholder="Search nonprofits"
+        autoComplete="off"
         value={value}
         onChange={(event) => setValue(event.target.value)}
       />
+      {keptParams(searchParams).map(([key, param], index) => (
+        <input key={`${key}-${index}`} type="hidden" name={key} value={param} />
+      ))}
     </form>
   );
 }

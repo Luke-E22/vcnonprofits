@@ -21,17 +21,15 @@ const mocks = vi.hoisted(() => ({
     getQuizResult: vi.fn(),
     getOrganizationsByIds: vi.fn(),
     getPublicSettings: vi.fn(),
+    setQuizResultEmail: vi.fn(),
   },
-  isPreviewMode: vi.fn(() => true),
-  createAdminClient: vi.fn(),
   sendEmail: vi.fn(),
   headers: vi.fn(async () => new Headers({ 'x-forwarded-for': '203.0.113.50' })),
 }));
 
 vi.mock('server-only', () => ({}));
 vi.mock('next/headers', () => ({ headers: mocks.headers }));
-vi.mock('@/lib/data', () => ({ data: mocks.data, isPreviewMode: mocks.isPreviewMode }));
-vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: mocks.createAdminClient }));
+vi.mock('@/lib/data', () => ({ data: mocks.data }));
 vi.mock('@/lib/email', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/email')>()),
   sendEmail: mocks.sendEmail,
@@ -69,6 +67,7 @@ const RESULT: QuizResult = {
   result_org_ids: ORGS.map((o) => o.id),
   featured_org_ids: [FEATURED.id],
   email: null,
+  shown_count: 3,
   created_at: '2026-10-28T10:00:00Z',
   updated_at: '2026-10-28T10:00:00Z',
 };
@@ -84,13 +83,6 @@ function submit(email: string, resultId?: string) {
   return emailMyMatches(EMAIL_MATCHES_INITIAL_STATE, form(email, resultId));
 }
 
-function fakeAdmin(error: { message: string } | null = null) {
-  const eq = vi.fn(async () => ({ error }));
-  const update = vi.fn(() => ({ eq }));
-  const from = vi.fn(() => ({ update }));
-  return { client: { from }, from, update, eq };
-}
-
 beforeEach(() => {
   emailRateLimiter().reset();
   mocks.data.getQuizResult.mockReset().mockResolvedValue(RESULT);
@@ -100,8 +92,7 @@ beforeEach(() => {
       ids.map((id) => ORGS.find((o) => o.id === id)).filter(Boolean),
     );
   mocks.data.getPublicSettings.mockReset().mockResolvedValue({ 'match.results_count': 3 });
-  mocks.isPreviewMode.mockReset().mockReturnValue(true);
-  mocks.createAdminClient.mockReset();
+  mocks.data.setQuizResultEmail.mockReset().mockResolvedValue(undefined);
   mocks.sendEmail.mockReset().mockResolvedValue({ sent: true, id: 'email-1' });
 });
 
@@ -120,6 +111,7 @@ describe('emailMyMatches', () => {
     expect(state.email).toBe(email.trim());
     expect(mocks.sendEmail).not.toHaveBeenCalled();
     expect(mocks.data.getQuizResult).not.toHaveBeenCalled();
+    expect(mocks.data.setQuizResultEmail).not.toHaveBeenCalled();
   });
 
   it('refuses a result id that is not a UUID', async () => {
@@ -175,47 +167,44 @@ describe('emailMyMatches', () => {
     expect(message.text).toContain('Featured organizations are coalition members');
   });
 
-  it('does not store the address in preview mode, where no data-layer write exists', async () => {
-    await submit('donor@example.com');
-    expect(mocks.createAdminClient).not.toHaveBeenCalled();
-  });
-
-  it('stores the address on the quiz result through the service role after sending', async () => {
-    mocks.isPreviewMode.mockReturnValue(false);
-    const admin = fakeAdmin();
-    mocks.createAdminClient.mockReturnValue(admin.client);
+  it('stores the address on the quiz result through the data layer after sending', async () => {
     const state = await submit('donor@example.com');
     expect(state.status).toBe('sent');
-    expect(admin.from).toHaveBeenCalledWith('quiz_results');
-    expect(admin.update).toHaveBeenCalledWith({ email: 'donor@example.com' });
-    expect(admin.eq).toHaveBeenCalledWith('id', RESULT_ID);
+    expect(mocks.data.setQuizResultEmail).toHaveBeenCalledTimes(1);
+    expect(mocks.data.setQuizResultEmail).toHaveBeenCalledWith(RESULT_ID, 'donor@example.com');
+    // Stored only after the email went out.
+    expect(mocks.sendEmail.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.data.setQuizResultEmail.mock.invocationCallOrder[0] ?? 0,
+    );
   });
 
   it('still reports the send when storing the address fails, and logs it', async () => {
-    mocks.isPreviewMode.mockReturnValue(false);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    mocks.createAdminClient.mockReturnValue(fakeAdmin({ message: 'denied' }).client);
+    mocks.data.setQuizResultEmail.mockRejectedValue(
+      new Error('The service role is not configured. Set SUPABASE_SERVICE_ROLE_KEY.'),
+    );
     expect((await submit('donor@example.com')).status).toBe('sent');
-    expect(warn).toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[match] Could not store the results email:',
+      'The service role is not configured. Set SUPABASE_SERVICE_ROLE_KEY.',
+    );
     warn.mockRestore();
   });
 
   it('says email is not set up, and stores nothing, when Resend is not configured', async () => {
-    mocks.isPreviewMode.mockReturnValue(false);
     mocks.sendEmail.mockResolvedValue({ skipped: true, reason: 'RESEND_API_KEY is not set' });
     const state = await submit('donor@example.com');
     expect(state.status).toBe('not_sent');
     expect(state.message).toBe(EMAIL_NOT_SET_UP_MESSAGE);
     expect(state.detail).toMatch(/not stored/);
-    expect(mocks.createAdminClient).not.toHaveBeenCalled();
+    expect(mocks.data.setQuizResultEmail).not.toHaveBeenCalled();
   });
 
   it('reports a failed send with an alert message and stores nothing', async () => {
-    mocks.isPreviewMode.mockReturnValue(false);
     mocks.sendEmail.mockResolvedValue({ error: 'Resend said no' });
     const state = await submit('donor@example.com');
     expect(state).toMatchObject({ status: 'error', message: EMAIL_FAILED_MESSAGE });
-    expect(mocks.createAdminClient).not.toHaveBeenCalled();
+    expect(mocks.data.setQuizResultEmail).not.toHaveBeenCalled();
   });
 
   it('reports a failed result read without the details', async () => {

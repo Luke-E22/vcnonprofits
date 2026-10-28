@@ -5,13 +5,13 @@
 // the way the quiz builds one: one tab stop, arrow keys move selection and focus. The choice is
 // submitted with the surrounding form through a hidden input.
 //
-// An error from the last submit is linked to the search box (aria-describedby, aria-invalid) and
-// to the list, and focus moves to the search box each time the form reports one, so a screen
-// reader hears it even when no organization is listed.
+// An error from the last submit goes to SearchField, which shows it under the search box with the
+// alert border and links it to the input (aria-describedby after the hint, aria-invalid). The list
+// points at the same line, and focus moves to the search box each time the form reports one, so a
+// screen reader hears it even when no organization is listed.
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 
-import { FieldError } from '@/components/form/shared';
 import { QuizOption, SearchField } from '@/components/ui';
 import { formatEin } from '@/lib/data/format';
 import type { OrgPick } from '@/lib/data/types';
@@ -25,7 +25,7 @@ export interface OrgPickerProps {
   name?: string;
   /** Preselected, such as the signed-in person's own organization. */
   initial?: OrgPick | null;
-  /** An error from the last submit, shown under the list. */
+  /** An error from the last submit, shown under the search box and linked to the list. */
   error?: string | null;
   /**
    * Changes on every submit that reports an error (the action's state object), so focus returns
@@ -91,10 +91,9 @@ export function OrgPicker({
   const generated = useId();
   const prefix = idPrefix ?? `org-picker${generated.replace(/:/g, '')}`;
   const searchId = `${prefix}-search`;
-  // SearchField names its hint `${id}-hint`.
-  const searchHintId = `${searchId}-hint`;
+  // SearchField names its error line `${id}-error`.
+  const errorId = `${searchId}-error`;
   const groupLabelId = `${prefix}-label`;
-  const errorId = `${prefix}-error`;
 
   const [query, setQuery] = useState('');
   const [found, setFound] = useState<SearchResult | null>(null);
@@ -139,16 +138,6 @@ export function OrgPicker({
   const options =
     selected && !results.some((org) => org.id === selected.id) ? [selected, ...results] : results;
   const selectedIndex = selected ? options.findIndex((org) => org.id === selected.id) : -1;
-
-  // SearchField takes no aria props, so the error is linked to its input here. React set the hint
-  // id once and never rewrites the attribute, so this stays until the error changes.
-  useEffect(() => {
-    const input = document.getElementById(searchId);
-    if (!input) return;
-    input.setAttribute('aria-describedby', error ? `${searchHintId} ${errorId}` : searchHintId);
-    if (error) input.setAttribute('aria-invalid', 'true');
-    else input.removeAttribute('aria-invalid');
-  }, [error, searchId, searchHintId, errorId]);
 
   // Only a submit changes these, so typing with the error still shown does not move focus.
   useEffect(() => {
@@ -199,6 +188,7 @@ export function OrgPicker({
           hint="Search by name or by the nine-digit EIN, then choose your organization."
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          error={error}
         />
       </div>
       <p className="t-body-sm text-ink-muted" aria-live="polite">
@@ -234,7 +224,6 @@ export function OrgPicker({
             None chosen yet. Search above to find your organization.
           </p>
         )}
-        {error ? <FieldError id={errorId}>{error}</FieldError> : null}
       </div>
       <input type="hidden" name={name} value={selected?.id ?? ''} />
     </div>

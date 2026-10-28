@@ -22,7 +22,7 @@ export const NO_ORGANIZATION_MESSAGE =
 
 /** The organizations columns the dashboard reads. All of them are the member's own row. */
 export const DASHBOARD_ORGANIZATION_COLUMNS =
-  'id, slug, name, mission, description, website, phone, donate_url, logo_path, cause_areas, cities_served, countywide, match_vector, verified, featured, featured_comped, founding_partner, irs_status, revenue_amount, updated_at';
+  'id, slug, name, mission, description, website, phone, donate_url, logo_path, cause_areas, cities_served, countywide, match_vector, verified, featured, featured_comped, founding_partner, irs_status, admin_hidden, revenue_amount, updated_at';
 
 export type DashboardOrganization = Pick<
   Organization,
@@ -44,6 +44,7 @@ export type DashboardOrganization = Pick<
   | 'featured_comped'
   | 'founding_partner'
   | 'irs_status'
+  | 'admin_hidden'
   | 'revenue_amount'
   | 'updated_at'
 >;
@@ -120,21 +121,16 @@ export type MemberPage =
     };
 
 /**
- * The signed-in person's profile, once per request: the layout reads it for the eyebrow and the
- * page reads it to decide who may see the tab, so the Auth server is asked once, not twice.
- */
-export const getDashboardProfile = cache(() => getProfile());
-
-/**
- * Everything a dashboard tab needs before it renders. Signed out: redirect to
- * /login?next=<path>. Signed in without the member role, or a member without an organization:
- * redirect to /. These are requireMember's rules (src/lib/auth/session.ts), applied to the
- * request's cached profile; keep the two in step. No Supabase: the not-configured state, so the
+ * Everything a dashboard tab needs before it renders. Signed out: redirect to /login?next=<path>.
+ * Signed in without the member role, or a member without an organization: redirect to /. These
+ * are requireMember's rules (src/lib/auth/session.ts), applied to the request's cached profile;
+ * keep the two in step. getProfile is cached per request, so the layout and the page verify the
+ * session with the Auth server once between them. No Supabase: the not-configured state, so the
  * route still renders.
  */
 export async function loadMemberPage(path: string): Promise<MemberPage> {
   if (!isSupabaseConfigured()) return { kind: 'not-configured' };
-  const profile = await getDashboardProfile();
+  const profile = await getProfile();
   if (!profile) redirect(loginPath(path));
   const allowed = profile.role === 'admin' || (profile.role === 'member' && profile.org_id);
   if (!allowed) redirect('/');

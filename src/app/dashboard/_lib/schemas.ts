@@ -280,16 +280,16 @@ export function newsComposeFormInput(formData: FormData): Record<string, unknown
   };
 }
 
-export const HIDE_ONLY_ERROR =
-  'A story can only be hidden from the dashboard. Hidden stories are not restored here.';
+export const NEWS_STATUS_ERROR = 'A story can only be hidden or unhidden here.';
 
 /**
- * Hide only. There is no unhide: an admin hides a story for moderation with the same status, and
- * nothing records who hid it, so an unhide here could undo moderation (SPEC 9).
+ * Hide (hidden) or unhide (published) one of your own stories. An admin moderates a story with
+ * news_items.moderated instead, which a member can never change, so an unhide here never undoes
+ * moderation (SPEC 9, supabase/migrations/20261028000100_integration.sql).
  */
 export const newsStatusSchema = z.object({
   id: recordId('story'),
-  status: z.literal('hidden', { error: HIDE_ONLY_ERROR }),
+  status: z.enum(['hidden', 'published'], { error: NEWS_STATUS_ERROR }),
 });
 
 export const newsItemIdSchema = z.object({ id: recordId('story') });

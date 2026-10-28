@@ -31,6 +31,7 @@ const METHODS: (keyof DataSource)[] = [
   'getMatchCandidates',
   'saveQuizResult',
   'getQuizResult',
+  'setQuizResultEmail',
   'listNews',
   'getNewsBySlug',
   'listLatestNews',

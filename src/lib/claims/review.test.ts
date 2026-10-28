@@ -53,6 +53,8 @@ function seed(
         claimed_by: null,
         verified: false,
         verified_at: null,
+        // The column default (not null default false).
+        admin_hidden: false,
         ...overrides.org,
       },
     ],
@@ -129,7 +131,10 @@ describe('approveClaim', () => {
       table: 'organizations',
       op: 'update',
       values: { claimed_by: CLAIMANT, verified: true, verified_at: NOW.toISOString() },
-      filters: [['eq', 'id', ORG]],
+      filters: [
+        ['eq', 'id', ORG],
+        ['eq', 'admin_hidden', false],
+      ],
     });
     expect(profileWrite).toMatchObject({
       table: 'profiles',
@@ -269,6 +274,107 @@ describe('approveClaim', () => {
       ok: false,
       error: 'invalid_input',
     });
+    expect(sendEmailMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a profile an admin hid or merged, writing and sending nothing', async () => {
+    for (const org of [
+      { admin_hidden: true },
+      { admin_hidden: true, merged_into: SOMEONE_ELSE },
+      { admin_hidden: true, claimed_by: SOMEONE_ELSE, verified: true },
+    ]) {
+      const db = fakeDb(seed({ org }));
+      createAdminClientMock.mockReturnValue(db);
+      const result = await approveClaim({ claimId: CLAIM, reviewerId: REVIEWER });
+      expect(result, JSON.stringify(org)).toEqual({
+        ok: false,
+        claimId: CLAIM,
+        error: 'organization_hidden',
+        message:
+          'This organization is hidden from the site, so the claim was not approved. Unhide it first, or reject the claim.',
+      });
+      expect(writes(db.calls)).toHaveLength(0);
+      expect(db.tables.org_claims[0]).toMatchObject({ status: 'pending' });
+    }
+
+    // The email domain path is refused the same way.
+    const domain = fakeDb(seed({ claim: { method: 'email_domain' }, org: { admin_hidden: true } }));
+    expect(
+      await approveClaimWithClient(domain as never, {
+        claimId: CLAIM,
+        reviewerId: null,
+        onlyIfUnclaimed: true,
+        send: sendEmailMock,
+      }),
+    ).toMatchObject({ ok: false, error: 'organization_hidden' });
+    expect(writes(domain.calls)).toHaveLength(0);
+    expect(sendEmailMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses when an admin hides or merges the profile between the read and the write', async () => {
+    for (const domainPath of [false, true]) {
+      // The approval reads a listed profile; the hide lands just before its organization write.
+      const box: { db?: ReturnType<typeof fakeDb> } = {};
+      const db = fakeDb(seed(domainPath ? { claim: { method: 'email_domain' } } : {}), {
+        failOn: (call) => {
+          if (call.table === 'organizations' && call.op === 'update') {
+            Object.assign(box.db!.tables.organizations[0], {
+              admin_hidden: true,
+              merged_into: SOMEONE_ELSE,
+            });
+          }
+          return null;
+        },
+      });
+      box.db = db;
+
+      const result = await approveClaimWithClient(db as never, {
+        claimId: CLAIM,
+        reviewerId: domainPath ? null : REVIEWER,
+        onlyIfUnclaimed: domainPath,
+        send: sendEmailMock,
+      });
+      expect(result, `domain path ${domainPath}`).toMatchObject({
+        ok: false,
+        claimId: CLAIM,
+        error: 'organization_hidden',
+      });
+      // The guarded organization write matched nothing, and nothing else was written.
+      expect(writes(db.calls)).toEqual([
+        expect.objectContaining({
+          table: 'organizations',
+          op: 'update',
+          filters: expect.arrayContaining([['eq', 'admin_hidden', false]]),
+        }),
+      ]);
+      expect(db.tables.organizations[0]).toMatchObject({
+        ...UNTOUCHED_ORG,
+        admin_hidden: true,
+      });
+      expect(db.tables.profiles[0]).toMatchObject({ role: 'donor', org_id: null });
+      expect(db.tables.org_claims[0]).toMatchObject({ status: 'pending', reviewed_by: null });
+    }
+    expect(sendEmailMock).not.toHaveBeenCalled();
+  });
+
+  it('reports a profile removed between the read and the write as not found', async () => {
+    const box: { db?: ReturnType<typeof fakeDb> } = {};
+    const db = fakeDb(seed(), {
+      failOn: (call) => {
+        if (call.table === 'organizations' && call.op === 'update') {
+          box.db!.tables.organizations = [];
+        }
+        return null;
+      },
+    });
+    box.db = db;
+    createAdminClientMock.mockReturnValue(db);
+    expect(await approveClaim({ claimId: CLAIM, reviewerId: REVIEWER })).toMatchObject({
+      ok: false,
+      error: 'organization_not_found',
+    });
+    expect(db.tables.profiles[0]).toMatchObject({ role: 'donor', org_id: null });
+    expect(db.tables.org_claims[0]).toMatchObject({ status: 'pending' });
     expect(sendEmailMock).not.toHaveBeenCalled();
   });
 
@@ -470,6 +576,16 @@ describe('rejectClaim', () => {
     expect(email.text).toContain(
       'Note from the reviewer: The letter names a different organization.',
     );
+  });
+
+  it('still rejects a claim on a profile an admin hid, so the queue can be cleared', async () => {
+    const db = fakeDb(seed({ org: { admin_hidden: true } }));
+    createAdminClientMock.mockReturnValue(db);
+    expect(
+      await rejectClaim({ claimId: CLAIM, reviewerId: REVIEWER, note: 'This listing was merged.' }),
+    ).toMatchObject({ ok: true, status: 'rejected', emailed: true });
+    expect(db.tables.org_claims[0]).toMatchObject({ status: 'rejected' });
+    expect(db.tables.organizations[0]).toMatchObject({ claimed_by: null, admin_hidden: true });
   });
 
   it('hands an organization left by a failed dispute approval back to its approved holder', async () => {

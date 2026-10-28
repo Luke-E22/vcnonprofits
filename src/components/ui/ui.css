@@ -160,13 +160,34 @@
   width: 16px;
   height: 16px;
 }
+/* A filter chip's pill stays 26px tall. An invisible extension above and below it makes the touch
+   target 44px (BRAND.md Accessibility). It sits outside the layout, so it moves nothing. */
 button.vcn-tag {
+  position: relative;
   border: 0;
   cursor: pointer;
 }
 button.vcn-tag:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+button.vcn-tag::before {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  top: calc((100% - 44px) / 2);
+  bottom: calc((100% - 44px) / 2);
+}
+/* A list of filter chips. Each extension reaches 9px past its pill, so a row gap of space-5 keeps
+   two rows of targets apart. The block padding matches the Directory and News filter rows, so
+   moving them onto this class changes nothing on screen. */
+.vcn-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-5) var(--space-2);
+  margin: 0;
+  padding: var(--space-2) 0;
+  list-style: none;
 }
 
 /* SearchField */
@@ -219,6 +240,10 @@ button.vcn-tag:focus-visible {
   outline-offset: 2px;
   border-color: var(--pacific);
 }
+/* Error: alert border on the field, the error line under it, the label unchanged (BRAND.md States). */
+.vcn-field-input[aria-invalid='true'] {
+  border-color: var(--alert);
+}
 .vcn-field-hint {
   font-size: 14px;
   line-height: 22px;
@@ -256,11 +281,20 @@ a.vcn-org:focus-visible {
 .vcn-org-featured {
   border-top: 3px solid var(--gold);
 }
+/* The linked card's hover sets every border to line-strong; a featured card keeps its gold rule. */
+a.vcn-org.vcn-org-featured:hover {
+  border-top-color: var(--gold);
+}
 .vcn-org-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-3);
+}
+/* Verified and Featured together: the Tags stay beside a name that fits next to them and wrap
+   below one that does not, so the name is never squeezed into a narrow column. */
+.vcn-org-head-wrap {
+  flex-wrap: wrap;
 }
 .vcn-org-name {
   margin: 0;

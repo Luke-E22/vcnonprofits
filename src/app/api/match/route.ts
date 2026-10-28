@@ -2,7 +2,8 @@
 // on the server, over every eligible organization; the client only ever sees the result id.
 //
 // Body: { "answers": { "q1": "across_county", "q3": "culture", ... } }
-// 201: { "id": "<quiz_results uuid>" }
+// 201: { "id": "<quiz_results uuid>" }. The saved row holds the shown ids, then the five more, and
+//      shown_count, the number of shown ids.
 // 400: the body is not JSON, or the answers do not fit the question bank.
 // 429: more than 30 quizzes a minute from one address (best effort, see rate-limit.ts).
 // 500: scoring or saving failed. The message is plain; the details go to the server log only.
@@ -73,6 +74,9 @@ export async function POST(request: Request): Promise<Response> {
       featuredOrgIds: [...run.featuredOrgIds],
       email: null,
       questionBankVersion: QUESTION_BANK_VERSION,
+      // Where the shown results end and the five more begin, so the results page splits the list
+      // as it was assembled, whatever match.results_count says later.
+      shownCount: run.resultOrgIds.length,
     });
     return json({ id }, 201);
   } catch (error) {

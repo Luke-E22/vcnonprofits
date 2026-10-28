@@ -4,7 +4,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
-import { QuizOptionDemo } from './demos';
+import { FormDemo, QuizOptionDemo, TagChipsDemo } from './demos';
 
 // Vitest runs without globals, so Testing Library cannot register its own cleanup.
 afterEach(cleanup);
@@ -48,5 +48,41 @@ describe('QuizOptionDemo', () => {
     await userEvent.keyboard(' ');
     expect(radios[2]).toBeChecked();
     expect(radios[0]).not.toBeChecked();
+  });
+});
+
+describe('TagChipsDemo', () => {
+  it('lists the chips on the shared vcn-chips list and toggles each one', async () => {
+    render(<TagChipsDemo label="Cause area" />);
+    const list = screen.getByRole('list', { name: 'Cause area' });
+    expect(list).toHaveClass('vcn-chips');
+    expect(list.className).not.toContain('before:outline');
+    const arts = screen.getByRole('button', { name: 'Arts and culture', pressed: true });
+    expect(arts).toHaveClass('vcn-tag', 'vcn-tag-pacific');
+    const youth = screen.getByRole('button', { name: 'Youth', pressed: false });
+
+    await userEvent.click(youth);
+    expect(youth).toHaveAttribute('aria-pressed', 'true');
+    expect(youth).toHaveClass('vcn-tag-pacific');
+    await userEvent.click(arts);
+    expect(arts).toHaveAttribute('aria-pressed', 'false');
+    expect(arts).not.toHaveClass('vcn-tag-pacific');
+  });
+
+  it('outlines each touch target when asked', () => {
+    render(<TagChipsDemo label="Cause area, touch targets shown" showTargets />);
+    const list = screen.getByRole('list', { name: 'Cause area, touch targets shown' });
+    expect(list).toHaveClass('vcn-chips', '[&_button]:before:outline-dashed');
+  });
+});
+
+describe('FormDemo', () => {
+  it('shows a datetime-local field and a fieldset with its error', () => {
+    render(<FormDemo />);
+    expect(screen.getByLabelText('Publish at')).toHaveAttribute('type', 'datetime-local');
+    const causes = screen.getByRole('group', { name: 'Cause areas' });
+    expect(causes).toHaveAccessibleDescription(
+      'Choose up to five. Choose at least one cause area.',
+    );
   });
 });

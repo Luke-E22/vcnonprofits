@@ -166,13 +166,20 @@ export function resolvePublishTime(
 // The list of stories
 // ---------------------------------------------------------------------------
 
-export type NewsListStatus = 'Draft' | 'Hidden' | 'Scheduled' | 'Published';
+export const MODERATED_STATUS = 'Hidden by the coalition';
 
-/** The status word for a story on the dashboard list. */
+export type NewsListStatus =
+  'Draft' | 'Hidden' | typeof MODERATED_STATUS | 'Scheduled' | 'Published';
+
+/**
+ * The status word for a story on the dashboard list. A story an admin moderated is hidden by the
+ * coalition whatever its status says, and it is the one state a member cannot change.
+ */
 export function newsStatusLabel(
-  item: { status: string; published_at: string | null },
+  item: { status: string; published_at: string | null; moderated?: boolean | null },
   now: Date,
 ): NewsListStatus {
+  if (item.moderated === true) return MODERATED_STATUS;
   if (item.status === 'draft') return 'Draft';
   if (item.status === 'hidden') return 'Hidden';
   const at = item.published_at ? Date.parse(item.published_at) : Number.NaN;

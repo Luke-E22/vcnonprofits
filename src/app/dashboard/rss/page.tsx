@@ -10,6 +10,7 @@ import { PAUSE_AFTER_FAILURES, isFeedPaused } from '@/lib/rss/import';
 import { loadMemberPage } from '../_lib/member';
 import { formatDateTimeCard } from '../_lib/news';
 import { FEED_COLUMNS, feedStatusText, importStoppedNotice, type FeedRow } from '../_lib/rss';
+import { profileVisibility } from '../_lib/visibility';
 import { removeFeed, resumeFeed, saveFeed, testFetch } from './actions';
 
 export const metadata: Metadata = {
@@ -43,7 +44,7 @@ export default async function DashboardRssPage() {
   // When the membership cannot be read, say so rather than guess either way.
   const stopped = membershipResult.error
     ? null
-    : importStoppedNotice(membershipResult.data, organization.irs_status);
+    : importStoppedNotice(membershipResult.data, profileVisibility(organization));
   const importing = !stopped;
 
   return (

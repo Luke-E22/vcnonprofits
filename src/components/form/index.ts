@@ -17,3 +17,4 @@ export { FormMessage } from './FormMessage';
 export type { FormMessageProps } from './FormMessage';
 export { SubmitButton } from './SubmitButton';
 export type { SubmitButtonProps } from './SubmitButton';
+export { FieldError, FieldHint, describedBy } from './shared';

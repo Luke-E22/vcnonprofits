@@ -27,8 +27,10 @@ import { StripeSetupError } from '@/lib/stripe/checkout';
 import {
   FEATURED_ALREADY_GRANTED_MESSAGE,
   FEATURED_DECLINED_MESSAGE,
+  FEATURED_NOT_ON_SALE_MESSAGE,
   NO_BILLING_MESSAGE,
 } from '../_lib/membership';
+import { SAVE_FAILED_MESSAGE } from '../_lib/errors';
 import { FEATURED_CONFIRM_ERROR } from '../_lib/schemas';
 import { IDLE_STATE } from '../_lib/state';
 import {
@@ -38,6 +40,7 @@ import {
   formDataOf,
   type FakeSupabase,
   type FakeSupabaseOptions,
+  type RecordedQuery,
 } from '../_lib/test-helpers';
 import { addFeatured, joinFeaturedWaitlist, openBillingPortal } from './actions';
 
@@ -108,7 +111,6 @@ describe('openBillingPortal', () => {
 describe('addFeatured', () => {
   const active = {
     'memberships.select': { data: { status: 'active', featured_addon: false } },
-    'organizations.select': { data: { featured_comped: false, founding_partner: false } },
   };
 
   it('needs the confirm box before any charge', async () => {
@@ -130,7 +132,7 @@ describe('addFeatured', () => {
     expect(state.status).toBe('success');
     expect(state.message).toMatch(/^Featured is added and the prorated charge went through\./);
     const read = supabase.find('memberships', 'select');
-    expect(read?.columns).toBe('status, featured_addon');
+    expect(read?.columns).toBe('tier, status, featured_addon');
     expect(read?.filters).toEqual([['eq', 'org_id', ORG_ID]]);
     expect(revalidatePath).toHaveBeenCalledWith('/dashboard/membership');
   });
@@ -178,33 +180,63 @@ describe('addFeatured', () => {
     expect(stripe.addFeatured).not.toHaveBeenCalled();
   });
 
-  it('never charges an organization that is Featured through a comp or founding status', async () => {
-    for (const flags of [
-      { featured_comped: true, founding_partner: false },
-      { featured_comped: false, founding_partner: true },
-    ]) {
-      const supabase = setup({
-        responses: { ...active, 'organizations.select': { data: flags } },
-      });
-      const state = await addFeatured(IDLE_STATE, formDataOf({ confirm: 'on' }));
-      expect(state).toMatchObject({ status: 'success', message: FEATURED_ALREADY_GRANTED_MESSAGE });
-      const read = supabase.find('organizations', 'select');
-      expect(read?.columns).toBe('featured_comped, founding_partner');
-      expect(read?.filters).toEqual([['eq', 'id', ORG_ID]]);
-    }
-    expect(stripe.addFeatured).not.toHaveBeenCalled();
-  });
-
-  it('does not charge when the organization cannot be read', async () => {
+  it('says a founding membership already holds Featured without calling Stripe', async () => {
+    // Founding partners are seeded with tier founding and status comped.
     setup({
       responses: {
-        ...active,
-        'organizations.select': { data: null, error: { message: 'timeout' } },
+        'memberships.select': {
+          data: { tier: 'founding', status: 'comped', featured_addon: false },
+        },
       },
     });
     const state = await addFeatured(IDLE_STATE, formDataOf({ confirm: 'on' }));
-    expect(state.status).toBe('error');
+    expect(state).toEqual({
+      status: 'success',
+      message: FEATURED_ALREADY_GRANTED_MESSAGE,
+      fieldErrors: {},
+    });
     expect(stripe.addFeatured).not.toHaveBeenCalled();
+  });
+
+  it('refuses a complimentary membership, which has no subscription to add to', async () => {
+    setup({
+      responses: {
+        'memberships.select': { data: { tier: 'weekly', status: 'comped', featured_addon: false } },
+      },
+    });
+    const state = await addFeatured(IDLE_STATE, formDataOf({ confirm: 'on' }));
+    expect(state.message).toBe('The Featured add-on needs an active membership.');
+    expect(stripe.addFeatured).not.toHaveBeenCalled();
+  });
+
+  it('says an active member with an admin Featured comp already holds Featured when Stripe refuses it', async () => {
+    // addFeaturedToMembership refuses an admin comp or a founding partner with already_featured
+    // before it reads Stripe or charges anything.
+    const supabase = setup({ responses: active });
+    stripe.addFeatured.mockRejectedValue(
+      new StripeSetupError('already_featured', 'Featured is already included.'),
+    );
+    const state = await addFeatured(IDLE_STATE, formDataOf({ confirm: 'on' }));
+    expect(state).toEqual({
+      status: 'success',
+      message: FEATURED_ALREADY_GRANTED_MESSAGE,
+      fieldErrors: {},
+    });
+    expect(FEATURED_ALREADY_GRANTED_MESSAGE).toBe(
+      'Your organization already holds Featured placement at no charge. Nothing was charged.',
+    );
+    expect(stripe.addFeatured).toHaveBeenCalledWith({ orgId: ORG_ID });
+    expect(revalidatePath).toHaveBeenCalledWith('/dashboard/membership');
+    expect(supabase.find('organizations', 'select')).toBeUndefined();
+  });
+
+  it('explains a Featured price or Stripe that is not set up', async () => {
+    for (const code of ['price_not_configured', 'stripe_not_configured'] as const) {
+      setup({ responses: active });
+      stripe.addFeatured.mockRejectedValueOnce(new StripeSetupError(code, 'not set up'));
+      const state = await addFeatured(IDLE_STATE, formDataOf({ confirm: 'on' }));
+      expect(state).toMatchObject({ status: 'error', message: FEATURED_NOT_ON_SALE_MESSAGE });
+    }
   });
 
   it('does not charge again when Featured is already on', async () => {
@@ -237,8 +269,10 @@ describe('joinFeaturedWaitlist', () => {
       formDataOf({ email: ' director@example.org ', org_id: OTHER_ORG_ID }),
     );
     expect(state.message).toBe('You are on the Featured waitlist for Youth.');
-    const insert = supabase.find('featured_waitlist', 'insert');
-    expect(insert?.values).toEqual([
+    const inserts = supabase.queries.filter(
+      (q) => q.table === 'featured_waitlist' && q.operation === 'insert',
+    );
+    expect(inserts.map((q) => q.values)).toEqual([
       { org_id: ORG_ID, email: 'director@example.org', cause_area: 'youth' },
     ]);
     const counts = supabase.queries.filter(
@@ -254,6 +288,72 @@ describe('joinFeaturedWaitlist', () => {
         ['contains', 'cause_areas', ['youth']],
       ],
     ]);
+  });
+
+  const bothFull = {
+    'organizations.select': (query: RecordedQuery) =>
+      query.selectOptions ? { count: 3 } : { data: { cause_areas: ['arts_culture', 'youth'] } },
+  };
+  const capOfThree = { settings_get: { data: [{ key: 'featured.cap_per_cause', value: 3 }] } };
+  const duplicate = {
+    code: '23505',
+    message:
+      'duplicate key value violates unique constraint "featured_waitlist_org_cause_email_key"',
+  };
+
+  it('counts a repeat join as joined', async () => {
+    setup({
+      responses: { ...bothFull, 'featured_waitlist.insert': { error: duplicate } },
+      rpc: capOfThree,
+    });
+    const state = await joinFeaturedWaitlist(
+      IDLE_STATE,
+      formDataOf({ email: 'director@example.org' }),
+    );
+    expect(state).toMatchObject({
+      status: 'success',
+      message: 'You are on the Featured waitlist for Arts and culture, Youth.',
+    });
+  });
+
+  it('records a newly full cause when the address is already listed for another', async () => {
+    const supabase = setup({
+      responses: {
+        ...bothFull,
+        'featured_waitlist.insert': (query) =>
+          (query.values as { cause_area: string }).cause_area === 'arts_culture'
+            ? { error: duplicate }
+            : {},
+      },
+      rpc: capOfThree,
+    });
+    const state = await joinFeaturedWaitlist(
+      IDLE_STATE,
+      formDataOf({ email: 'Director@Example.org' }),
+    );
+    expect(state.status).toBe('success');
+    const inserts = supabase.queries.filter(
+      (q) => q.table === 'featured_waitlist' && q.operation === 'insert',
+    );
+    expect(inserts.map((q) => (q.values as { cause_area: string }).cause_area)).toEqual([
+      'arts_culture',
+      'youth',
+    ]);
+  });
+
+  it('reports any other write error', async () => {
+    setup({
+      responses: {
+        ...bothFull,
+        'featured_waitlist.insert': { error: { code: '42501', message: 'permission denied' } },
+      },
+      rpc: capOfThree,
+    });
+    const state = await joinFeaturedWaitlist(
+      IDLE_STATE,
+      formDataOf({ email: 'director@example.org' }),
+    );
+    expect(state).toMatchObject({ status: 'error', message: SAVE_FAILED_MESSAGE });
   });
 
   it('checks the email first', async () => {

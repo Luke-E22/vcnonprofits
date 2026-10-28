@@ -11,7 +11,6 @@ import { BODY_MAX, HEADLINE_MAX, type PublishChoice } from '@/app/dashboard/_lib
 import { textValue } from '@/app/dashboard/_lib/state';
 import { FormMessage, SelectField, SubmitButton, TextArea, TextField } from '@/components/form';
 
-import { FieldError, FieldHint, describedBy } from '../form/shared';
 import { useDashboardAction, type DashboardAction } from './useDashboardAction';
 
 export interface NewsComposeFormProps {
@@ -128,32 +127,17 @@ export function NewsComposeForm({
         </div>
       </fieldset>
       {when === 'schedule' ? (
-        <div className="vcn-form-field">
-          <label className="vcn-form-label" htmlFor="schedule_at">
-            Schedule for
-          </label>
-          <input
-            id="schedule_at"
-            name="schedule_at"
-            type="datetime-local"
-            min={minScheduleAt}
-            required
-            defaultValue={textValue(echoed, 'schedule_at')}
-            className="vcn-form-input"
-            aria-describedby={describedBy(
-              'schedule_at-hint',
-              errors.schedule_at && 'schedule_at-error',
-            )}
-            aria-invalid={errors.schedule_at ? true : undefined}
-            disabled={closed}
-          />
-          <FieldHint id="schedule_at-hint">
-            Pacific time. The story stays off News until then.
-          </FieldHint>
-          {errors.schedule_at ? (
-            <FieldError id="schedule_at-error">{errors.schedule_at}</FieldError>
-          ) : null}
-        </div>
+        <TextField
+          id="schedule_at"
+          type="datetime-local"
+          label="Schedule for"
+          hint="Pacific time. The story stays off News until then."
+          min={minScheduleAt}
+          required
+          defaultValue={textValue(echoed, 'schedule_at')}
+          error={errors.schedule_at}
+          disabled={closed}
+        />
       ) : null}
       <FormMessage
         error={state.status === 'error' ? state.message : null}

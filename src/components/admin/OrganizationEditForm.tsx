@@ -1,15 +1,7 @@
 'use client';
 
-import { useActionState, type ReactNode } from 'react';
-import { CircleAlert } from 'lucide-react';
-import {
-  CheckboxField,
-  Fieldset,
-  SelectField,
-  SubmitButton,
-  TextArea,
-  TextField,
-} from '@/components/form';
+import { useActionState } from 'react';
+import { CheckboxField, Fieldset, SubmitButton, TextArea, TextField } from '@/components/form';
 import { CAUSE_AREAS } from '@/data/cause-areas';
 import { CITY_OPTIONS } from '@/data/cities';
 import {
@@ -18,6 +10,7 @@ import {
   textDefault,
   type AdminAction,
 } from '@/lib/admin/action-state';
+import { hiddenFromSiteHint } from '@/lib/admin/labels';
 import { ActionMessage } from './AdminActionForm';
 
 /** The stored values the form starts from. */
@@ -33,32 +26,18 @@ export interface OrganizationEditValuesProp {
   donor_match_eligible: boolean;
   featured_comped: boolean;
   founding_partner: boolean;
-  irs_status: string;
+  /** The admin hide. The IRS status is shown on the page, never edited here. */
+  admin_hidden: boolean;
+  /** Set when it is the source of a merge: unhiding it clears the merge record. */
+  merged: boolean;
 }
-
-const IRS_STATUS_OPTIONS = [
-  { value: 'active', label: 'Active: shown in the Directory' },
-  { value: 'revoked', label: 'Revoked: hidden' },
-  { value: 'unknown', label: 'Unknown: hidden' },
-];
 
 function slugId(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 }
 
-/**
- * The error under a group of checkboxes. Fieldset takes no error, so each box in the group names
- * this line in its aria-describedby instead; it reads like the FieldError under a single field.
- */
-function GroupError({ id, children }: { id: string; children: ReactNode }) {
-  return (
-    <p id={id} className="vcn-form-error">
-      <CircleAlert size={16} strokeWidth={1.75} aria-hidden="true" focusable="false" />
-      <span>{children}</span>
-    </p>
-  );
-}
-
+// The Fieldset error ids (`${id}-error`). The group is described by its error, and each box in
+// it names the same line too, so the error is read whichever way focus arrives.
 const CAUSE_ERROR_ID = 'cause_areas-error';
 const CITIES_ERROR_ID = 'cities_served-error';
 
@@ -113,7 +92,7 @@ export function OrganizationEditForm({
         defaultValue={textDefault(values, 'donate_url', organization.donate_url)}
         error={errors.donate_url}
       />
-      <Fieldset legend="Cause areas">
+      <Fieldset id="cause_areas" legend="Cause areas" error={errors.cause_areas}>
         {CAUSE_AREAS.map((cause) => (
           <CheckboxField
             key={cause.key}
@@ -130,13 +109,12 @@ export function OrganizationEditForm({
             )}
           />
         ))}
-        {errors.cause_areas ? (
-          <GroupError id={CAUSE_ERROR_ID}>{errors.cause_areas}</GroupError>
-        ) : null}
       </Fieldset>
       <Fieldset
+        id="cities_served"
         legend="Cities served"
         hint="Leave every city unticked when the cities are not known."
+        error={errors.cities_served}
       >
         {[...CITY_OPTIONS, ...extraCities].map((city) => (
           <CheckboxField
@@ -154,9 +132,6 @@ export function OrganizationEditForm({
             )}
           />
         ))}
-        {errors.cities_served ? (
-          <GroupError id={CITIES_ERROR_ID}>{errors.cities_served}</GroupError>
-        ) : null}
       </Fieldset>
       <Fieldset legend="Flags">
         <CheckboxField
@@ -186,15 +161,13 @@ export function OrganizationEditForm({
           hint="Founding partners are Featured and post News without a limit. Saving gives a new founding partner a comped founding membership when it has none."
           defaultChecked={checkedDefault(values, 'founding_partner', organization.founding_partner)}
         />
+        <CheckboxField
+          id="admin_hidden"
+          label="Hidden from the site"
+          hint={hiddenFromSiteHint(organization.merged)}
+          defaultChecked={checkedDefault(values, 'admin_hidden', organization.admin_hidden)}
+        />
       </Fieldset>
-      <SelectField
-        id="irs_status"
-        label="IRS status"
-        hint="Revoked and unknown hide the profile from the Directory and Donor Match. The monthly IRS refresh sets this again from the IRS file; a hide made here is recorded, and the Data screen puts it back."
-        options={IRS_STATUS_OPTIONS}
-        defaultValue={textDefault(values, 'irs_status', organization.irs_status)}
-        error={errors.irs_status}
-      />
       <ActionMessage state={state} />
       <div>
         <SubmitButton pendingLabel="Saving">Save changes</SubmitButton>

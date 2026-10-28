@@ -50,9 +50,6 @@ export async function generateMetadata({ params }: ProfilePageProps): Promise<Me
   };
 }
 
-// Button forwards anchor attributes to the link it renders for an external href.
-const NEW_TAB = { target: '_blank', rel: 'noopener' } as const;
-
 export default async function OrganizationPage({ params }: ProfilePageProps) {
   const { slug } = await params;
   const org = await getOrganization(slug);
@@ -145,20 +142,20 @@ export default async function OrganizationPage({ params }: ProfilePageProps) {
           {website || donateUrl ? (
             <div className="flex flex-wrap items-center gap-space-4">
               {website ? (
-                <a
+                <Button
+                  variant="quiet"
                   href={website}
                   target="_blank"
                   rel="noopener"
-                  className="t-body inline-flex min-h-11 items-center text-link underline underline-offset-3"
+                  className="max-w-full wrap-anywhere"
                 >
-                  {displayUrl(website)}
-                  <span className="sr-only"> (website, opens in a new tab)</span>
-                </a>
+                  {displayUrl(website)}{' '}
+                  <span className="sr-only">(website, opens in a new tab)</span>
+                </Button>
               ) : null}
               {donateUrl ? (
-                <Button variant="secondary" href={donateUrl} {...NEW_TAB}>
-                  Donate
-                  <span className="sr-only"> to {org.name} (opens in a new tab)</span>
+                <Button variant="secondary" href={donateUrl} target="_blank" rel="noopener">
+                  Donate <span className="sr-only">to {org.name} (opens in a new tab)</span>
                 </Button>
               ) : null}
             </div>

@@ -22,7 +22,7 @@ vi.mock('@/lib/data', () => ({
 }));
 
 import { FixtureDataSource, type NewsFixtureRow } from '@/lib/data/fixtures';
-import { makeOrganization } from '@/lib/data/test-helpers';
+import { makeNewsItem, makeOrganization } from '@/lib/data/test-helpers';
 
 import StoryPage, { generateMetadata } from './page';
 
@@ -34,6 +34,20 @@ const startup = makeOrganization({
   slug: 'startup-ventura-ventura',
   name: 'Startup Ventura',
   cause_areas: ['economic_opportunity'],
+});
+/** Organizations the IRS no longer lists as active, which the public organizations policy hides. */
+const revoked = makeOrganization({
+  ein: '770000009',
+  slug: 'closed-clinic-ventura',
+  name: 'Closed Clinic',
+  cause_areas: ['health'],
+  irs_status: 'revoked',
+});
+const unlisted = makeOrganization({
+  ein: '770000010',
+  slug: 'missing-from-the-file-ventura',
+  name: 'Missing From The File',
+  irs_status: 'unknown',
 });
 
 let counter = 0;
@@ -105,14 +119,30 @@ const EARLIER_COALITION = story({
   slug: 'the-coalition-names-its-first-policy-agenda-position-2026-09-30',
   published_at: '2026-09-30T16:00:00Z',
 });
-/** A member story whose organization row level security hides (an IRS status that is not active). */
+/** A member story from an organization whose IRS status is revoked, so the public cannot see it. */
 const HIDDEN_PROFILE = story({
   headline: 'From a hidden profile',
   body: 'The organization is no longer listed.',
-  org_id: '00000000-0000-4000-8000-000770000009',
+  org_slug: revoked.slug,
   category: 'Health',
   slug: 'from-a-hidden-profile-2026-10-20',
   published_at: '2026-10-20T16:00:00Z',
+});
+/** A member story from an organization the last IRS file no longer carried (status unknown). */
+const UNLISTED_PROFILE = story({
+  headline: 'From a profile the IRS file dropped',
+  body: 'The organization is missing from the latest file.',
+  org_slug: unlisted.slug,
+  slug: 'from-a-profile-the-irs-file-dropped-2026-10-21',
+  published_at: '2026-10-21T16:00:00Z',
+});
+/** A member story whose org_id matches no organization row at all. */
+const NO_ORGANIZATION = story({
+  headline: 'From an organization with no row',
+  body: 'No organization row matches this story.',
+  org_id: '00000000-0000-4000-8000-000770000099',
+  slug: 'from-an-organization-with-no-row-2026-10-22',
+  published_at: '2026-10-22T16:00:00Z',
 });
 const DRAFT = story({
   headline: 'A draft',
@@ -194,8 +224,15 @@ describe('/news/[slug]', () => {
 
   it('lists other coalition stories under a coalition story, never a hidden member story', async () => {
     holder.source = new FixtureDataSource({
-      organizations: [startup],
-      news: [MEMBER, COALITION, EARLIER_COALITION, HIDDEN_PROFILE],
+      organizations: [startup, revoked, unlisted],
+      news: [
+        MEMBER,
+        COALITION,
+        EARLIER_COALITION,
+        HIDDEN_PROFILE,
+        UNLISTED_PROFILE,
+        NO_ORGANIZATION,
+      ],
       policyPositions: [],
       signOns: [],
       settings: {},
@@ -210,12 +247,14 @@ describe('/news/[slug]', () => {
         .getAllByRole('heading', { level: 3 })
         .map((heading) => heading.textContent),
     ).toEqual(['The coalition names its first Policy Agenda position']);
+    expect(screen.queryByText('Closed Clinic')).toBeNull();
+    expect(screen.queryByText('Missing From The File')).toBeNull();
   });
 
-  it('is a 404 for a member story whose organization the public cannot see', async () => {
+  it('is a 404 for a member story from an organization that is revoked, unknown to the IRS or missing', async () => {
     holder.source = new FixtureDataSource({
-      organizations: [startup],
-      news: [MEMBER, COALITION, HIDDEN_PROFILE],
+      organizations: [startup, revoked, unlisted],
+      news: [MEMBER, COALITION, HIDDEN_PROFILE, UNLISTED_PROFILE, NO_ORGANIZATION],
       policyPositions: [],
       signOns: [],
       settings: {},
@@ -223,10 +262,67 @@ describe('/news/[slug]', () => {
       now: () => NOW,
       log: { warn: () => undefined },
     });
-    await expect(StoryPage(props(HIDDEN_PROFILE.slug as string))).rejects.toThrow('NEXT_NOT_FOUND');
-    expect((await generateMetadata(props(HIDDEN_PROFILE.slug as string))).title).toBe(
-      'Story not found',
-    );
+    for (const hidden of [HIDDEN_PROFILE, UNLISTED_PROFILE, NO_ORGANIZATION]) {
+      await expect(StoryPage(props(hidden.slug as string))).rejects.toThrow('NEXT_NOT_FOUND');
+      expect((await generateMetadata(props(hidden.slug as string))).title).toBe('Story not found');
+    }
+  });
+
+  it('is a 404 for a story an admin moderated and for a story from an organization an admin hid', async () => {
+    const hidden = makeOrganization({
+      ein: '770000031',
+      slug: 'merged-duplicate-ventura',
+      name: 'Merged Duplicate',
+      admin_hidden: true,
+      merged_into: startup.id,
+    });
+    const moderated = story({
+      headline: 'Hidden by an admin',
+      org_slug: startup.slug,
+      moderated: true,
+      slug: 'hidden-by-an-admin',
+    });
+    const fromHidden = story({
+      headline: 'From a merged duplicate',
+      org_slug: hidden.slug,
+      slug: 'from-a-merged-duplicate',
+    });
+    holder.source = new FixtureDataSource({
+      organizations: [startup, hidden],
+      news: [MEMBER, moderated, fromHidden],
+      policyPositions: [],
+      signOns: [],
+      settings: {},
+      stats: {},
+      now: () => NOW,
+      log: { warn: () => undefined },
+    });
+    for (const slug of ['hidden-by-an-admin', 'from-a-merged-duplicate']) {
+      await expect(StoryPage(props(slug))).rejects.toThrow('NEXT_NOT_FOUND');
+      expect((await generateMetadata(props(slug))).title).toBe('Story not found');
+    }
+    // Nor is the moderated story listed under More from on the organization's other story.
+    await renderStory(MEMBER.slug as string);
+    expect(screen.queryByRole('region', { name: /More from/ })).toBeNull();
+  });
+
+  it('never credits a member story that comes back with no organization to the coalition', async () => {
+    const orphan = {
+      ...makeNewsItem({
+        id: '55555555-5555-4555-8555-555555555555',
+        org_id: '00000000-0000-4000-8000-000770000009',
+        headline: 'A member story with no organization',
+        slug: 'a-member-story-with-no-organization',
+      }),
+      organization: null,
+    };
+    holder.source = {
+      getNewsBySlug: async () => orphan,
+      listNews: async () => ({ items: [], total: 0, page: 1, perPage: 6 }),
+      listNewsForOrganization: async () => [],
+    } as unknown as DataSource;
+    await expect(StoryPage(props(orphan.slug as string))).rejects.toThrow('NEXT_NOT_FOUND');
+    expect((await generateMetadata(props(orphan.slug as string))).title).toBe('Story not found');
   });
 
   it('is a 404 for an RSS item, a draft and a slug that does not exist', async () => {

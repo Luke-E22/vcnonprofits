@@ -3,15 +3,18 @@ import Link from 'next/link';
 import { Button, Tag } from '@/components/ui';
 import type { SignedOrganization } from '@/lib/data/types';
 
-import { signOnLine } from './format';
+import { signOnLine, unlistedSignOnLine } from './format';
 import { SignOnForm } from './SignOnForm';
 import type { SignOnAction, SignOnViewer } from './types';
 
 /**
  * The sign-on panel of a position (SPEC 5.9): the count, what the reader can do, then the
- * organizations that signed, linked to their profiles. The ask comes before the list (BRAND.md:
- * lead with the ask). Only a verified member sees Sign on, or Signed once their organization has
- * signed; everyone else, and everyone in preview mode, is asked to claim their profile first.
+ * organizations that signed, linked to their profiles. The list is exactly what the data layer
+ * returns, which leaves out any organization whose profile is not public (revoked, or hidden or
+ * merged by an admin), and a muted line says how many were left out. The ask comes before the
+ * list (BRAND.md: lead with the ask). Only a member of a verified organization whose profile is
+ * public sees Sign on, or Signed once their organization has signed (getSignOnViewer); everyone
+ * else, and everyone in preview mode, is asked to claim their profile first.
  */
 export interface SignOnPanelProps {
   slug: string;
@@ -70,6 +73,7 @@ export function SignOnPanel({
   action,
   className,
 }: SignOnPanelProps) {
+  const unlisted = unlistedSignOnLine(count, organizations.length);
   return (
     <aside
       aria-labelledby={SIGN_ON_HEADING_ID}
@@ -109,6 +113,7 @@ export function SignOnPanel({
           ))}
         </ul>
       ) : null}
+      {unlisted ? <p className="t-body-sm text-ink-muted">{unlisted}</p> : null}
     </aside>
   );
 }

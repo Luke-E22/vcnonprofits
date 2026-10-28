@@ -1,4 +1,8 @@
-import type { AccountSession } from '@/app/auth/account';
+// Server only: it reads the session cookie. No client component imports it, directly or through
+// the site barrel (src/app/error.tsx imports Container and Section from their own files).
+import 'server-only';
+
+import { readAccountSession, type AccountSession } from '@/app/auth/account';
 import { Button } from '@/components/ui';
 import { isSupabaseConfigured } from '@/lib/supabase/env';
 
@@ -31,10 +35,6 @@ export function accountItems(session: AccountSession): AccountItem[] {
  */
 export async function AccountLink() {
   if (!isSupabaseConfigured()) return null;
-  // Loaded on render, not on import: the site barrel (and so this file) is imported by client
-  // components and by tests that never render the header, and the session reader pulls in the
-  // server-only Supabase client.
-  const { readAccountSession } = await import('@/app/auth/account');
   const session = await readAccountSession();
   if (!session) return null;
 

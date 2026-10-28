@@ -16,6 +16,7 @@ import {
   ADMIN_CITY_OPTIONS,
   ADMIN_ORGANIZATIONS_PAGE_SIZE,
   filterQuery,
+  hiddenText,
   listOrganizations,
   parseOrganizationFilters,
   type AdminOrganizationRow,
@@ -83,8 +84,9 @@ export async function OrganizationsScreen({
     <section aria-labelledby="organizations-heading" className="flex flex-col gap-space-5">
       {heading}
       <p className="t-body vcn-prose text-ink-muted">
-        Every organization in the Directory, hidden ones included. Quick edit changes the flags in
-        the row; Edit opens everything else, the comped membership and the merge.
+        Every organization in the Directory, hidden ones included. Quick edit changes the flags and
+        the admin hide in the row; Edit opens everything else, the comped membership and the merge.
+        The IRS status comes from the IRS file and is not edited here.
       </p>
 
       <form
@@ -152,56 +154,58 @@ export async function OrganizationsScreen({
           caption="Organizations"
           columns={['Name', 'City', 'EIN', 'Verified', 'Featured', 'Tier', 'Claimed by', 'Edit']}
         >
-          {rows.map((row) => (
-            <tr key={row.id}>
-              <AdminRowHeader>
-                {/* A hidden organization has no public profile, so only active rows link to one. */}
-                {row.irs_status === 'active' ? (
-                  <Link
-                    href={`/directory/${row.slug}`}
-                    className="text-link underline underline-offset-2"
-                  >
-                    {row.name}
-                  </Link>
-                ) : (
-                  row.name
-                )}
-                {row.irs_status !== 'active' ? (
-                  <span className="t-caption block text-ink-muted">
-                    Hidden: IRS status {row.irs_status}
-                  </span>
-                ) : null}
-              </AdminRowHeader>
-              <AdminCell>{row.city_normalized ?? 'Unknown'}</AdminCell>
-              <AdminCell className="whitespace-nowrap font-mono">{formatEin(row.ein)}</AdminCell>
-              <AdminCell>{row.verified ? 'Yes' : 'No'}</AdminCell>
-              <AdminCell>{featuredText(row)}</AdminCell>
-              <AdminCell>{tierText(row)}</AdminCell>
-              <AdminCell className="break-all">{row.claimedByEmail ?? 'Unclaimed'}</AdminCell>
-              <AdminCell className="min-w-60">
-                <div className="flex flex-col items-start gap-space-1">
-                  <OrganizationQuickEdit
-                    action={quickEditOrganization}
-                    organization={{
-                      id: row.id,
-                      name: row.name,
-                      donor_match_eligible: row.donor_match_eligible,
-                      featured_comped: row.featured_comped,
-                      founding_partner: row.founding_partner,
-                      hidden: row.irs_status !== 'active',
-                    }}
-                  />
-                  <Button
-                    variant="quiet"
-                    href={`/admin/organizations/${row.id}`}
-                    aria-label={`Edit ${row.name}`}
-                  >
-                    Edit
-                  </Button>
-                </div>
-              </AdminCell>
-            </tr>
-          ))}
+          {rows.map((row) => {
+            // A hidden organization's public profile is a 404, so only a public row links to one.
+            const hidden = hiddenText(row);
+            return (
+              <tr key={row.id}>
+                <AdminRowHeader>
+                  {hidden ? (
+                    <>
+                      {row.name}
+                      <span className="t-caption block text-ink-muted">{hidden}</span>
+                    </>
+                  ) : (
+                    <Link
+                      href={`/directory/${row.slug}`}
+                      className="text-link underline underline-offset-2"
+                    >
+                      {row.name}
+                    </Link>
+                  )}
+                </AdminRowHeader>
+                <AdminCell>{row.city_normalized ?? 'Unknown'}</AdminCell>
+                <AdminCell className="whitespace-nowrap font-mono">{formatEin(row.ein)}</AdminCell>
+                <AdminCell>{row.verified ? 'Yes' : 'No'}</AdminCell>
+                <AdminCell>{featuredText(row)}</AdminCell>
+                <AdminCell>{tierText(row)}</AdminCell>
+                <AdminCell className="break-all">{row.claimedByEmail ?? 'Unclaimed'}</AdminCell>
+                <AdminCell className="min-w-60">
+                  <div className="flex flex-col items-start gap-space-1">
+                    <OrganizationQuickEdit
+                      action={quickEditOrganization}
+                      organization={{
+                        id: row.id,
+                        name: row.name,
+                        donor_match_eligible: row.donor_match_eligible,
+                        featured_comped: row.featured_comped,
+                        founding_partner: row.founding_partner,
+                        admin_hidden: row.admin_hidden,
+                        merged: row.merged_into !== null,
+                      }}
+                    />
+                    <Button
+                      variant="quiet"
+                      href={`/admin/organizations/${row.id}`}
+                      aria-label={`Edit ${row.name}`}
+                    >
+                      Edit
+                    </Button>
+                  </div>
+                </AdminCell>
+              </tr>
+            );
+          })}
         </AdminTable>
       )}
 

@@ -34,23 +34,24 @@ export default async function AdminExportsPage() {
       <ul className="vcn-prose flex flex-col gap-space-5">
         <li className="flex flex-col gap-space-2">
           {/*
-            A plain anchor with the Button classes, for the 44px target: Button would render a
-            next/link for this path, and a prefetch would run the export.
+            Plain anchors with the Button classes (the same look and 44px target), not the Button
+            component: it renders next/link for a same-site path, and the client router turns a
+            click on a file into a hard navigation that it skips for a URL it already loaded that
+            way, so a second download of the same file in one visit would do nothing. The browser
+            follows these anchors itself. The CSV comes back as an attachment, so the page stays
+            put, and an error or a sign-in redirect shows in the tab instead of being saved as a
+            file.
           */}
-          <a
-            href="/admin/exports/prospects.csv"
-            download
-            className="vcn-btn vcn-btn-secondary w-fit"
-          >
+          <a className="vcn-btn vcn-btn-secondary w-fit" href="/admin/exports/prospects.csv">
             Download the Prospects CSV
           </a>
           <span className="t-body-sm text-ink-muted">
-            Every active organization that has not verified its profile, for the Notion CRM.
-            Columns: {PROSPECTS_HEADER.join(', ')}.
+            Every organization in the public Directory that has not verified its profile, for the
+            Notion CRM. Columns: {PROSPECTS_HEADER.join(', ')}.
           </span>
         </li>
         <li className="flex flex-col gap-space-2">
-          <a href="/admin/exports/members.csv" download className="vcn-btn vcn-btn-secondary w-fit">
+          <a className="vcn-btn vcn-btn-secondary w-fit" href="/admin/exports/members.csv">
             Download the members CSV
           </a>
           <span className="t-body-sm text-ink-muted">

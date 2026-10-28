@@ -73,6 +73,15 @@ describe('/claim/[slug]', () => {
     await expect(renderPage('no-such-org')).rejects.toThrow('NEXT_NOT_FOUND');
   });
 
+  it('is not found for a profile an admin hid or merged, whatever the read returns', async () => {
+    getOrganizationBySlug.mockResolvedValue({ ...ORG, admin_hidden: true, merged_into: OTHER });
+    loadClaimViewer.mockResolvedValue({ kind: 'signed_out' });
+    await expect(renderPage()).rejects.toThrow('NEXT_NOT_FOUND');
+    expect(loadClaimViewer).not.toHaveBeenCalled();
+    const metadata = await generateMetadata({ params: Promise.resolve({ slug: ORG.slug }) });
+    expect(metadata.title).toBe('Claim a profile');
+  });
+
   it('explains both paths and asks a signed-out person to sign in', async () => {
     loadClaimViewer.mockResolvedValue({ kind: 'signed_out' });
     await renderPage();

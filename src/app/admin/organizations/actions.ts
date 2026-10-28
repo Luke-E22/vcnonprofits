@@ -70,10 +70,9 @@ async function save(
   id: string,
   changes: OrganizationChanges,
   values: FormValues,
-  hidden?: boolean,
 ): Promise<AdminActionState> {
   try {
-    const outcome = await saveOrganizationChanges(admin, id, changes, { hidden });
+    const outcome = await saveOrganizationChanges(admin, id, changes);
     refreshAdmin();
     if (!outcome) return actionError(NOT_FOUND);
     return savedState(outcome, values);
@@ -103,13 +102,13 @@ export async function updateOrganization(
     donor_match_eligible: formFlag(formData, 'donor_match_eligible'),
     featured_comped: formFlag(formData, 'featured_comped'),
     founding_partner: formFlag(formData, 'founding_partner'),
-    irs_status: formText(formData, 'irs_status'),
+    admin_hidden: formFlag(formData, 'admin_hidden'),
   });
   if (!parsed.success) return invalidState(parsed.error, values);
   return save(context.admin, id, parsed.data, values);
 }
 
-/** The row edit in the Organizations table: Donor Match, Featured comp, founding partner, hidden. */
+/** The row edit in the Organizations table: Donor Match, Featured comp, founding partner, the hide. */
 export async function quickEditOrganization(
   _state: AdminActionState,
   formData: FormData,
@@ -124,11 +123,10 @@ export async function quickEditOrganization(
     donor_match_eligible: formFlag(formData, 'donor_match_eligible'),
     featured_comped: formFlag(formData, 'featured_comped'),
     founding_partner: formFlag(formData, 'founding_partner'),
-    hidden: formFlag(formData, 'hidden'),
+    admin_hidden: formFlag(formData, 'admin_hidden'),
   });
   if (!parsed.success) return invalidState(parsed.error, values);
-  const { hidden, ...flags } = parsed.data;
-  return save(context.admin, id, flags, values, hidden);
+  return save(context.admin, id, parsed.data, values);
 }
 
 /** Create or change a comped membership (SPEC 8.1). Stripe-billed memberships are refused. */

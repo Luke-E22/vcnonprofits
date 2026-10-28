@@ -17,4 +17,4 @@ export {
 export type { NewsFilters as NewsFilterState, SearchParamsInput } from './filters';
 export { newsEmptyState } from './empty-state';
 export type { NewsEmptyStateCopy } from './empty-state';
-export { hasVisibleSource, withVisibleSource } from './source';
+export { newsSourceName } from './source';

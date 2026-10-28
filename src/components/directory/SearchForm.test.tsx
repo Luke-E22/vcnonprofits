@@ -61,7 +61,7 @@ describe('SearchForm', () => {
     expect(navigation.replace).not.toHaveBeenCalled();
     wait(1);
     expect(navigation.replace).toHaveBeenCalledTimes(1);
-    expect(navigation.replace).toHaveBeenCalledWith('/directory?cause=education&city=Ojai&q=food', {
+    expect(navigation.replace).toHaveBeenCalledWith('/directory?q=food&cause=education&city=Ojai', {
       scroll: false,
     });
     expect(navigation.push).not.toHaveBeenCalled();
@@ -94,11 +94,35 @@ describe('SearchForm', () => {
     expect(navigation.replace).not.toHaveBeenCalled();
   });
 
+  it('is a GET form to the Directory that carries the active filters, for Enter without JavaScript', () => {
+    navigation.params = new URLSearchParams('q=food&cause=education&cause=youth&city=Ojai&page=3');
+    render(<SearchForm />);
+    const form = screen.getByRole('search') as HTMLFormElement;
+    expect(form).toHaveAttribute('action', '/directory');
+    expect(form).toHaveAttribute('method', 'get');
+    const field = screen.getByRole('searchbox', { name: 'Find a nonprofit' });
+    expect(field).toHaveAttribute('name', 'q');
+    expect(field).toHaveAttribute('autocomplete', 'off');
+    type('shelter');
+    // What the browser would submit: the typed query first, then every filter, never the page.
+    const submitted = new URLSearchParams(
+      [...new FormData(form).entries()].map(([key, value]) => [key, String(value)]),
+    );
+    expect(submitted.toString()).toBe('q=shelter&cause=education&cause=youth&city=Ojai');
+  });
+
+  it('leaves out the hidden inputs when no filter is set', () => {
+    navigation.params = new URLSearchParams('q=food&page=2');
+    const { container } = render(<SearchForm />);
+    expect(container.querySelectorAll('input[type="hidden"]')).toHaveLength(0);
+  });
+
   it('searches at once on Enter', () => {
     render(<SearchForm />);
     type('Ojai');
-    fireEvent.submit(screen.getByRole('search'));
-    expect(navigation.replace).toHaveBeenCalledWith('/directory?cause=education&city=Ojai&q=Ojai', {
+    // Once hydrated, the submit handler stops the full page load and replaces the URL instead.
+    expect(fireEvent.submit(screen.getByRole('search'))).toBe(false);
+    expect(navigation.replace).toHaveBeenCalledWith('/directory?q=Ojai&cause=education&city=Ojai', {
       scroll: false,
     });
   });
@@ -124,7 +148,7 @@ describe('SearchForm', () => {
     expect(screen.getByRole('searchbox')).toHaveValue('food ba');
     wait(250);
     expect(navigation.replace).toHaveBeenLastCalledWith(
-      '/directory?cause=education&city=Ojai&q=food+ba',
+      '/directory?q=food+ba&cause=education&city=Ojai',
       { scroll: false },
     );
   });

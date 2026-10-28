@@ -5,6 +5,8 @@
 import { PAUSE_AFTER_FAILURES, isFeedPaused } from '@/lib/rss/import';
 import { postingAllowed, type MembershipStanding } from '@/lib/stripe/featured';
 
+import { hiddenProfileReason, type ProfileVisibility } from './visibility';
+
 /** The rss_feeds columns the tab reads. */
 export type FeedRow = {
   id: string;
@@ -29,19 +31,34 @@ export const FEED_SAVED_MESSAGE =
 
 /**
  * Why the hourly import skips this organization's feed, or null while it takes it. The cron
- * (src/app/api/cron/rss/import-feeds.ts) imports a feed only when the profile is public
- * (irs_status active) and the membership is in good standing: RSS import is a membership benefit
- * (SPEC 8.1) and new imports stop when a membership lapses (SPEC 9).
+ * (src/app/api/cron/rss/import-feeds.ts) imports a feed only when the profile is public and the
+ * membership is in good standing: RSS import is a membership benefit (SPEC 8.1) and new imports
+ * stop when a membership lapses (SPEC 9). An admin hide counts as hidden here as well as an IRS
+ * status (profileVisibility), because News leaves out a hidden organization's stories, imported
+ * ones included, whichever hid it.
  */
 export function importStoppedNotice(
   membership: MembershipStanding | null | undefined,
-  irsStatus: string | null | undefined,
+  visibility: ProfileVisibility,
   now: Date = new Date(),
 ): ImportStoppedNotice | null {
+  const hiddenReason = hiddenProfileReason(visibility);
+  // A membership reason is named first, but when the profile is hidden too the body says so:
+  // stories already imported are off News, not on it, and fixing the membership alone does not
+  // start imports again.
+  const hiddenLine = hiddenReason
+    ? `${hiddenReason} Your stories, imported ones included, stay off News while the profile is hidden.`
+    : null;
+  const storiesLine = hiddenLine ?? 'Stories already imported stay on News.';
+  const restart = hiddenLine
+    ? 'imports start again once the profile is public'
+    : 'imports start again';
   if (!membership) {
     return {
       title: 'Imports need a membership in good standing.',
-      body: 'Nothing from your feed reaches News until your organization joins. Join from the Membership tab and the next hourly check takes your feed.',
+      body: hiddenLine
+        ? `Nothing from your feed reaches News until your organization joins and the profile is public. ${hiddenLine}`
+        : 'Nothing from your feed reaches News until your organization joins. Join from the Membership tab and the next hourly check takes your feed.',
       aboutMembership: true,
     };
   }
@@ -49,27 +66,27 @@ export function importStoppedNotice(
     if (membership.status === 'canceled') {
       return {
         title: 'Your membership has ended, so new stories are not imported.',
-        body: 'Stories already imported stay on News. Join again from the Membership tab and imports start again.',
+        body: `${storiesLine} Join again from the Membership tab and ${restart}.`,
         aboutMembership: true,
       };
     }
     if (membership.status === 'past_due') {
       return {
         title: 'Imports are paused because your last payment failed more than 14 days ago.',
-        body: 'Stories already imported stay on News. Update your card from the Membership tab and imports start again.',
+        body: `${storiesLine} Update your card from the Membership tab and ${restart}.`,
         aboutMembership: true,
       };
     }
     return {
       title: 'Imports are paused because your membership is not in good standing.',
-      body: 'Stories already imported stay on News. See the Membership tab.',
+      body: `${storiesLine} See the Membership tab.`,
       aboutMembership: true,
     };
   }
-  if (irsStatus !== 'active') {
+  if (hiddenLine) {
     return {
       title: 'Imports are paused while your profile is hidden from the Directory.',
-      body: 'The latest IRS file does not list your organization as active. Stories already imported stay on News.',
+      body: hiddenLine,
       aboutMembership: false,
     };
   }
@@ -83,8 +100,9 @@ export function importStoppedNotice(
 export function feedStatusText(feed: FeedRow, importing = true): string {
   const status = feed.last_status ?? '';
   if (!importing && !isFeedPaused(feed)) {
+    // The notice says what happens to stories already imported, which depends on the reason.
     return feed.last_fetched_at
-      ? 'Imports are stopped, as the notice above explains. Stories already imported stay on News.'
+      ? 'Imports are stopped, as the notice above explains.'
       : 'Not checked yet. Imports are stopped, as the notice above explains.';
   }
   if (!feed.last_fetched_at && !status) {

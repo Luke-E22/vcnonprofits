@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 
-import { FieldError, describedBy } from '../form/shared';
+import { FieldError, describedBy } from '@/components/form';
 import { cx } from '../ui/shared';
 
 /**

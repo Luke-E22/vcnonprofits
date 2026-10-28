@@ -17,6 +17,8 @@ export const CLAIM_COPY = {
   notSetUp: 'Claims are not set up on this preview.',
   signedOut: 'Your session ended. Sign in again to claim this profile.',
   notFound: 'We could not find that organization. Search for it again.',
+  hidden:
+    'This profile is no longer listed in the Directory, so it cannot be claimed. Search for your organization again.',
   noDomainMatch:
     "Your email address does not match this organization's website. Upload a document instead.",
   autoApproveUnavailable:

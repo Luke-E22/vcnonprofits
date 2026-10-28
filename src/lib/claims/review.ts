@@ -7,6 +7,7 @@
 // whose org_id points at it decide who may edit it, post for it and sign for it (RLS keys all of
 // that on my_org_id()), so an approval also detaches anyone else attached to the organization:
 // the claimant a dispute was decided against keeps their account, as a donor, and nothing else.
+// No approval goes through on an organization an admin has hidden or merged (admin_hidden).
 //
 // Both functions are idempotent: deciding a claim the same way twice changes nothing and sends no
 // second email. A claim decided the other way is left alone and reported as already_decided.
@@ -35,6 +36,7 @@ export type ReviewClaimError =
   | 'not_configured'
   | 'claim_not_found'
   | 'organization_not_found'
+  | 'organization_hidden'
   | 'profile_not_found'
   | 'already_decided'
   | 'claimant_manages_another_organization'
@@ -100,6 +102,8 @@ const MESSAGES: Record<ReviewClaimError, string> = {
   not_configured: 'The service role is not configured, so claims cannot be decided here.',
   claim_not_found: 'That claim does not exist.',
   organization_not_found: 'The organization on this claim no longer exists.',
+  organization_hidden:
+    'This organization is hidden from the site, so the claim was not approved. Unhide it first, or reject the claim.',
   profile_not_found: 'The person who made this claim no longer has an account.',
   already_decided: 'This claim was already decided the other way.',
   claimant_manages_another_organization:
@@ -190,6 +194,28 @@ async function abandon(
   return clean ? failure(claimId, error, detail) : failure(claimId, 'partially_applied', detail);
 }
 
+/**
+ * Why the approval's organization write matched no row, read again after it: an admin hid or
+ * merged the profile, it is gone, or (on the email domain path) someone else claimed it. Nothing
+ * was written, so every answer leaves the claim pending.
+ */
+async function whyOrganizationWriteMissed(
+  admin: AdminSupabaseClient,
+  orgId: string,
+  onlyIfUnclaimed: boolean,
+): Promise<{ error: ReviewClaimError; detail?: string }> {
+  const { data, error } = await admin
+    .from('organizations')
+    .select('id, admin_hidden')
+    .eq('id', orgId)
+    .maybeSingle();
+  if (error) return { error: 'database_error', detail: error.message };
+  if (!data) return { error: 'organization_not_found' };
+  if (data.admin_hidden) return { error: 'organization_hidden' };
+  if (onlyIfUnclaimed) return { error: 'organization_already_claimed' };
+  return { error: 'database_error', detail: 'the organization changed during the approval' };
+}
+
 async function deliver(
   send: SendDecisionEmail,
   to: string | null,
@@ -229,7 +255,7 @@ export async function approveClaimWithClient(
   const [orgRead, profileRead] = await Promise.all([
     admin
       .from('organizations')
-      .select('id, name, claimed_by, verified, verified_at')
+      .select('id, name, claimed_by, verified, verified_at, admin_hidden')
       .eq('id', claim.org_id)
       .maybeSingle(),
     admin.from('profiles').select('id, email, role, org_id').eq('id', claim.user_id).maybeSingle(),
@@ -239,6 +265,9 @@ export async function approveClaimWithClient(
   const org = orgRead.data;
   const profile = profileRead.data;
   if (!org) return failure(claimId, 'organization_not_found');
+  // An admin hid the profile or merged it into another: nobody is given a profile that is not
+  // public. A rejection still goes through, so the queue can be cleared.
+  if (org.admin_hidden) return failure(claimId, 'organization_hidden');
   if (!profile) return failure(claimId, 'profile_not_found');
   if (profile.org_id && profile.org_id !== org.id) {
     return failure(claimId, 'claimant_manages_another_organization');
@@ -267,16 +296,21 @@ export async function approveClaimWithClient(
     verified_at: org.verified_at ?? null,
   };
   const hold: ClaimHold = { claimed_by: claim.user_id, verified: true, verified_at: now };
-  let orgUpdate = admin.from('organizations').update(hold).eq('id', org.id);
+  // Only while the profile is still listed: a hide or merge that lands after the read above
+  // matches no row here, so a profile that is not public is never claimed or verified.
+  let orgUpdate = admin
+    .from('organizations')
+    .update(hold)
+    .eq('id', org.id)
+    .eq('admin_hidden', false);
   if (onlyIfUnclaimed) {
     orgUpdate = orgUpdate.or(`claimed_by.is.null,claimed_by.eq.${claim.user_id}`);
   }
   const orgWrite = await orgUpdate.select('id');
   if (orgWrite.error) return failure(claimId, 'database_error', orgWrite.error.message);
   if ((orgWrite.data ?? []).length === 0) {
-    return onlyIfUnclaimed
-      ? failure(claimId, 'organization_already_claimed')
-      : failure(claimId, 'organization_not_found');
+    const missed = await whyOrganizationWriteMissed(admin, org.id, onlyIfUnclaimed);
+    return failure(claimId, missed.error, missed.detail);
   }
   undo.push(() =>
     admin.from('organizations').update(before).eq('id', org.id).eq('claimed_by', claim.user_id),

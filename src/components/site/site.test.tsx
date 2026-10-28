@@ -4,9 +4,17 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MobileNav, SkipLink, ThemeToggle } from '@/components/site';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import ErrorPage from '@/app/error';
+import { MobileNav } from '@/components/site/MobileNav';
 import { isCurrentPath, NavList } from '@/components/site/NavList';
+import { SkipLink } from '@/components/site/SkipLink';
 import { THEME_INIT_SCRIPT, THEME_STORAGE_KEY } from '@/components/site/theme';
+import { ThemeToggle } from '@/components/site/ThemeToggle';
+
+// This file does not mock server-only. The chrome is imported from its own files, as a client
+// component would import it, and the tests below show what the site barrel would bring with it.
 
 const route = vi.hoisted(() => ({ pathname: '/' }));
 vi.mock('next/navigation', () => ({ usePathname: () => route.pathname }));
@@ -111,5 +119,40 @@ describe('theme', () => {
     });
     expect(document.documentElement).not.toHaveAttribute('data-theme');
     expect(screen.getByRole('button', { name: 'System', pressed: true })).toBeInTheDocument();
+  });
+});
+
+describe('ErrorPage', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('renders in a client bundle without the server-only account link', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const failure = new Error('read failed');
+    const reset = vi.fn();
+    render(<ErrorPage error={failure} reset={reset} />);
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Something went wrong on our side.' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Return home' })).toHaveAttribute('href', '/');
+    expect(logged).toHaveBeenCalledWith(failure);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(reset).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries the segment when Next passes retry', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const reset = vi.fn();
+    const retry = vi.fn();
+    render(<ErrorPage error={new Error('read failed')} reset={reset} retry={retry} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(reset).not.toHaveBeenCalled();
+  });
+
+  it('does not import the site barrel, which is server only through the account link', async () => {
+    await expect(import('@/components/site')).rejects.toThrow(/Client Component/);
+    const source = readFileSync(path.resolve(__dirname, '../../app/error.tsx'), 'utf8');
+    expect(source).not.toMatch(/from '@\/components\/site'/);
   });
 });

@@ -16,7 +16,13 @@ const state = vi.hoisted(() => ({
   revalidated: [] as string[],
   inserts: [] as unknown[],
   insertError: null as { code: string; message: string } | null,
-  organization: null as { id: string; verified: boolean } | null,
+  organization: null as {
+    id: string;
+    verified: boolean;
+    irs_status: string;
+    admin_hidden: boolean;
+  } | null,
+  organizationSelects: [] as string[],
 }));
 
 vi.mock('next/cache', () => ({
@@ -60,7 +66,10 @@ function fakeClient() {
     from(table: string) {
       if (table === 'organizations') {
         const query = {
-          select: () => query,
+          select(columns: string) {
+            state.organizationSelects.push(columns);
+            return query;
+          },
           eq: () => query,
           maybeSingle: async () => ({ data: state.organization, error: null }),
         };
@@ -100,7 +109,8 @@ beforeEach(() => {
   state.revalidated = [];
   state.inserts = [];
   state.insertError = null;
-  state.organization = { id: ORG_ID, verified: true };
+  state.organization = { id: ORG_ID, verified: true, irs_status: 'active', admin_hidden: false };
+  state.organizationSelects = [];
 });
 
 describe('signOnAction', () => {
@@ -114,6 +124,7 @@ describe('signOnAction', () => {
       { position_id: POSITION.id, org_id: ORG_ID, signed_by: USER_ID },
     ]);
     expect(state.revalidated).toEqual(['/about/policy/fund-the-work', '/about', '/']);
+    expect(state.organizationSelects).toEqual(['id, verified, irs_status, admin_hidden']);
   });
 
   it('treats a second sign-on by the same organization as signed', async () => {
@@ -172,11 +183,29 @@ describe('signOnAction', () => {
       message: 'Claim your profile to sign on.',
     });
     state.profile = { ...state.profile, role: 'member', org_id: ORG_ID };
-    state.organization = { id: ORG_ID, verified: false };
+    state.organization = { id: ORG_ID, verified: false, irs_status: 'active', admin_hidden: false };
     expect(await signOnAction(SIGN_ON_IDLE, form('fund-the-work'))).toEqual({
       status: 'error',
       message: 'Only verified organizations can sign. Claim your profile to sign on.',
     });
     expect(state.inserts).toEqual([]);
+  });
+
+  it('refuses a verified organization whose profile is not public, so no hidden signature counts', async () => {
+    const message = "Your organization's profile is not public, so it cannot sign this position.";
+    const verified = { id: ORG_ID, verified: true, irs_status: 'active', admin_hidden: false };
+    for (const organization of [
+      { ...verified, admin_hidden: true },
+      { ...verified, irs_status: 'revoked' },
+      { ...verified, irs_status: 'unknown' },
+    ]) {
+      state.organization = organization;
+      expect(await signOnAction(SIGN_ON_IDLE, form('fund-the-work'))).toEqual({
+        status: 'error',
+        message,
+      });
+    }
+    expect(state.inserts).toEqual([]);
+    expect(state.revalidated).toEqual([]);
   });
 });

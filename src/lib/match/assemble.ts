@@ -1,6 +1,11 @@
 // Turn scored organizations into the results page (SPEC 6.6, result assembly, steps 1 to 6).
 
-import { DEFAULT_MATCH_SETTINGS, type MatchSettings, type OrgCandidate } from './types';
+import {
+  DEFAULT_MATCH_SETTINGS,
+  type Answers,
+  type MatchSettings,
+  type OrgCandidate,
+} from './types';
 
 export interface ScoredOrg {
   org: OrgCandidate;
@@ -28,24 +33,69 @@ export function isFeaturedCandidate(org: Readonly<OrgCandidate>): boolean {
   return org.featured_active || org.founding_partner;
 }
 
-/** Highest score first; ties by name, then id, so results are stable. */
-export function rankScored(scored: readonly ScoredOrg[]): ScoredOrg[] {
+const FNV_OFFSET_BASIS = 0x811c9dc5;
+const FNV_PRIME = 0x01000193;
+
+/** 32-bit FNV-1a over a string's UTF-16 code units, continuing from a given state. */
+function fnv1a(text: string, state: number = FNV_OFFSET_BASIS): number {
+  let hash = state >>> 0;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, FNV_PRIME) >>> 0;
+  }
+  return hash;
+}
+
+/**
+ * A fingerprint of a donor's answers, used as the tie-break seed: the same answers give the same
+ * seed whatever order their keys arrive in, and different answers almost always give another.
+ */
+export function answersSeed(answers: Readonly<Answers>): number {
+  const canonical = Object.keys(answers)
+    .sort()
+    .map((key) => `${key}=${answers[key]}`)
+    .join('&');
+  return fnv1a(canonical);
+}
+
+/** Where an organization falls among equal scores for one seed: a stable hash of its id. */
+export function tieBreakKey(orgId: string, seed: number): number {
+  return fnv1a(orgId, fnv1a(String(seed >>> 0)));
+}
+
+/**
+ * Highest score first. Equal scores put a verified organization first, then order by a hash of
+ * the organization id seeded with the donor's answers (answersSeed), then by id. So a tie never
+ * falls back to alphabetical order, which would favor the same names in every result, yet one set
+ * of answers always gives the same order. One entry per organization, its highest score.
+ */
+export function rankScored(scored: readonly ScoredOrg[], seed: number = 0): ScoredOrg[] {
   const best = new Map<string, ScoredOrg>();
   for (const entry of scored) {
     const seen = best.get(entry.org.id);
     if (!seen || entry.score > seen.score) best.set(entry.org.id, entry);
   }
+  const keys = new Map<string, number>();
+  for (const id of best.keys()) keys.set(id, tieBreakKey(id, seed));
   return [...best.values()].sort(
     (a, b) =>
-      b.score - a.score || a.org.name.localeCompare(b.org.name) || a.org.id.localeCompare(b.org.id),
+      b.score - a.score ||
+      Number(b.org.verified === true) - Number(a.org.verified === true) ||
+      (keys.get(a.org.id) ?? 0) - (keys.get(b.org.id) ?? 0) ||
+      (a.org.id < b.org.id ? -1 : a.org.id > b.org.id ? 1 : 0),
   );
 }
 
+/**
+ * Steps 1 to 6 of SPEC 6.6 result assembly. seed breaks ties between equal scores (rankScored);
+ * runMatch passes answersSeed(answers).
+ */
 export function assembleResults(
   scored: readonly ScoredOrg[],
   settings: Readonly<MatchSettings> = DEFAULT_MATCH_SETTINGS,
+  seed: number = 0,
 ): AssembledResults {
-  const ranked = rankScored(scored);
+  const ranked = rankScored(scored, seed);
   const resultsCount = Math.max(0, Math.floor(settings.results_count));
 
   // Step 5 first: at least one slot is always organic, so Featured gets at most results_count - 1.

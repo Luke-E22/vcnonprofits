@@ -84,6 +84,7 @@ describe('orgToCardProps', () => {
     mission: 'Founders stay in the county.',
     verified: true,
     featured: true,
+    updated_at: '2026-10-20T16:00:00Z',
   };
 
   it('maps a search row to OrgCard props with up to three cause labels', () => {
@@ -157,6 +158,17 @@ describe('newsToItemProps', () => {
     expect(props.source).toBe(site.name);
     expect(props.featured).toBe(true);
     expect(props.href).toBe('/news/a-member-story-2026-10-13');
+  });
+
+  it('never credits a member or RSS item to the coalition when its organization is missing', () => {
+    expect(newsToItemProps({ ...member, organization: null }).source).toBe('');
+    expect(
+      newsToItemProps({ ...member, source: 'rss', external: true, organization: null }).source,
+    ).toBe('');
+  });
+
+  it('names the coalition for a coalition announcement even when an organization is joined', () => {
+    expect(newsToItemProps({ ...member, source: 'coalition' }).source).toBe(site.name);
   });
 
   it('links an RSS item out to its source', () => {

@@ -1,7 +1,11 @@
 // The results page's counted copy and its source line (SPEC 5.3; BRAND.md: every number names its
 // source). Pure, so the page and its tests share them.
 
+import { taxPeriodLabel } from '@/app/directory/[slug]/profile';
 import { BMF_SOURCE_NAME } from '@/lib/irs/summary';
+
+/** The name the profile page's revenue line gives ProPublica (src/app/directory/[slug]/profile.ts). */
+const PROPUBLICA_SOURCE_NAME = 'ProPublica Nonprofit Explorer';
 
 const NUMBER_WORDS = [
   'zero',
@@ -42,11 +46,60 @@ export function moreMatchesLabel(count: number): string {
   return count === 1 ? `See ${word} more match` : `See ${word} more matches`;
 }
 
+/** "A", "A and B" or "A, B, and C". */
+function listOf(items: readonly string[]): string {
+  return new Intl.ListFormat('en', { style: 'long', type: 'conjunction' }).format(items);
+}
+
+/** What the source caption needs to know about one card. */
+export interface CaptionCard {
+  name: string;
+  revenue_source: string | null;
+  /**
+   * The ProPublica return's tax period (YYYYMM). Optional because MatchResultOrganization does not
+   * carry it yet; once the data layer selects it, the line dates the return as the profile does.
+   */
+  revenue_tax_period?: string | null;
+}
+
+/** "ProPublica Nonprofit Explorer, return for the tax period ending June 2024." or undated. */
+function proPublicaSource(period: string | null, returns: number): string {
+  if (!period) return `${PROPUBLICA_SOURCE_NAME}.`;
+  const noun = returns === 1 ? 'return' : 'returns';
+  return `${PROPUBLICA_SOURCE_NAME}, ${noun} for the tax period ending ${period}.`;
+}
+
 /**
  * The caption under the cards, whose revenue bands, cities and cause areas come from the IRS file:
  * the same line the Directory shows under the same cards, dated by the month the seed recorded
  * (stats.as_of). Without that month the line names the file alone rather than guess a date.
+ *
+ * When ProPublica enrichment replaced a card's IRS revenue with a newer return (revenue_source
+ * 'propublica'), the line adds the ProPublica source the profile page gives, dated by the return's
+ * tax period when the card carries one. It reads as on the profile when every card in the list is
+ * enriched from the same period, and otherwise names the organizations for each period, so no
+ * card's revenue is credited to the wrong source or date.
  */
-export function resultsSourceCaption(asOf: string | null | undefined): string {
-  return asOf ? `Source: ${BMF_SOURCE_NAME}, ${asOf}.` : `Source: ${BMF_SOURCE_NAME}.`;
+export function resultsSourceCaption(
+  asOf: string | null | undefined,
+  cards: readonly CaptionCard[] = [],
+): string {
+  const base = asOf ? `Source: ${BMF_SOURCE_NAME}, ${asOf}.` : `Source: ${BMF_SOURCE_NAME}.`;
+  const enriched = cards.filter((card) => card.revenue_source === 'propublica');
+  if (enriched.length === 0) return base;
+  // The enriched cards by the month their return closed, in card order; null is undated.
+  const byPeriod = new Map<string | null, string[]>();
+  for (const card of enriched) {
+    const period = taxPeriodLabel(card.revenue_tax_period);
+    byPeriod.set(period, [...(byPeriod.get(period) ?? []), card.name]);
+  }
+  const groups = [...byPeriod];
+  const [only] = groups;
+  if (enriched.length === cards.length && groups.length === 1 && only) {
+    return `${base} Revenue: ${proPublicaSource(only[0], only[1].length)}`;
+  }
+  const lines = groups.map(
+    ([period, names]) => `Revenue for ${listOf(names)}: ${proPublicaSource(period, names.length)}`,
+  );
+  return `${base} ${lines.join(' ')}`;
 }

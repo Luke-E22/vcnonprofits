@@ -89,17 +89,27 @@ describe('saveFeed', () => {
     expect(supabase.find('rss_feeds', 'insert')).toBeUndefined();
   });
 
-  it('only clears the failure streak when the same address is saved again', async () => {
+  it('starts the same address over too, keeping its ETag, so a paused feed resumes', async () => {
     const supabase = setup({
       responses: {
         'rss_feeds.select': { data: [{ id: FEED_ID, url: 'https://foodshare.example.org/feed' }] },
       },
     });
-    await saveFeed(IDLE_STATE, formDataOf({ url: 'https://foodshare.example.org/feed' }));
-    expect(supabase.find('rss_feeds', 'update')?.values).toEqual({
+    const state = await saveFeed(
+      IDLE_STATE,
+      formDataOf({ url: 'https://foodshare.example.org/feed' }),
+    );
+    expect(state.status).toBe('success');
+    const update = supabase.find('rss_feeds', 'update');
+    expect(update?.values).toEqual({
       error_count: 0,
       last_status: null,
+      last_fetched_at: null,
     });
+    expect(update?.filters).toEqual([
+      ['eq', 'id', FEED_ID],
+      ['eq', 'org_id', ORG_ID],
+    ]);
   });
 
   it('promises the hourly check only when the import will take the feed', async () => {
@@ -116,6 +126,7 @@ describe('saveFeed', () => {
     });
     expect((await saveFeed(IDLE_STATE, url)).message).toBe(FEED_SAVED_MESSAGE);
     expect(running.find('memberships', 'select')?.filters).toEqual([['eq', 'org_id', ORG_ID]]);
+    expect(running.find('organizations', 'select')?.columns).toBe('irs_status, admin_hidden');
     expect(running.find('organizations', 'select')?.filters).toEqual([['eq', 'id', ORG_ID]]);
 
     setup({
@@ -134,6 +145,17 @@ describe('saveFeed', () => {
         'rss_feeds.select': { data: [] },
         'memberships.select': active,
         'organizations.select': { data: { irs_status: 'revoked' } },
+      },
+    });
+    expect((await saveFeed(IDLE_STATE, url)).message).toBe(
+      'Your feed is saved. Imports are paused while your profile is hidden from the Directory.',
+    );
+
+    setup({
+      responses: {
+        'rss_feeds.select': { data: [] },
+        'memberships.select': active,
+        'organizations.select': { data: { irs_status: 'active', admin_hidden: true } },
       },
     });
     expect((await saveFeed(IDLE_STATE, url)).message).toBe(
@@ -239,7 +261,9 @@ describe('resumeFeed', () => {
 describe('removeFeed', () => {
   it("deletes the profile org's feed only", async () => {
     const supabase = setup();
-    await removeFeed();
+    const state = await removeFeed();
     expect(supabase.find('rss_feeds', 'delete')?.filters).toEqual([['eq', 'org_id', ORG_ID]]);
+    // Whether imported stories are on News depends on the profile, so the message does not say.
+    expect(state.message).toBe('Your feed is removed. Stories it already imported are kept.');
   });
 });

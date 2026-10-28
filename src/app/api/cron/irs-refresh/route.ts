@@ -1,32 +1,23 @@
 // Monthly IRS refresh (SPEC 3, 7.4): Vercel Cron calls this with the CRON_SECRET bearer header,
 // the handler re-pulls the EO BMF California file, upserts the county's organizations, marks the
 // ones that left the file unknown, emails the member of every claimed profile that was hidden
-// (SPEC 12) and returns the counts. The run streams a 35 MB file and writes a few thousand rows
-// in batches, so it is allowed the five minutes below. A failed or refused run is recorded in
-// import_logs by runImport before the 500 goes back.
+// (SPEC 12, through notifyHiddenProfile in src/lib/irs/notify.ts) and returns the counts. The run
+// streams a 35 MB file and writes a few thousand rows in batches, so it is allowed the five minutes
+// below. A failed or refused run is recorded in import_logs by runImport before the 500 goes back.
+// The refresh never writes admin_hidden or merged_into, so an admin hide or merge outlives it.
 
 import os from 'node:os';
 import path from 'node:path';
 
 import { cronUnauthorized, isCronAuthorized } from '@/lib/cron/auth';
-import { organizationRevoked, sendEmail } from '@/lib/email';
-import { runImport, SupabaseImportStore, type HiddenOrganization } from '@/lib/irs/run-import';
+import { notifyHiddenProfile } from '@/lib/irs/notify';
+import { runImport, SupabaseImportStore } from '@/lib/irs/run-import';
 import { createAdminClient } from '@/lib/supabase/admin';
 
 export const maxDuration = 300;
 
 /** The only writable place on Vercel; the file is downloaded fresh on every run. */
 const CACHE_DIR = path.join(os.tmpdir(), 'vcn-irs');
-
-/** The SPEC 12 notice: the profile is hidden, nothing is deleted, the claim stays theirs. */
-export async function notifyHiddenProfile(organization: HiddenOrganization): Promise<boolean> {
-  if (!organization.email) return false;
-  const result = await sendEmail({
-    to: organization.email,
-    ...organizationRevoked({ orgName: organization.name }),
-  });
-  return 'sent' in result && result.sent;
-}
 
 export async function GET(request: Request) {
   if (!isCronAuthorized(request)) return cronUnauthorized();

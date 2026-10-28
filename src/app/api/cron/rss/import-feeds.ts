@@ -4,11 +4,14 @@
 // it never stops the run. Only an error reading the feed list is thrown, for the route to report.
 //
 // Who is fetched: feeds of organizations whose membership is in good standing (SPEC 9: when a
-// membership lapses its items stay visible and new imports stop) and whose profile is public
-// (irs_status active, SPEC 7.3 and 12: a revoked or unknown profile is hidden, so nothing new is
-// imported for it), minus feeds paused after ten failures in a row. Oldest last_fetched_at first, never-fetched feeds before all others, at most
-// FEEDS_PER_RUN a run, and no new feed is started once RUN_TIME_BUDGET_MS has passed, so a run of
-// slow feeds ends inside the route's five minutes and the rest go first next hour.
+// membership lapses its items stay visible and new imports stop) and whose profile is public: the
+// IRS lists it as active (SPEC 7.3 and 12: a revoked or unknown profile is hidden) and no admin has
+// hidden it or merged it into another (admin_hidden, SPEC 5.12), the rule the public organizations
+// policy applies. Nothing new is imported for a hidden profile, since none of it could be shown.
+// Feeds paused after ten failures in a row are left out too. Oldest last_fetched_at first,
+// never-fetched feeds before all others, at most FEEDS_PER_RUN a run, and no new feed is started
+// once RUN_TIME_BUDGET_MS has passed, so a run of slow feeds ends inside the route's five minutes
+// and the rest go first next hour.
 
 import 'server-only';
 
@@ -36,17 +39,21 @@ export const FEEDS_PER_RUN = 60;
 export const RUN_TIME_BUDGET_MS = 240_000;
 /** Organization ids per memberships query, so the request URL stays short. */
 const MEMBERSHIP_ID_CHUNK = 100;
+/** The unique constraint an imported row is checked against (news_items_org_rss_guid_key). */
+export const RSS_CONFLICT_COLUMNS = 'org_id,rss_guid';
 /** last_status values a successful run writes (planImport and planNotModified). */
 const SUCCESS_STATUSES = new Set(['ok', 'not-modified']);
 
 const FEED_SELECT =
-  'id, org_id, url, last_fetched_at, last_status, etag, error_count, organizations(name, cause_areas, claimed_by, irs_status)';
+  'id, org_id, url, last_fetched_at, last_status, etag, error_count, organizations(name, cause_areas, claimed_by, irs_status, admin_hidden)';
 
 export interface FeedOrganization {
   name: string;
   cause_areas: string[];
   claimed_by: string | null;
   irs_status: string | null;
+  /** True when an admin hid the organization or merged it into another. */
+  admin_hidden: boolean;
 }
 
 /** An rss_feeds row with the organization it imports for. */
@@ -67,7 +74,7 @@ export interface RssCronCounts {
   paused: number;
   /**
    * Feeds not fetched: paused earlier, the organization is not in good standing, or its profile is
-   * hidden because its IRS status is not active.
+   * hidden because its IRS status is not active or an admin hid or merged it.
    */
   skipped: number;
   /** Feeds left for the next run by the per-run cap or the time budget. */
@@ -111,6 +118,8 @@ function toFeedOrganization(value: unknown): FeedOrganization | null {
       : [],
     claimed_by: text(candidate.claimed_by),
     irs_status: text(candidate.irs_status),
+    // Not null in the schema; anything but false is read as hidden, so a malformed row is skipped.
+    admin_hidden: candidate.admin_hidden !== false,
   };
 }
 
@@ -171,9 +180,15 @@ export function ifModifiedSince(
   return httpDate(feed.last_fetched_at);
 }
 
-/** True when the organization's profile is public, the only case a feed is imported for. */
+/**
+ * True when the organization's profile is public, the only case a feed is imported for: active
+ * with the IRS and not hidden or merged away by an admin (organizations_public_select).
+ */
 export function hasPublicProfile(feed: Pick<MemberFeed, 'organization'>): boolean {
-  return feed.organization?.irs_status === 'active';
+  const organization = feed.organization;
+  return (
+    organization !== null && organization.irs_status === 'active' && !organization.admin_hidden
+  );
 }
 
 /**
@@ -197,13 +212,6 @@ function errorMessage(error: unknown): string {
   if (isRow(error) && typeof error.message === 'string') return error.message;
   return String(error);
 }
-
-function errorCode(error: unknown): string | null {
-  return isRow(error) && typeof error.code === 'string' ? error.code : null;
-}
-
-/** Postgres: a unique violation. */
-const UNIQUE_VIOLATION = '23505';
 
 class RssStore {
   constructor(private readonly admin: AdminSupabaseClient) {}
@@ -251,35 +259,27 @@ class RssStore {
   }
 
   /**
-   * Insert imported rows, ignoring any the database already holds. The rows were already checked
-   * against the stored rss_guid values, so one multi-row insert normally goes through. If another
-   * run stored one of them in between, the unique index on (org_id, rss_guid) refuses the whole
-   * statement (23505); then the rows go in one at a time and a unique violation counts as already
-   * imported. A plain insert rather than an upsert, because that index is partial (where rss_guid is
-   * not null) and PostgREST's on_conflict cannot name a partial index: Postgres would refuse every
-   * upsert with 42P10.
+   * Store imported rows in one statement, skipping any the database already holds, and return how
+   * many were new. The rows were checked against the stored rss_guid values first, so a skip only
+   * happens when another run stored the same item in between. news_items_org_rss_guid_key is a real
+   * unique constraint on (org_id, rss_guid) since the 20261028000100 migration, so PostgREST's
+   * on_conflict can name it: the statement is insert ... on conflict (org_id, rss_guid) do nothing
+   * returning id, and only the rows it inserted come back.
+   *
+   * There is no row by row fallback. The other checks a row could fail cannot be met by an item a
+   * feed sends: the parser keeps http and https links only (news_items_url_check), and an imported
+   * slug ends with a hash of the organization and the dedupe key, so two rows share a slug only when
+   * they share (org_id, rss_guid), which the conflict clause already skips. Any other error is a
+   * real failure, reported for the feed and retried next hour with the same conditional headers.
    */
   async insertItems(rows: readonly ImportRow[]): Promise<number> {
     if (rows.length === 0) return 0;
     const { data, error } = await this.admin
       .from('news_items')
-      .insert([...rows])
+      .upsert([...rows], { onConflict: RSS_CONFLICT_COLUMNS, ignoreDuplicates: true })
       .select('id');
-    if (!error) return (data ?? []).length;
-    if (errorCode(error) !== UNIQUE_VIOLATION) {
-      throw new Error(`Could not insert imported items: ${error.message}`);
-    }
-    let inserted = 0;
-    for (const row of rows) {
-      const single = await this.admin.from('news_items').insert(row).select('id');
-      if (!single.error) {
-        inserted += (single.data ?? []).length;
-        continue;
-      }
-      if (errorCode(single.error) === UNIQUE_VIOLATION) continue;
-      throw new Error(`Could not insert imported items: ${single.error.message}`);
-    }
-    return inserted;
+    if (error) throw new Error(`Could not insert imported items: ${error.message}`);
+    return (data ?? []).length;
   }
 
   async updateFeed(feedId: string, update: FeedUpdate): Promise<void> {

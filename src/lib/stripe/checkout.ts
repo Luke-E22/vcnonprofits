@@ -17,7 +17,7 @@ import { canStartNewSubscription, featuredCausesFull } from './featured';
 import { getPriceIds, type StripePriceEnv } from './price-ids';
 import { createSupabaseMembershipStore } from './store';
 import { FEATURED, TIERS, isPaidTier, type PaidTier } from './tiers';
-import type { MembershipStore } from './webhook';
+import type { MembershipStore, OrganizationFlags } from './webhook';
 
 export type StripeSetupErrorCode =
   | 'stripe_not_configured'
@@ -25,6 +25,7 @@ export type StripeSetupErrorCode =
   | 'invalid_tier'
   | 'membership_exists'
   | 'membership_not_active'
+  | 'already_featured'
   | 'featured_cap_reached'
   | 'payment_failed'
   | 'no_customer';
@@ -111,9 +112,13 @@ function requireFeaturedPrice(env: StripePriceEnv): string {
  * reading countFeaturedByCause applies when it counts a Featured organization under each of its
  * causes. No cap, no check.
  */
-async function assertFeaturedAvailable(orgId: string, store: CheckoutStore | null): Promise<void> {
+async function assertFeaturedAvailable(
+  orgId: string,
+  store: CheckoutStore | null,
+  knownFlags?: OrganizationFlags | null,
+): Promise<void> {
   if (!store) return;
-  const flags = await store.getOrganizationFlags(orgId);
+  const flags = knownFlags === undefined ? await store.getOrganizationFlags(orgId) : knownFlags;
   const full = await featuredCausesFull(flags?.cause_areas ?? [], store);
   if (full.length > 0) {
     throw new StripeSetupError(
@@ -121,6 +126,20 @@ async function assertFeaturedAvailable(orgId: string, store: CheckoutStore | nul
       `Featured placement is full for ${full.join(', ')}. Join the waitlist instead.`,
     );
   }
+}
+
+/**
+ * A founding partner or an organization with an admin Featured comp is Featured already, and
+ * Stripe knows nothing about either, so selling it the add-on would charge for something it has.
+ */
+function assertNotFeaturedAlready(flags: OrganizationFlags | null | undefined): void {
+  if (!flags?.founding_partner && !flags?.featured_comped) return;
+  throw new StripeSetupError(
+    'already_featured',
+    flags.founding_partner
+      ? 'Founding partners are Featured already, so there is nothing to buy.'
+      : 'This organization is Featured already through the coalition, so there is nothing to buy.',
+  );
 }
 
 /** Stripe fills {CHECKOUT_SESSION_ID} on redirect, so the success page can read the session. */
@@ -145,8 +164,9 @@ export type CheckoutSessionResult = { sessionId: string; url: string | null };
 /**
  * A Checkout Session in subscription mode for a tier, with the Featured add-on as a second line
  * item when asked for. Refused with membership_exists while the organization holds a live
- * subscription (active, trialing or past_due) or a comped membership. Tax collection is off until
- * the CPA says otherwise (SPEC 8.2 [CONFIRM]).
+ * subscription (active, trialing or past_due) or a comped membership. With Featured asked for, an
+ * organization that is Featured already (founding partner or admin comp) is refused with
+ * already_featured. Tax collection is off until the CPA says otherwise (SPEC 8.2 [CONFIRM]).
  */
 export async function createMembershipCheckout(
   input: MembershipCheckoutInput,
@@ -188,7 +208,11 @@ export async function createMembershipCheckout(
   ];
   if (input.featured) {
     const featuredPrice = requireFeaturedPrice(env);
-    await assertFeaturedAvailable(input.orgId, store);
+    // An organization with an admin Featured comp and no membership reaches this point, since
+    // nothing above refuses it; it may buy a plan, but not the add-on.
+    const flags = store ? await store.getOrganizationFlags(input.orgId) : null;
+    assertNotFeaturedAlready(flags);
+    await assertFeaturedAvailable(input.orgId, store, flags);
     lineItems.push({ price: featuredPrice, quantity: 1 });
   }
 
@@ -249,6 +273,10 @@ function isPaymentFailure(error: unknown): boolean {
  * cannot be paid: Featured is never on before it is paid for, and a decline comes back as
  * payment_failed with nothing changed. There is no Stripe confirmation screen on this path, so the
  * dashboard must show the Featured price (getDisplayPrices) and ask before calling this.
+ *
+ * A founding partner or an organization with an admin Featured comp is Featured already, and
+ * Stripe knows nothing about either, so it is refused with already_featured before anything is
+ * read from Stripe or charged.
  */
 export async function addFeaturedToMembership(
   { orgId }: FeaturedAddonInput,
@@ -264,6 +292,8 @@ export async function addFeaturedToMembership(
       'Supabase is not configured, so the membership cannot be read.',
     );
   }
+  const flags = await store.getOrganizationFlags(orgId);
+  assertNotFeaturedAlready(flags);
   const membership = await store.getByOrgId(orgId);
   const active = membership?.status === 'active' || membership?.status === 'trialing';
   if (!membership?.stripe_subscription_id || !active) {
@@ -279,7 +309,7 @@ export async function addFeaturedToMembership(
     return { subscriptionId: subscription.id, subscriptionItemId: existingItem.id, added: false };
   }
 
-  await assertFeaturedAvailable(orgId, store);
+  await assertFeaturedAvailable(orgId, store, flags);
   let item: Stripe.SubscriptionItem;
   try {
     item = await stripe.subscriptionItems.create({

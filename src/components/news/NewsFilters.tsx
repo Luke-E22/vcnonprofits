@@ -13,12 +13,8 @@ import { CITY_OPTIONS } from '@/data/cities';
 
 import { newsHref, parseNewsCity, type NewsFilters as NewsFilterState } from './filters';
 
-// Layout only; the Tags keep the design system look. Each chip button gets an invisible extension
-// above and below so its touch target is 44px tall (BRAND.md Accessibility), as the Directory's
-// filters do; the row gap keeps the extensions of two rows of chips from overlapping.
-const HIT_AREA =
-  '[&_button]:relative [&_button]:before:absolute [&_button]:before:inset-x-0 [&_button]:before:top-[calc((100%-44px)/2)] [&_button]:before:bottom-[calc((100%-44px)/2)]';
-const CHIPS = `flex list-none flex-wrap gap-x-space-2 gap-y-space-5 py-space-2 ${HIT_AREA}`;
+// The chips sit on the shared vcn-chips row from ui.css, which gives every filter chip its 44px
+// touch target (BRAND.md Accessibility) and spaces the rows so two rows of targets never overlap.
 const GROUP_LABEL = 't-label text-ink-muted';
 
 export interface NewsFiltersProps {
@@ -46,7 +42,7 @@ export function NewsFilters({ filters }: NewsFiltersProps) {
         <p id="news-filter-category" className={GROUP_LABEL}>
           Category
         </p>
-        <ul className={CHIPS}>
+        <ul className="vcn-chips">
           {NEWS_CATEGORIES.map((category) => {
             const pressed = filters.category === category;
             return (
@@ -78,7 +74,7 @@ export function NewsFilters({ filters }: NewsFiltersProps) {
           <p id="news-filter-source" className={GROUP_LABEL}>
             Source
           </p>
-          <div className={`py-space-2 ${HIT_AREA}`}>
+          <div className="vcn-chips">
             <Tag
               tone={filters.coalitionOnly ? 'pacific' : 'neutral'}
               pressed={filters.coalitionOnly}

@@ -1,6 +1,6 @@
 // The seven design system components, ported from design/components. Import from "@/components/ui".
 export { Button } from './Button';
-export type { ButtonProps } from './Button';
+export type { ButtonActionProps, ButtonLinkProps, ButtonProps } from './Button';
 export { Tag } from './Tag';
 export type { TagProps } from './Tag';
 export { SearchField } from './SearchField';

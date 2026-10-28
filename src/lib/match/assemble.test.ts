@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { assembleResults, isFeaturedCandidate, rankScored, type ScoredOrg } from './assemble';
-import { DEFAULT_MATCH_SETTINGS, type MatchSettings } from './types';
-import { makeOrg } from './test-helpers';
+import {
+  answersSeed,
+  assembleResults,
+  isFeaturedCandidate,
+  rankScored,
+  tieBreakKey,
+  type ScoredOrg,
+} from './assemble';
+import { runMatch } from './index';
+import { DEFAULT_MATCH_SETTINGS, type Answers, type MatchSettings } from './types';
+import { makeOrg, vector } from './test-helpers';
 
 function pool(
   entries: Array<{
@@ -9,6 +17,7 @@ function pool(
     score: number;
     featured?: boolean;
     founding?: boolean;
+    verified?: boolean;
     id?: string;
   }>,
 ): ScoredOrg[] {
@@ -18,6 +27,7 @@ function pool(
       name: e.name,
       featured_active: e.featured ?? false,
       founding_partner: e.founding ?? false,
+      verified: e.verified ?? false,
     }),
     score: e.score,
   }));
@@ -25,18 +35,106 @@ function pool(
 
 const SETTINGS: MatchSettings = { ...DEFAULT_MATCH_SETTINGS };
 
+const ALPHABET = ['Alpha', 'Beta', 'Delta', 'Echo', 'Foxtrot', 'Golf', 'Hotel', 'India'];
+
 describe('rankScored', () => {
-  it('sorts by score descending, then name, and keeps one entry per org', () => {
+  it('sorts by score descending and keeps one entry per org, at its highest score', () => {
     const ranked = rankScored(
       pool([
         { name: 'Beta', score: 0.5 },
-        { name: 'Alpha', score: 0.5 },
+        { name: 'Alpha', score: 0.6 },
         { name: 'Gamma', score: 0.9 },
         { name: 'Gamma', score: 0.7 },
       ]),
     );
     expect(ranked.map((r) => r.org.name)).toEqual(['Gamma', 'Alpha', 'Beta']);
     expect(ranked[0].score).toBe(0.9);
+  });
+
+  it('puts a verified organization first among equal scores, never above a higher score', () => {
+    for (let seed = 0; seed < 20; seed++) {
+      const ranked = rankScored(
+        pool([
+          { name: 'Alpha', score: 0.5 },
+          { name: 'Zulu', score: 0.5, verified: true },
+          { name: 'Beta', score: 0.5 },
+          { name: 'Top', score: 0.8 },
+        ]),
+        seed,
+      );
+      expect(ranked.map((r) => r.org.name).slice(0, 2)).toEqual(['Top', 'Zulu']);
+    }
+  });
+
+  it('does not order equal scores by name: the seed decides, and the same seed repeats', () => {
+    const tied = pool(ALPHABET.map((name) => ({ name, score: 0.5 })));
+    const orders = new Set<string>();
+    for (let seed = 0; seed < 20; seed++) {
+      const order = rankScored(tied, seed).map((r) => r.org.name);
+      expect(rankScored([...tied].reverse(), seed).map((r) => r.org.name)).toEqual(order);
+      orders.add(order.join(','));
+    }
+    expect(orders.has(ALPHABET.join(','))).toBe(false);
+    expect(orders.size).toBeGreaterThan(1);
+
+    // Two organizations: across seeds each comes first some of the time.
+    const pair = pool([
+      { name: 'Alpha', score: 0.5 },
+      { name: 'Beta', score: 0.5 },
+    ]);
+    const firsts = new Set(
+      Array.from({ length: 20 }, (_, seed) => rankScored(pair, seed)[0].org.name),
+    );
+    expect(firsts).toEqual(new Set(['Alpha', 'Beta']));
+  });
+
+  it('answersSeed is the same for the same answers in any key order, and differs otherwise', () => {
+    const a: Answers = { q1: 'across_county', q3: 'culture', q6: 'money' };
+    expect(answersSeed(a)).toBe(answersSeed({ q6: 'money', q3: 'culture', q1: 'across_county' }));
+    expect(answersSeed(a)).not.toBe(answersSeed({ ...a, q6: 'time' }));
+    expect(answersSeed({})).toBe(answersSeed({}));
+    expect(tieBreakKey('org-1', 7)).toBe(tieBreakKey('org-1', 7));
+    expect(tieBreakKey('org-1', 7)).not.toBe(tieBreakKey('org-1', 8));
+  });
+});
+
+describe('runMatch tie-break', () => {
+  // Every organization has the same vector and settings, so every score is equal and only the
+  // tie-break orders them.
+  const candidates = ALPHABET.map((name) =>
+    makeOrg({
+      id: `tied-${name.toLowerCase()}`,
+      name,
+      countywide: true,
+      vector: vector({ 'cause.arts_culture': 1, 'giving.money': 1, 'horizon.build': 1 }),
+    }),
+  );
+  const answers: Answers[] = [
+    { q1: 'across_county', q3: 'culture', q4: 'whole_community', q6: 'money' },
+    { q1: 'across_county', q3: 'culture', q4: 'children_teens', q6: 'money' },
+    { q1: 'not_sure', q3: 'culture', q4: 'whole_community', q6: 'events' },
+    { q1: 'greatest_need', q3: 'culture', q4: 'whole_community', q6: 'both' },
+    { q1: 'across_county', q3: 'opportunity', q4: 'adults_families', q7: 'no_preference' },
+  ];
+
+  it('gives two organizations with equal scores an order that is not by name', () => {
+    const orders = answers.map((set) => {
+      const run = runMatch(set, candidates);
+      const all = [...run.results, ...run.more];
+      expect(new Set(all.map((r) => r.score)).size).toBe(1);
+      return all.map((r) => r.org.name);
+    });
+    for (const order of orders) expect(order).not.toEqual([...order].sort());
+    expect(new Set(orders.map((order) => order.join(','))).size).toBeGreaterThan(1);
+  });
+
+  it('gives the same answers the same order twice', () => {
+    for (const set of answers) {
+      const first = runMatch(set, candidates);
+      const second = runMatch({ ...set }, [...candidates].reverse());
+      expect(second.resultOrgIds).toEqual(first.resultOrgIds);
+      expect(second.more.map((r) => r.org.id)).toEqual(first.more.map((r) => r.org.id));
+    }
   });
 });
 

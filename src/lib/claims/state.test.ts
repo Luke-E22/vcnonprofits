@@ -4,6 +4,7 @@ import { DISPUTE_NOTE } from './validate';
 import {
   claimPageState,
   domainPath,
+  isHiddenFromClaims,
   type ClaimOrganization,
   type ClaimViewer,
   type ViewerClaim,
@@ -151,5 +152,14 @@ describe('domainPath', () => {
       available: false,
       reason: 'no_email',
     });
+  });
+});
+
+describe('isHiddenFromClaims', () => {
+  it('closes claims only on a profile an admin hid or merged', () => {
+    expect(isHiddenFromClaims({ ...ORG, admin_hidden: true })).toBe(true);
+    expect(isHiddenFromClaims({ ...ORG, admin_hidden: false })).toBe(false);
+    // A read that leaves the column out has already dropped hidden rows.
+    expect(isHiddenFromClaims(ORG)).toBe(false);
   });
 });

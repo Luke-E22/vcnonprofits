@@ -53,6 +53,31 @@ function triggerFunctionNames(sql: string): string[] {
 }
 
 /**
+ * The last definition of a function across the migrations, from its create statement to the end
+ * of its dollar-quoted body: what the database runs after every file is applied.
+ */
+function lastFunctionDefinition(sql: string, fn: string): string {
+  const matches = [
+    ...sql.matchAll(new RegExp(`create (?:or replace )?function public\\.${fn}\\(`, 'g')),
+  ];
+  expect(matches.length, `create function public.${fn}`).toBeGreaterThan(0);
+  const start = matches[matches.length - 1].index ?? 0;
+  const bodyStart = sql.indexOf('as $$', start);
+  const end = sql.indexOf('$$;', bodyStart + 'as $$'.length);
+  expect(end, `end of public.${fn}`).toBeGreaterThan(start);
+  return sql.slice(start, end + 3);
+}
+
+/** One create policy statement, from its name to the closing semicolon. */
+function policyDefinition(sql: string, policy: string, table: string): string {
+  const match = sql.match(
+    new RegExp(`create policy ${policy} on public\\.${table}\\b[\\s\\S]*?;\\n`),
+  );
+  expect(match, `create policy ${policy}`).not.toBeNull();
+  return match?.[0] ?? '';
+}
+
+/**
  * Tables whose only job is to join two others. None today: sign_ons keeps created_at and
  * updated_at like every other table, so this list is empty on purpose and exists to make the
  * exception explicit if one is ever added.
@@ -60,7 +85,7 @@ function triggerFunctionNames(sql: string): string[] {
 const PURE_JOIN_TABLES = new Set<string>([]);
 
 describe('migration files', () => {
-  it('are the seven expected files in order', () => {
+  it('are the eight expected files in order', () => {
     expect(migrationFiles).toEqual([
       '20261027000100_extensions.sql',
       '20261027000200_tables.sql',
@@ -69,7 +94,25 @@ describe('migration files', () => {
       '20261027000500_storage.sql',
       '20261027000600_revenue_source.sql',
       '20261027000700_verified_at.sql',
+      '20261028000100_integration.sql',
     ]);
+  });
+
+  it('recreate a policy only after dropping it, so every name is defined once at the end', () => {
+    const live = new Set<string>();
+    for (const { name, sql } of migrations) {
+      for (const match of sql.matchAll(/(create|drop) policy (\w+) on (public|storage)\.(\w+)/g)) {
+        const key = `${match[3]}.${match[4]}.${match[2]}`;
+        if (match[1] === 'drop') {
+          expect(live.has(key), `${name} drops ${key}, which exists`).toBe(true);
+          live.delete(key);
+        } else {
+          expect(live.has(key), `${name} creates ${key} once`).toBe(false);
+          live.add(key);
+        }
+      }
+    }
+    expect(live.size).toBeGreaterThan(30);
   });
 
   it('add organizations.verified_at and one open claim per person per organization (SPEC 5.5, 5.10)', () => {
@@ -239,7 +282,10 @@ describe('migration files', () => {
   });
 
   it('declare the unique keys SPEC names', () => {
+    // The 0200 partial index on (org_id, rss_guid) is replaced by a real constraint in the
+    // integration migration; see the rss_guid test below.
     expect(allSql).toMatch(/using btree \(org_id, rss_guid\) where rss_guid is not null/);
+    expect(allSql).toMatch(/drop index public\.news_items_org_rss_guid_key;/);
     expect(allSql).toMatch(
       /sign_ons_position_org_key on public\.sign_ons using btree \(position_id, org_id\)/,
     );
@@ -457,7 +503,204 @@ describe('migration files', () => {
   });
 });
 
+describe('20261028000100_integration.sql', () => {
+  const integration = migrations[7].sql;
+  /** The file without its comments, for assertions about what it runs. */
+  const statements = integration.replace(/--.*$/gm, '');
+
+  it('adds admin_hidden, merged_into, moderated and shown_count with their defaults', () => {
+    expect(integration).toMatch(
+      /alter table public\.organizations\s+add column admin_hidden boolean not null default false,\s+add column merged_into uuid references public\.organizations \(id\) on delete set null;/,
+    );
+    expect(integration).toMatch(
+      /add constraint organizations_merged_into_not_self check \(merged_into is null or merged_into <> id\);/,
+    );
+    expect(integration).toMatch(
+      /alter table public\.news_items\s+add column moderated boolean not null default false;/,
+    );
+    expect(integration).toMatch(
+      /alter table public\.quiz_results\s+add column shown_count int,\s+add constraint quiz_results_shown_count_check check \(shown_count is null or shown_count >= 0\);/,
+    );
+    for (const column of ['admin_hidden', 'merged_into']) {
+      expect(integration).toMatch(
+        new RegExp(`comment on column public\\.organizations\\.${column} is`),
+      );
+    }
+    expect(integration).toMatch(/comment on column public\.news_items\.moderated is/);
+    // A hide or a merge never rewrites the IRS's word on the exemption.
+    expect(statements).not.toMatch(/set irs_status/);
+    expect(statements).not.toMatch(/update public\.organizations/);
+  });
+
+  it('turns the rss_guid partial index into a real unique constraint PostgREST can upsert on', () => {
+    expect(integration).toMatch(
+      /drop index public\.news_items_org_rss_guid_key;\s+alter table public\.news_items\s+add constraint news_items_org_rss_guid_key unique \(org_id, rss_guid\);/,
+    );
+    const statement = integration.match(/add constraint news_items_org_rss_guid_key[^;]*;/)?.[0];
+    expect(statement).toBeDefined();
+    expect(statement).not.toMatch(/\bwhere\b/);
+    // Nothing recreates the partial index after the constraint.
+    expect(integration).not.toMatch(/create unique index news_items_org_rss_guid_key/);
+  });
+
+  it('keeps one Featured waitlist row per organization, cause area and email in any case', () => {
+    expect(integration).toMatch(
+      /create unique index featured_waitlist_org_cause_email_key on public\.featured_waitlist\s+using btree \(org_id, cause_area, lower\(email\)\);/,
+    );
+    // Earlier duplicates are folded into the oldest row before the index is built.
+    const dedupe = integration.indexOf('delete from public.featured_waitlist');
+    expect(dedupe).toBeGreaterThan(0);
+    expect(dedupe).toBeLessThan(integration.indexOf('featured_waitlist_org_cause_email_key'));
+    expect(integration).toMatch(
+      /partition by org_id, cause_area, lower\(email\)\s+order by created_at, id/,
+    );
+  });
+
+  it('lets only an admin or the service role change the three admin-only columns', () => {
+    const orgGuard = lastFunctionDefinition(allSql, 'organizations_guard_admin_columns');
+    expect(orgGuard).toMatch(/returns trigger/);
+    expect(orgGuard).toMatch(/set search_path = public/);
+    expect(orgGuard).toMatch(/if auth\.uid\(\) is null or public\.is_admin\(\) then\s+return new;/);
+    expect(orgGuard).toMatch(/new\.admin_hidden is distinct from old\.admin_hidden/);
+    expect(orgGuard).toMatch(/new\.merged_into is distinct from old\.merged_into/);
+    expect(orgGuard).toMatch(/using errcode = '42501'/);
+    expect(integration).toMatch(
+      /create trigger organizations_guard_admin_columns\s+before update on public\.organizations\s+for each row execute function public\.organizations_guard_admin_columns\(\);/,
+    );
+
+    const newsGuard = lastFunctionDefinition(allSql, 'news_items_guard_moderation');
+    expect(newsGuard).toMatch(/returns trigger/);
+    expect(newsGuard).toMatch(
+      /if auth\.uid\(\) is null or public\.is_admin\(\) then\s+return new;/,
+    );
+    expect(newsGuard).toMatch(/v_changed := new\.moderated;/);
+    expect(newsGuard).toMatch(/v_changed := new\.moderated is distinct from old\.moderated;/);
+    expect(newsGuard).toMatch(/using errcode = '42501'/);
+    expect(integration).toMatch(
+      /create trigger news_items_guard_moderation\s+before insert or update on public\.news_items\s+for each row execute function public\.news_items_guard_moderation\(\);/,
+    );
+
+    // The member-editable list never grew to include them.
+    const editable = migrations[2].sql.match(/editable text\[\] := array\[([\s\S]*?)\];/)?.[1];
+    for (const column of ['admin_hidden', 'merged_into', 'moderated']) {
+      expect(editable).not.toContain(`'${column}'`);
+    }
+  });
+
+  it('leaves hidden organizations and moderated stories out of the public policies', () => {
+    expect(policyDefinition(integration, 'organizations_public_select', 'organizations')).toMatch(
+      /for select to anon, authenticated\s+using \(irs_status = 'active' and not admin_hidden\);/,
+    );
+    const news = policyDefinition(integration, 'news_items_public_select', 'news_items');
+    expect(news).toMatch(/for select to anon, authenticated/);
+    expect(news).toMatch(
+      /status = 'published'\s+and not moderated\s+and \(published_at is null or published_at <= now\(\)\)/,
+    );
+    // Members keep reading their own rows through the 0300 member policies, which are untouched.
+    expect(statements).not.toMatch(/organizations_member_select/);
+    expect(statements).not.toMatch(/news_items_member_select/);
+  });
+
+  it('keeps a member from updating or deleting a moderated story', () => {
+    const update = policyDefinition(integration, 'news_items_member_update', 'news_items');
+    expect(update).toMatch(
+      /using \(org_id = public\.my_org_id\(\) and source = 'member' and not moderated\)/,
+    );
+    expect(update).toMatch(
+      /with check \([\s\S]*and not moderated[\s\S]*public\.membership_in_good_standing\(org_id\)\n  \);/,
+    );
+    expect(update).toContain('featured = false');
+    const remove = policyDefinition(integration, 'news_items_member_delete', 'news_items');
+    expect(remove).toMatch(
+      /for delete to authenticated\s+using \(org_id = public\.my_org_id\(\) and not moderated\);/,
+    );
+  });
+
+  it('recreates search_organizations with cities and updated_at, without hidden rows', () => {
+    expect(integration).toMatch(
+      /drop function public\.search_organizations\(text, text\[\], text, boolean, text, int, int\);/,
+    );
+    const fn = lastFunctionDefinition(allSql, 'search_organizations');
+    expect(fn).toMatch(/\n  cities text\[\] default null\n\)/);
+    expect(fn).toMatch(/\n  updated_at timestamptz,\n  total_count bigint\n\)/);
+    expect(fn).toMatch(/o\.city_normalized = any \(v_places\)/);
+    expect(fn).toMatch(
+      /coalesce\(cities, '\{\}'::text\[\]\) \|\| nullif\(btrim\(coalesce\(city, ''\)\), ''\)/,
+    );
+    expect(fn).toMatch(/where o\.irs_status = 'active'\s+and not o\.admin_hidden/);
+    expect(fn).toMatch(/\n    f\.updated_at,\n    count\(\*\) over \(\) as total_count/);
+    // The 0400 matching and order are kept; the id only breaks ties so pages never overlap.
+    expect(fn).toMatch(/websearch_to_tsquery\('english', v_q\)/);
+    expect(fn).toMatch(/o\.name % v_q/);
+    expect(fn).toMatch(/order by f\.verified desc, f\.score desc, f\.name asc, f\.id asc/);
+    expect(fn).toMatch(/\nsecurity invoker\nset search_path = public, extensions\n/);
+    const signature =
+      'public\\.search_organizations\\(text, text\\[\\], text, boolean, text, int, int, text\\[\\]\\)';
+    expect(integration).toMatch(
+      new RegExp(`revoke execute on function ${signature}\\s+from public;`),
+    );
+    expect(integration).toMatch(
+      new RegExp(`grant execute on function ${signature}\\s+to anon, authenticated, service_role;`),
+    );
+  });
+
+  it('keeps hidden organizations out of organization_by_slug and match_candidates', () => {
+    const bySlug = lastFunctionDefinition(allSql, 'organization_by_slug');
+    expect(integration).toContain(bySlug);
+    expect(bySlug).toMatch(/where o\.slug = organization_by_slug\.slug\s+and not o\.admin_hidden/);
+    expect(bySlug).toMatch(/\nsecurity invoker\n/);
+
+    const candidates = lastFunctionDefinition(allSql, 'match_candidates');
+    expect(integration).toContain(candidates);
+    expect(candidates).toMatch(/where o\.irs_status = 'active'\s+and not o\.admin_hidden/);
+    expect(candidates).toMatch(/\nsecurity definer\nset search_path = public\n/);
+    // Same signatures, so the 0400 grants carry over; match_candidates stays service role only.
+    expect(integration).not.toMatch(/grant execute on function public\.match_candidates/);
+    expect(integration).not.toMatch(/grant execute on function public\.organization_by_slug/);
+  });
+});
+
 describe('database.types.ts', () => {
+  it('declares the integration columns: required in Row once every row builder sets them, optional in Insert and Update', () => {
+    const block = (from: string, to: string) =>
+      typesSource.slice(
+        typesSource.indexOf(from),
+        typesSource.indexOf(to, typesSource.indexOf(from)),
+      );
+    const organizations = block('      organizations: {', '      policy_positions: {');
+    const news = block('      news_items: {', '      org_claims: {');
+    const quiz = block('      quiz_results: {', '      rss_feeds: {');
+    // moderated and shown_count stay optional in Row until the News, home and Donor Match test
+    // rows set them; the organizations columns are required now.
+    const expectations: Array<[string, string, string, '' | '[?]?']> = [
+      [organizations, 'admin_hidden', 'boolean', ''],
+      [organizations, 'merged_into', 'string \\| null', ''],
+      [news, 'moderated', 'boolean', '[?]?'],
+      [quiz, 'shown_count', 'number \\| null', '[?]?'],
+    ];
+    for (const [source, column, type, rowOptional] of expectations) {
+      const row = source.slice(source.indexOf('Row: {'), source.indexOf('Insert: {'));
+      const insert = source.slice(source.indexOf('Insert: {'), source.indexOf('Update: {'));
+      const update = source.slice(source.indexOf('Update: {'));
+      expect(row, `${column} in Row`).toMatch(
+        new RegExp(`\\n          ${column}${rowOptional}: ${type};`),
+      );
+      expect(insert, `${column} in Insert`).toMatch(
+        new RegExp(`\\n          ${column}\\?: ${type};`),
+      );
+      expect(update, `${column} in Update`).toMatch(
+        new RegExp(`\\n          ${column}\\?: ${type};`),
+      );
+    }
+    expect(organizations).toMatch(/foreignKeyName: 'organizations_merged_into_fkey';/);
+    const bySlug = block('organization_by_slug: {', 'SetofOptions');
+    expect(bySlug).toMatch(/\n          admin_hidden: boolean;/);
+    expect(bySlug).toMatch(/\n          merged_into: string \| null;/);
+    const search = block('search_organizations: {', 'settings_get: {');
+    expect(search).toMatch(/\n          cities\?: string\[\];/);
+    expect(search).toMatch(/\n          updated_at: string;\n          total_count: number;/);
+  });
+
   it('declares every table found in the migrations', () => {
     const tablesBlock = typesSource.slice(
       typesSource.indexOf('Tables: {'),

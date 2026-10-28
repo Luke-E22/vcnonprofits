@@ -4,8 +4,9 @@
 //
 // A route handler does not get the origin check Next gives server actions, so it makes its own:
 // a post from another site (a page that auto-submits a form here) is refused and nobody is signed
-// out. A request with no Origin header is a same-site form in an older browser or a script, and is
-// judged by Sec-Fetch-Site when there is one.
+// out. The browser's Sec-Fetch-Site header is read first: cross-site, or same-site (a sibling
+// subdomain), is refused whatever the Origin says. Then an Origin must name this host. A request
+// with neither header is a same-site form in an older browser or a script, and goes through.
 
 import { NextResponse } from 'next/server';
 
@@ -19,16 +20,16 @@ function requestHost(request: Request): string {
 
 /** True when the post came from a page on another site. Route files export only handlers. */
 function isCrossSitePost(request: Request): boolean {
+  const fetchSite = request.headers.get('sec-fetch-site');
+  if (fetchSite === 'cross-site' || fetchSite === 'same-site') return true;
   const origin = request.headers.get('origin');
-  if (origin) {
-    try {
-      return new URL(origin).host !== requestHost(request);
-    } catch {
-      // "null" (a sandboxed frame or a file) or anything else that is not an origin.
-      return true;
-    }
+  if (!origin) return false;
+  try {
+    return new URL(origin).host !== requestHost(request);
+  } catch {
+    // "null" (a sandboxed frame or a file) or anything else that is not an origin.
+    return true;
   }
-  return request.headers.get('sec-fetch-site') === 'cross-site';
 }
 
 export async function POST(request: Request): Promise<Response> {

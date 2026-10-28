@@ -10,7 +10,11 @@
 //   path before its approval);
 // - the email domain approval goes through the service role, since only it may approve a claim
 //   and write organizations.claimed_by, verified and verified_at and profiles.role and org_id, and
-//   so does marking a claim a dispute after the fact (claimants have no update policy).
+//   so does marking a claim a dispute after the fact (claimants have no update policy) or taking
+//   back the pending row when an admin hid the profile in the meantime.
+//
+// A profile an admin hid or merged (admin_hidden) is never claimed: the re-read refuses it, and so
+// does the approval.
 
 import 'server-only';
 
@@ -24,6 +28,7 @@ import { notifyClaimPending } from './notify';
 import { approveClaimWithClient, type SendDecisionEmail } from './review';
 import {
   claimPageState,
+  isHiddenFromClaims,
   type ClaimOrganization,
   type ClaimPageState,
   type ClaimViewer,
@@ -103,6 +108,9 @@ async function prepare(deps: ClaimDeps, rawSlug: unknown, note?: string | null):
   if (!deps.supabase) return { ok: false, done: errorState(CLAIM_COPY.notSetUp, note) };
   const org = await deps.getOrganization(slug.data);
   if (!org) return { ok: false, done: errorState(CLAIM_COPY.notFound, note) };
+  // The public read already leaves out a hidden or merged profile; this holds whatever read is
+  // passed in.
+  if (isHiddenFromClaims(org)) return { ok: false, done: errorState(CLAIM_COPY.hidden, note) };
   const viewer = await readClaimViewer(deps.supabase, org.id);
   if (viewer.kind !== 'signed_in') {
     return { ok: false, done: errorState(CLAIM_COPY.signedOut, note) };
@@ -209,6 +217,22 @@ export async function submitDomainClaim(
     }
     await pendingNotice(true);
     return { status: 'pending', dispute: true };
+  }
+
+  if (result.error === 'organization_hidden') {
+    // Hidden by an admin between the page and the click. Nothing was approved, the pending row is
+    // taken back so nothing waits in the admin queue, and no claim received email goes out.
+    const removed = await admin
+      .from('org_claims')
+      .delete()
+      .eq('id', inserted.id)
+      .eq('status', 'pending');
+    if (removed.error) {
+      console.warn(
+        `[claims] claim ${inserted.id} on a hidden organization not removed: ${removed.error.message}`,
+      );
+    }
+    return errorState(CLAIM_COPY.hidden);
   }
 
   // The approval could not finish and was undone, so the pending row waits for an admin and

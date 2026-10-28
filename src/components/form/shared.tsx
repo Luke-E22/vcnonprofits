@@ -1,4 +1,5 @@
-// Pieces the form fields share. Not part of the public component API.
+// Pieces the form fields share. FieldHint, FieldError and describedBy are also exported from
+// "@/components/form" for a custom control that needs the same hint and error lines.
 
 import type { ReactNode } from 'react';
 import { CircleAlert } from 'lucide-react';

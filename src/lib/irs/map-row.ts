@@ -70,7 +70,11 @@ export interface IrsFirstInsertFields {
 
 export interface IrsOrganization extends IrsRefreshFields, IrsFirstInsertFields {}
 
-/** The organizations columns the monthly refresh may upsert. Everything else is left as it is. */
+/**
+ * The organizations columns the monthly refresh may upsert. Everything else is left as it is,
+ * including the admin-only admin_hidden and merged_into (ADMIN_ONLY_ORGANIZATION_COLUMNS in
+ * src/lib/supabase/types.ts), so an admin hide or merge survives every refresh.
+ */
 export const IRS_REFRESH_COLUMNS = [
   'ein',
   'name',

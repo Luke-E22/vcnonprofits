@@ -170,29 +170,43 @@ describe('POST /auth/signout', () => {
   });
 
   it('accepts a form posted from the site itself', async () => {
-    const response = await signout(
-      new Request(`${ORIGIN}/auth/signout`, {
-        method: 'POST',
-        headers: { origin: ORIGIN, 'sec-fetch-site': 'same-origin' },
-      }),
-    );
-    expect(response.status).toBe(303);
-    expect(signOut).toHaveBeenCalledTimes(1);
+    const sameSite: Array<Record<string, string>> = [
+      { origin: ORIGIN, 'sec-fetch-site': 'same-origin' },
+      { origin: ORIGIN },
+      // An older browser that sends Sec-Fetch-Site but no Origin.
+      { 'sec-fetch-site': 'same-origin' },
+    ];
+    for (const headers of sameSite) {
+      const response = await signout(
+        new Request(`${ORIGIN}/auth/signout`, { method: 'POST', headers }),
+      );
+      expect(response.status, JSON.stringify(headers)).toBe(303);
+    }
+    expect(signOut).toHaveBeenCalledTimes(sameSite.length);
   });
 
   it('refuses a post from another site and signs nobody out', async () => {
     const crossSite: Array<Record<string, string>> = [
       { origin: 'https://evil.example' },
       { origin: 'null' },
+      { origin: 'not an origin' },
       { 'sec-fetch-site': 'cross-site' },
+      // A sibling subdomain is the same site, not this site.
+      { origin: 'http://other.localhost:3300' },
+      { 'sec-fetch-site': 'same-site' },
+      // The browser's own Sec-Fetch-Site wins over an Origin that names this host.
+      { origin: ORIGIN, 'sec-fetch-site': 'cross-site' },
     ];
     for (const headers of crossSite) {
       const response = await signout(
         new Request(`${ORIGIN}/auth/signout`, { method: 'POST', headers }),
       );
       expect(response.status, JSON.stringify(headers)).toBe(403);
+      expect(location(response)).toBeNull();
+      expect(await response.text()).toBe('Sign out from Ventura County Nonprofits itself.');
     }
     expect(signOut).not.toHaveBeenCalled();
+    expect(createClientMock).not.toHaveBeenCalled();
   });
 
   it('compares the origin with the forwarded host behind a proxy', async () => {

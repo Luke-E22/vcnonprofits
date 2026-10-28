@@ -94,6 +94,16 @@ export function hasActiveFilters(filters: DirectoryFilters): boolean {
   );
 }
 
+/** How many filters are set: each cause area counts, and the city, Verified only and size. */
+export function activeFilterCount(filters: DirectoryFilters): number {
+  return (
+    filters.causes.length +
+    (filters.city !== null ? 1 : 0) +
+    (filters.verified ? 1 : 0) +
+    (filters.size !== null ? 1 : 0)
+  );
+}
+
 /** The query string for a filter set, in a fixed order. Page 1 is left out. */
 export function directoryQuery(filters: Partial<DirectoryFilters>): string {
   const params = new URLSearchParams();

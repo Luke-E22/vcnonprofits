@@ -27,7 +27,7 @@ function statsOf(overrides: Partial<StatsData> = {}): StatsData {
 describe('sectorStats', () => {
   it('formats the three seed figures in order with their sources', () => {
     expect(sectorStats(statsOf())).toEqual([
-      { value: '3,855', label: 'Registered nonprofits', source: SOURCE },
+      { value: '3,855', label: 'Nonprofits drawn from IRS records', source: SOURCE },
       {
         value: '10',
         label: 'Incorporated cities',
@@ -44,13 +44,13 @@ describe('sectorStats', () => {
   it('drops a figure that has no value or no source', () => {
     const noRevenue = statsOf({ revenueSum: null });
     expect(sectorStats(noRevenue).map((stat) => stat.label)).toEqual([
-      'Registered nonprofits',
+      'Nonprofits drawn from IRS records',
       'Incorporated cities',
     ]);
     const unsourced = statsOf();
     unsourced.sources = { ...unsourced.sources, citiesCount: null };
     expect(sectorStats(unsourced).map((stat) => stat.label)).toEqual([
-      'Registered nonprofits',
+      'Nonprofits drawn from IRS records',
       'Reported revenue of listed organizations',
     ]);
     expect(
@@ -81,7 +81,7 @@ describe('allSectorStats', () => {
     });
     const labels = allSectorStats(stats).map((stat) => stat.label);
     expect(labels).toEqual([
-      'Registered nonprofits',
+      'Nonprofits drawn from IRS records',
       'Incorporated cities',
       'Reported revenue of listed organizations',
       'Example published figure',
