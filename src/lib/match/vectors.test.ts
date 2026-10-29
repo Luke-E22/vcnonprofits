@@ -21,6 +21,7 @@ import {
   NEW_WEST_SYMPHONY_REVENUE_AMOUNT,
   seedSize,
   seedVectorFromNtee,
+  SERRA_CROSS_CONSERVANCY_EIN,
   sizeFromFilingRequirement,
   sizeFromRevenue,
   STARTUP_VENTURA_EIN,
@@ -257,8 +258,9 @@ describe('founding partner vectors', () => {
   it('are keyed by EIN digits and complete', () => {
     expect(NEW_WEST_SYMPHONY_EIN).toMatch(/^[0-9]{9}$/);
     expect(STARTUP_VENTURA_EIN).toBe('392204612');
+    expect(SERRA_CROSS_CONSERVANCY_EIN).toBe('208615264');
     expect(Object.keys(FOUNDING_PARTNER_VECTORS).sort()).toEqual(
-      [NEW_WEST_SYMPHONY_EIN, STARTUP_VENTURA_EIN].sort(),
+      [NEW_WEST_SYMPHONY_EIN, STARTUP_VENTURA_EIN, SERRA_CROSS_CONSERVANCY_EIN].sort(),
     );
     for (const v of Object.values(FOUNDING_PARTNER_VECTORS)) {
       expect(Object.keys(v).sort()).toEqual([...DIMENSION_KEYS].sort());
@@ -302,9 +304,23 @@ describe('founding partner vectors', () => {
     expect(v['size.established']).toBe(0);
   });
 
+  it('Serra Cross Conservancy is its IRS seed: NTEE A80, revenue 0, a Form 990-N filer', () => {
+    const v = FOUNDING_PARTNER_VECTORS[SERRA_CROSS_CONSERVANCY_EIN];
+    expect(v).toEqual(seedVectorFromNtee('A80', 0, '02'));
+    expect(v['cause.arts_culture']).toBe(1);
+    expect(v['cause.education']).toBe(0.3);
+    expect(v['cause.youth']).toBe(0.3);
+    expect(v['beneficiary.community']).toBe(0.6);
+    expect(v['beneficiary.children']).toBe(0.4);
+    expect(v['horizon.build']).toBe(0.8);
+    expect(v['size.small']).toBe(1);
+    expect(v['size.established']).toBe(0);
+    expect(causeAreasFromNtee('A80')).toEqual(['arts_culture']);
+  });
+
   it('equal the match_vector jsonb the seed script writes in supabase/seed.sql', () => {
     const seedSql = readFileSync(SEED_SQL_PATH, 'utf8');
-    for (const ein of [NEW_WEST_SYMPHONY_EIN, STARTUP_VENTURA_EIN]) {
+    for (const ein of [NEW_WEST_SYMPHONY_EIN, STARTUP_VENTURA_EIN, SERRA_CROSS_CONSERVANCY_EIN]) {
       const start = seedSql.indexOf(`'${ein}'`);
       expect(start, ein).toBeGreaterThan(-1);
       const open = seedSql.indexOf("'{", start);

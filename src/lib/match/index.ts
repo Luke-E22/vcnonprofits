@@ -55,7 +55,7 @@ export function runMatch(
   const scored: ScoredOrg[] = candidates
     .filter(isEligible)
     .map((org) => ({ org, score: scoreOrganization(donor, org, settings) }));
-  const assembled = assembleResults(scored, settings, answersSeed(answers));
+  const assembled = assembleResults(scored, settings, answersSeed(answers), donor.homeCity);
   const explain = <T extends ScoredOrg>(entry: T): T & { reason: string } => ({
     ...entry,
     reason: explainMatch(donor, entry.org),

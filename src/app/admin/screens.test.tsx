@@ -1182,10 +1182,26 @@ describe('Policy', () => {
 });
 
 describe('Donor Match', () => {
+  /** A complete version 2 answer set as the quiz sends it, the city question first. */
+  const PASTED = {
+    q2: 'outside_county',
+    q1: 'across_county',
+    q3: 'culture',
+    q4: 'whole_community',
+    q5: 'kid_learns_instrument',
+    q6: 'money',
+    q7: 'no_preference',
+    q8: 'just_the_work',
+    q9: 'give_and_go',
+    q10: 'youth_orchestra',
+    q11: 'not_enough_for_kids',
+    q12: 'over_years',
+  };
+
   it('shows the settings, a preview with scores and the distribution with its source line', async () => {
     render(
       await AdminMatchPage({
-        searchParams: Promise.resolve({ answers: '{"q3": "culture", "q6": "money"}' }),
+        searchParams: Promise.resolve({ answers: JSON.stringify(PASTED) }),
       }),
     );
     expect(screen.getByLabelText('Results shown')).toHaveValue(3);
@@ -1210,11 +1226,33 @@ describe('Donor Match', () => {
     expect(
       screen.getByText(/Saved quiz 66666666-6666-4666-8666-666666666666, question bank version 1/),
     ).toBeInTheDocument();
+    // A version 1 row has no q2 (Across the county never asked it); it still previews.
+    expect(screen.getByText(/No city chosen\./)).toBeInTheDocument();
+    expect(
+      screen.getByRole('table', { name: 'Results as the donor would see them' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('reports bad pasted JSON in text', async () => {
     render(await AdminMatchPage({ searchParams: Promise.resolve({ answers: 'not json' }) }));
     expect(screen.getByRole('alert')).toHaveTextContent('The answers are not valid JSON.');
+  });
+
+  it('refuses a pasted answer set without the city question, as POST /api/match does', async () => {
+    const withoutCity: Record<string, string> = { ...PASTED };
+    delete withoutCity.q2;
+    render(
+      await AdminMatchPage({
+        searchParams: Promise.resolve({ answers: JSON.stringify(withoutCity) }),
+      }),
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'The quiz would not send these answers. q2 is not answered.',
+    );
+    expect(
+      screen.queryByRole('table', { name: 'Results as the donor would see them' }),
+    ).not.toBeInTheDocument();
   });
 
   it('saves valid settings and refuses Featured slots that leave no organic result', async () => {

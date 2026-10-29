@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 
-import { DEFAULT_MATCH_SETTINGS } from '@/lib/match';
+import { answerIssues, DEFAULT_MATCH_SETTINGS } from '@/lib/match';
 
-import { answerIssues, MatchRequestSchema } from './answers';
+import { MatchRequestSchema } from './answers';
 import { clientIp, createRateLimiter } from './rate-limit';
 import { matchSettingsFrom } from './settings';
 
@@ -77,7 +77,7 @@ describe('matchSettingsFrom', () => {
 });
 
 describe('answers', () => {
-  it('accepts the city only after My city', () => {
+  it('requires the city question for every donor and accepts Outside the county', () => {
     const base = {
       q3: 'place',
       q4: 'whole_community',
@@ -90,15 +90,25 @@ describe('answers', () => {
       q11: 'losing_open_space',
       q12: 'both',
     };
-    expect(answerIssues({ q1: 'not_sure', ...base })).toEqual([]);
-    expect(answerIssues({ q1: 'my_city', q2: 'unincorporated_ventura_county', ...base })).toEqual(
+    expect(answerIssues({ q2: 'outside_county', q1: 'not_sure', ...base })).toEqual([]);
+    expect(answerIssues({ q2: 'outside_county', q1: 'my_city', ...base })).toEqual([]);
+    expect(answerIssues({ q2: 'unincorporated_ventura_county', q1: 'my_city', ...base })).toEqual(
       [],
     );
-    expect(answerIssues({ q1: 'not_sure', q2: 'ojai', ...base })).toEqual([
-      { id: 'q2', message: 'q2 does not apply to these answers.' },
+    // A city with another q1 answer is a complete set; scoring ignores the city.
+    expect(answerIssues({ q2: 'ojai', q1: 'not_sure', ...base })).toEqual([]);
+    expect(answerIssues({ q1: 'not_sure', ...base })).toEqual([
+      { id: 'q2', message: 'q2 is not answered.' },
     ]);
-    expect(MatchRequestSchema.safeParse({ answers: { q1: 'not_sure', ...base } }).success).toBe(
-      true,
-    );
+    expect(answerIssues({ q2: 'malibu', q1: 'my_city', ...base })).toEqual([
+      { id: 'q2', message: 'q2 has no option malibu.' },
+    ]);
+    expect(
+      MatchRequestSchema.safeParse({ answers: { q2: 'outside_county', q1: 'not_sure', ...base } })
+        .success,
+    ).toBe(true);
+    const withoutCity = MatchRequestSchema.safeParse({ answers: { q1: 'not_sure', ...base } });
+    expect(withoutCity.success).toBe(false);
+    expect(withoutCity.error?.issues.map((issue) => issue.path)).toEqual([['answers', 'q2']]);
   });
 });

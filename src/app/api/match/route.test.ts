@@ -31,7 +31,10 @@ import { POST, runtime } from './route';
 
 const SAVED_ID = '2ad0e2be-e217-4682-b031-145ac3fa2b41';
 
+// Bank version 2: every donor answers the city question (q2) first. This donor names a city but
+// chose Across the county, so no city is scored.
 const ARTS = {
+  q2: 'ventura',
   q1: 'across_county',
   q3: 'culture',
   q4: 'children_teens',
@@ -46,8 +49,8 @@ const ARTS = {
 };
 
 const BASIC_NEEDS_IN_OXNARD = {
-  q1: 'my_city',
   q2: 'oxnard',
+  q1: 'my_city',
   q3: 'immediate_help',
   q4: 'adults_families',
   q5: 'family_groceries',
@@ -216,20 +219,31 @@ describe('POST /api/match', () => {
     });
     dataMock.getMatchCandidates.mockResolvedValue([...twins, verifiedTwin]);
 
-    await POST(post({ answers: ARTS }));
+    // These test ids differ only in their last character, and for some answer sets the tie-break
+    // hash (tieBreakKey) then keeps them in name order or a rotation of it: forwards for Outside
+    // the county or Camarillo, backwards for Thousand Oaks or Ventura. Real ids are UUIDs. This
+    // donor names Fillmore, which gives a mixed order.
+    const answers = { ...ARTS, q2: 'fillmore' };
+    await POST(post({ answers }));
     // The same answers with their keys in another order are the same donor.
-    await POST(post({ answers: Object.fromEntries(Object.entries(ARTS).reverse()) }));
+    await POST(post({ answers: Object.fromEntries(Object.entries(answers).reverse()) }));
     const [first, second] = dataMock.saveQuizResult.mock.calls.map(
       (call) => call[0].resultOrgIds as string[],
     );
     expect(first).toHaveLength(3 + 5);
     expect(second).toEqual(first);
     expect(first?.[0]).toBe('tie-9');
-    const alphabetical = twins.map((org) => org.id).slice(0, 7);
-    expect(first?.slice(1)).not.toEqual(alphabetical);
+    // Not in name order, forwards or backwards, from any starting name: a rotation of either order
+    // steps down at most once, or up at most once.
+    const tiedNames = (first ?? []).slice(1).map((id) => twins.find((org) => org.id === id)?.name);
+    const steps = tiedNames
+      .slice(1)
+      .map((name, i) => String(name).localeCompare(String(tiedNames[i])));
+    expect(steps.filter((step) => step < 0).length).toBeGreaterThanOrEqual(2);
+    expect(steps.filter((step) => step > 0).length).toBeGreaterThanOrEqual(2);
   });
 
-  it('accepts the city question after My city', async () => {
+  it('accepts the city question with Near where I live', async () => {
     const response = await POST(post({ answers: BASIC_NEEDS_IN_OXNARD }));
     expect(response.status).toBe(201);
     const saved = dataMock.saveQuizResult.mock.calls[0]?.[0];
@@ -237,6 +251,28 @@ describe('POST /api/match', () => {
     expect(saved.resultOrgIds.slice(0, 3)).toContain(
       pool.find((org) => org.name === 'County Food Share')?.id,
     );
+  });
+
+  it('accepts Outside the county and a city with any q1, scoring neither as a city', async () => {
+    // Outside the county with Near where I live scores with no city and so no city penalty, and
+    // Oxnard with Across the county names no city either.
+    const noCity = runMatch({ ...BASIC_NEEDS_IN_OXNARD, q2: 'outside_county' }, pool);
+    expect(noCity.donor.city).toBeNull();
+    const outside = await POST(
+      post({ answers: { ...BASIC_NEEDS_IN_OXNARD, q2: 'outside_county' } }),
+    );
+    expect(outside.status).toBe(201);
+    const cityAcrossCounty = await POST(post({ answers: { ...ARTS, q2: 'oxnard' } }));
+    expect(cityAcrossCounty.status).toBe(201);
+
+    const [first, second] = dataMock.saveQuizResult.mock.calls.map((call) => call[0]);
+    expect(first.answers.q2).toBe('outside_county');
+    expect(first.resultOrgIds).toEqual([
+      ...noCity.resultOrgIds,
+      ...noCity.more.map((entry) => entry.org.id),
+    ]);
+    expect(second.answers.q2).toBe('oxnard');
+    expect(runMatch(second.answers, pool).donor.city).toBeNull();
   });
 
   it('uses the stored settings when they are valid', async () => {
@@ -277,8 +313,8 @@ describe('POST /api/match', () => {
     ['a missing answer', { answers: { ...ARTS, q7: undefined } }],
     ['an unknown option', { answers: { ...ARTS, q3: 'space_travel' } }],
     ['an unknown question', { answers: { ...ARTS, q13: 'this_month' } }],
-    ['a city without My city', { answers: { ...ARTS, q2: 'ojai' } }],
-    ['My city without a city', { answers: { ...BASIC_NEEDS_IN_OXNARD, q2: undefined } }],
+    ['a body without the city question', { answers: { ...ARTS, q2: undefined } }],
+    ['Near where I live without a city', { answers: { ...BASIC_NEEDS_IN_OXNARD, q2: undefined } }],
     ['a city that is not an option', { answers: { ...BASIC_NEEDS_IN_OXNARD, q2: 'malibu' } }],
     ['a non-string answer', { answers: { ...ARTS, q12: 3 } }],
     ['answers as an array', { answers: ['across_county'] }],
@@ -295,6 +331,10 @@ describe('POST /api/match', () => {
     const response = await POST(post({ answers: { ...ARTS, q3: 'space_travel', q12: undefined } }));
     const json = await response.json();
     expect(json.issues).toEqual(['q3 has no option space_travel.', 'q12 is not answered.']);
+
+    const withoutCity = await POST(post({ answers: { ...ARTS, q2: undefined } }));
+    expect(withoutCity.status).toBe(400);
+    expect((await withoutCity.json()).issues).toEqual(['q2 is not answered.']);
   });
 
   it('returns 400 for a body over the size limit, even when the answers inside are valid', async () => {

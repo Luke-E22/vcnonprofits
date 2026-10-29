@@ -6,7 +6,8 @@
 //   node rls.mjs             run every scenario, print PASS or FAIL per check, exit 1 on a failure
 //   node rls.mjs --verbose   also print the detail of passing checks
 
-import { buildDatabase, describeError } from './lib.mjs';
+import { readFileSync } from 'node:fs';
+import { buildDatabase, describeError, SEED_PATH } from './lib.mjs';
 
 const VERBOSE = process.argv.includes('--verbose');
 
@@ -124,6 +125,25 @@ const O = {
 };
 
 const VECTOR = JSON.stringify({ 'cause.basic_needs': 1, 'giving.money': 1, 'horizon.relief': 0.9 });
+
+// The founding partners seed.sql writes, by EIN. Serra Cross Conservancy (Luke, October 28, 2026)
+// serves Ventura only and is not countywide.
+const NEW_WEST_EIN = '770406042';
+const STARTUP_VENTURA_EIN = '392204612';
+const SERRA_CROSS_EIN = '208615264';
+const FOUNDING_EINS = [NEW_WEST_EIN, STARTUP_VENTURA_EIN, SERRA_CROSS_EIN];
+const TEN_CITIES = [
+  'Camarillo',
+  'Fillmore',
+  'Moorpark',
+  'Ojai',
+  'Oxnard',
+  'Port Hueneme',
+  'Santa Paula',
+  'Simi Valley',
+  'Thousand Oaks',
+  'Ventura',
+];
 
 // What the News tab's compose form writes beside the headline (src/app/dashboard/news/actions.ts):
 // the body, the excerpt excerptFromMarkdown makes from it and a cause area label. A member story
@@ -1372,7 +1392,8 @@ await scenario('search_organizations: name, EIN, cities, paging', 'anon', null, 
       (r) =>
         [O.A, O.P, O.D, O.E, O.F, O.G, O.N].includes(r.id) ||
         r.name.includes('Symphony') ||
-        r.name === 'Startup Ventura',
+        r.name === 'Startup Ventura' ||
+        r.name === 'Serra Cross Conservancy',
     ),
     verified.map((r) => r.name).join(', '),
   );
@@ -1447,6 +1468,55 @@ await scenario(
 );
 
 await scenario(
+  'match_candidates returns each founding partner with its reach (seed.sql)',
+  'service_role',
+  null,
+  async () => {
+    const rows = await q(
+      `select o.ein, c.featured_active, c.founding_partner, c.countywide, c.cities_served
+       from public.match_candidates() c
+       join public.organizations o on o.id = c.id
+       where o.ein = any ($1)`,
+      [FOUNDING_EINS],
+    );
+    const byEin = Object.fromEntries(rows.map((r) => [r.ein, r]));
+    check(
+      'all three founding partners are Donor Match candidates',
+      sameSet(Object.keys(byEin), FOUNDING_EINS),
+      Object.keys(byEin).join(', '),
+    );
+    check(
+      'every founding partner is featured_active',
+      FOUNDING_EINS.every((ein) => byEin[ein]?.featured_active === true),
+      JSON.stringify(rows.map((r) => [r.ein, r.featured_active])),
+    );
+    const serra = byEin[SERRA_CROSS_EIN];
+    check(
+      'Serra Cross Conservancy is featured_active and a founding partner',
+      serra?.featured_active === true && serra?.founding_partner === true,
+      JSON.stringify(serra),
+    );
+    check(
+      'Serra Cross Conservancy is not countywide and serves Ventura only',
+      serra?.countywide === false &&
+        Array.isArray(serra?.cities_served) &&
+        serra.cities_served.length === 1 &&
+        serra.cities_served[0] === 'Ventura',
+      JSON.stringify(serra),
+    );
+    check(
+      'New West Symphony and Startup Ventura stay countywide with all ten cities',
+      [NEW_WEST_EIN, STARTUP_VENTURA_EIN].every(
+        (ein) =>
+          byEin[ein]?.countywide === true &&
+          JSON.stringify(byEin[ein]?.cities_served) === JSON.stringify(TEN_CITIES),
+      ),
+      JSON.stringify(rows.map((r) => [r.ein, r.countywide, r.cities_served])),
+    );
+  },
+);
+
+await scenario(
   'match_candidates returns verified with every candidate (20261028000400)',
   'service_role',
   null,
@@ -1470,8 +1540,8 @@ await scenario(
     const byEin = Object.fromEntries(rows.map((r) => [r.ein, r.verified]));
     check(
       'the founding partners come back verified, as seed.sql writes them',
-      byEin['770406042'] === true && byEin['392204612'] === true,
-      `${byEin['770406042']} ${byEin['392204612']}`,
+      FOUNDING_EINS.every((ein) => byEin[ein] === true),
+      FOUNDING_EINS.map((ein) => `${ein} ${byEin[ein]}`).join(', '),
     );
     check(
       'verified is a boolean on every row and matches organizations.verified',
@@ -1537,7 +1607,12 @@ await scenario(
     const byEin = Object.fromEntries(rows.map((r) => [r.ein, r.featured]));
     check(
       'founding partners stay Featured',
-      byEin['770406042'] === true && byEin['392204612'] === true,
+      byEin[NEW_WEST_EIN] === true && byEin[STARTUP_VENTURA_EIN] === true,
+    );
+    check(
+      'Serra Cross Conservancy, a founding partner that is not countywide, stays Featured',
+      byEin[SERRA_CROSS_EIN] === true,
+      `${byEin[SERRA_CROSS_EIN]}`,
     );
     check('admin comp is Featured', f[O.C] === true);
     check('active add-on is Featured', f[O.F] === true);
@@ -1552,6 +1627,93 @@ await scenario(
     check('reconcile_featured reports the changed rows', changed > 0, `changed ${changed}`);
     const again = Number((await q(`select public.reconcile_featured() as n`))[0].n);
     check('a second run changes nothing', again === 0, `changed ${again}`);
+  },
+);
+
+await scenario(
+  'seed.sql turns the IRS row for Serra Cross Conservancy into a Ventura-only founding partner',
+  'service_role',
+  null,
+  async () => {
+    // The live database before October 28, 2026: the IRS import's row, not Featured, no
+    // membership, and a vector tuned since, which a seed run must keep.
+    const [before] = await q(`select id, match_vector from public.organizations where ein = $1`, [
+      SERRA_CROSS_EIN,
+    ]);
+    const tuned = { ...before.match_vector, 'cause.environment': 0.6 };
+    await q(
+      `update public.organizations
+       set founding_partner = false, featured = false, verified = false, website = null,
+           countywide = false, cities_served = '{}', source = 'irs_bmf', match_vector = $2::jsonb
+       where id = $1`,
+      [before.id, JSON.stringify(tuned)],
+    );
+    await q(`delete from public.memberships where org_id = $1`, [before.id]);
+
+    // seed.sql runs as the database owner, as psql or the SQL editor runs it. Twice, as it may be.
+    await db.exec('reset role');
+    const seedSql = readFileSync(SEED_PATH, 'utf8');
+    await db.exec(seedSql);
+    await db.exec(seedSql);
+    await setRequest('service_role');
+
+    const [row] = await q(
+      `select founding_partner, featured, verified, donor_match_eligible, website, countywide,
+              cities_served, source, match_vector
+       from public.organizations where id = $1`,
+      [before.id],
+    );
+    check(
+      'the seed sets every founding flag on the existing row',
+      row.founding_partner === true &&
+        row.featured === true &&
+        row.verified === true &&
+        row.donor_match_eligible === true,
+      JSON.stringify(row),
+    );
+    check(
+      'the seed sets its website, Ventura-only reach and source manual',
+      row.website === 'https://serracrosspark.com' &&
+        row.countywide === false &&
+        JSON.stringify(row.cities_served) === JSON.stringify(['Ventura']) &&
+        row.source === 'manual',
+      JSON.stringify(row),
+    );
+    check(
+      'the seed keeps the tuned vector',
+      JSON.stringify(row.match_vector) === JSON.stringify(tuned),
+      JSON.stringify(row.match_vector),
+    );
+    const memberships = await q(
+      `select tier, status, featured_addon, posts_per_year from public.memberships where org_id = $1`,
+      [before.id],
+    );
+    check(
+      'the seed gives it one comped founding membership with the Featured add-on and unlimited posts',
+      memberships.length === 1 &&
+        memberships[0].tier === 'founding' &&
+        memberships[0].status === 'comped' &&
+        memberships[0].featured_addon === true &&
+        memberships[0].posts_per_year === null,
+      JSON.stringify(memberships),
+    );
+
+    await q(`select public.reconcile_featured()`);
+    const [candidate] = await q(
+      `select featured_active, countywide, cities_served from public.match_candidates() where id = $1`,
+      [before.id],
+    );
+    const [afterReconcile] = await q(`select featured from public.organizations where id = $1`, [
+      before.id,
+    ]);
+    check(
+      'reconcile_featured keeps it Featured and match_candidates shows it featured_active, Ventura only',
+      afterReconcile.featured === true &&
+        candidate?.featured_active === true &&
+        candidate?.countywide === false &&
+        JSON.stringify(candidate?.cities_served) === JSON.stringify(['Ventura']),
+      JSON.stringify({ afterReconcile, candidate }),
+    );
   },
 );
 

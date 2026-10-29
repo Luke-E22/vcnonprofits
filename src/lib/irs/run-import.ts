@@ -32,7 +32,7 @@ import path from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { CAUSE_KEYS, type CauseKey } from '@/data/cause-areas';
-import { CITIES } from '@/data/cities';
+import { CITIES, type City } from '@/data/cities';
 import type { MatchVector } from '@/lib/match/types';
 import {
   CAUSE_AREA_MIN_WEIGHT,
@@ -40,6 +40,7 @@ import {
   FOUNDING_PARTNER_VECTORS,
   NEW_WEST_SYMPHONY_EIN,
   seedVectorFromNtee,
+  SERRA_CROSS_CONSERVANCY_EIN,
   STARTUP_VENTURA_EIN,
 } from '@/lib/match/vectors';
 import type { Database, Json } from '@/lib/supabase/database.types';
@@ -126,7 +127,36 @@ export const FOUNDING_PARTNER_WEBSITES: Readonly<Record<string, string | null>> 
   [NEW_WEST_SYMPHONY_EIN]: 'https://newwestsymphony.org',
   // Confirmed by Luke on October 28, 2026; matches seed.sql.
   [STARTUP_VENTURA_EIN]: 'https://startupventura.com',
+  // From Luke's own Serra Cross Park site, October 28, 2026; matches seed.sql.
+  [SERRA_CROSS_CONSERVANCY_EIN]: 'https://serracrosspark.com',
 };
+
+/** Where a founding partner is matched: countywide, and the cities it serves. */
+export interface FoundingPartnerReach {
+  countywide: boolean;
+  cities_served: readonly City[];
+}
+
+/**
+ * Each founding partner's reach, as supabase/seed.sql writes it. New West Symphony and Startup
+ * Ventura are countywide with all ten cities. Serra Cross Conservancy serves Ventura only and is
+ * not countywide, so Donor Match features it only for donors in Ventura (Luke, October 28, 2026).
+ */
+export const FOUNDING_PARTNER_REACH: Readonly<Record<string, FoundingPartnerReach>> = {
+  [NEW_WEST_SYMPHONY_EIN]: { countywide: true, cities_served: CITIES },
+  [STARTUP_VENTURA_EIN]: { countywide: true, cities_served: CITIES },
+  [SERRA_CROSS_CONSERVANCY_EIN]: { countywide: false, cities_served: ['Ventura'] },
+};
+
+/**
+ * The reach applyFoundingPartner writes for an EIN. Every founding partner has an entry (a test
+ * holds the keys to FOUNDING_PARTNER_VECTORS); one without an entry would get the narrowest reach,
+ * not countywide and no listed cities, so a missing entry can never make an organization
+ * countywide.
+ */
+export function foundingPartnerReach(ein: string): FoundingPartnerReach {
+  return FOUNDING_PARTNER_REACH[ein] ?? { countywide: false, cities_served: [] };
+}
 
 /** The settings keys the breakdowns are written under (SPEC 7.5), beside statsForSettings' keys. */
 export const BREAKDOWN_SETTING_KEYS = {
@@ -570,12 +600,14 @@ export function seedRowFrom(
 
 /**
  * The founding partner status from supabase/seed.sql (SPEC 6.4) on top of an IRS row: the flags,
- * all ten cities, the website, the SPEC vector and the cause areas it implies, source 'manual'.
- * Rows for any other EIN come back unchanged.
+ * the partner's reach (FOUNDING_PARTNER_REACH: countywide and cities_served), the website, the
+ * vector and the cause areas it implies, source 'manual'. Rows for any other EIN come back
+ * unchanged. Only a first insert goes through here; a refresh never writes these columns.
  */
 export function applyFoundingPartner(row: OrganizationSeedRow): OrganizationSeedRow {
   const vector = FOUNDING_PARTNER_VECTORS[row.ein];
   if (!vector) return row;
+  const reach = foundingPartnerReach(row.ein);
   return {
     ...row,
     website: FOUNDING_PARTNER_WEBSITES[row.ein] ?? row.website,
@@ -585,8 +617,8 @@ export function applyFoundingPartner(row: OrganizationSeedRow): OrganizationSeed
     founding_partner: true,
     donor_match_eligible: true,
     match_vector: vector,
-    cities_served: [...CITIES],
-    countywide: true,
+    cities_served: [...reach.cities_served],
+    countywide: reach.countywide,
     source: 'manual',
     admin_hidden: false,
     merged_into: null,

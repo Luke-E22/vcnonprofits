@@ -167,7 +167,7 @@ export default async function AdminMatchPage({
             id="answers"
             label="Answers as JSON"
             defaultValue={answersText}
-            hint='Question ids to option ids, such as {"q1": "across_county", "q6": "money", "q12": "over_years"}.'
+            hint='Question ids to option ids for all twelve questions, as the quiz sends them, such as {"q2": "outside_county", "q1": "across_county", "q3": "culture"} and the rest to q12.'
           />
           <div>
             <Button type="submit" variant="secondary">

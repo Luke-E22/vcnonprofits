@@ -1,10 +1,22 @@
-// The Donor Match question bank: the twelve questions of SPEC 6.5, verbatim, with the weights each
-// option adds to the donor vector. Versioned so saved answers can be re-scored if the bank changes.
+// The Donor Match question bank: the twelve questions of SPEC 6.5 with the weights each option adds
+// to the donor vector. Versioned so saved answers can be re-scored if the bank changes.
+//
+// Version 2 (Luke, October 28, 2026) asks every donor their city first. The city question keeps
+// its id q2, moves to the front, loses its showIf and gains "Outside the county"; q1's "My city"
+// reads "Near where I live". Scoring is unchanged: the donor has a city only when q1 is my_city and
+// q2 names a county option. Version 1 asked q2 second and only after my_city, so a version 1
+// answer set (with or without q2) builds the same donor profile under this bank.
 
 import { CITY_OPTIONS, type CityOption } from '@/data/cities';
 import type { Answers, MatchVector } from './types';
 
-export const QUESTION_BANK_VERSION = 1;
+export const QUESTION_BANK_VERSION = 2;
+
+/** The city question's id, kept from version 1 so saved answers still read. */
+export const CITY_QUESTION_ID = 'q2';
+
+/** The city question's last option, for donors who live outside Ventura County. It names no city. */
+export const OUTSIDE_COUNTY_OPTION_ID = 'outside_county';
 
 export type QuestionKind = 'radio' | 'city-select';
 
@@ -14,11 +26,11 @@ export interface QuestionOption {
   label: string;
   /** Weights added to the donor vector when this option is chosen. */
   weights: Partial<MatchVector>;
-  /** True on the option that turns the city question on and sets the donor's city from it. */
+  /** True on the option that sets the donor's city from the city question (q1 my_city). */
   city?: true;
   /** Added to the donor's countywide bonus (SPEC 6.6). */
   countywideBonus?: number;
-  /** On city-select options only: the city the option stands for. */
+  /** On city-select options only: the city the option stands for. Outside the county has none. */
   cityOption?: CityOption;
 }
 
@@ -27,7 +39,10 @@ export interface Question {
   prompt: string;
   kind: QuestionKind;
   options: readonly QuestionOption[];
-  /** The question shows only when every listed question has the listed answer. */
+  /**
+   * The question shows only when every listed question has the listed answer. No question in
+   * version 2 has one; version 1's city question did ({ q1: 'my_city' }).
+   */
   showIf?: Readonly<Record<string, string>>;
 }
 
@@ -39,20 +54,30 @@ export function cityOptionId(city: CityOption): string {
     .replace(/^_+|_+$/g, '');
 }
 
-const CITY_SELECT_OPTIONS: readonly QuestionOption[] = CITY_OPTIONS.map((city) => ({
-  id: cityOptionId(city),
-  label: city,
-  weights: {},
-  cityOption: city,
-}));
+/** The county's cities in CITY_OPTIONS order, then Outside the county. */
+const CITY_SELECT_OPTIONS: readonly QuestionOption[] = [
+  ...CITY_OPTIONS.map((city) => ({
+    id: cityOptionId(city),
+    label: city,
+    weights: {},
+    cityOption: city,
+  })),
+  { id: OUTSIDE_COUNTY_OPTION_ID, label: 'Outside the county', weights: {} },
+];
 
 export const QUESTION_BANK: readonly Question[] = [
+  {
+    id: CITY_QUESTION_ID,
+    prompt: 'Which city are you in?',
+    kind: 'city-select',
+    options: CITY_SELECT_OPTIONS,
+  },
   {
     id: 'q1',
     prompt: 'Where should your giving land?',
     kind: 'radio',
     options: [
-      { id: 'my_city', label: 'My city', weights: {}, city: true },
+      { id: 'my_city', label: 'Near where I live', weights: {}, city: true },
       { id: 'across_county', label: 'Across the county', weights: {}, countywideBonus: 0.2 },
       {
         id: 'greatest_need',
@@ -61,13 +86,6 @@ export const QUESTION_BANK: readonly Question[] = [
       },
       { id: 'not_sure', label: 'Not sure yet', weights: {} },
     ],
-  },
-  {
-    id: 'q2',
-    prompt: 'Which city?',
-    kind: 'city-select',
-    options: CITY_SELECT_OPTIONS,
-    showIf: { q1: 'my_city' },
   },
   {
     id: 'q3',
@@ -334,7 +352,10 @@ export function questionById(id: string): Question | undefined {
   return QUESTIONS_BY_ID.get(id);
 }
 
-/** A question shows when it has no showIf, or every showIf answer matches (SPEC 5.2). */
+/**
+ * A question shows when it has no showIf, or every showIf answer matches (SPEC 5.2). Every
+ * question in version 2 of the bank shows, whatever the answers.
+ */
 export function isQuestionVisible(question: Question, answers: Answers): boolean {
   if (!question.showIf) return true;
   return Object.entries(question.showIf).every(([qid, oid]) => answers[qid] === oid);
@@ -353,4 +374,44 @@ export function selectedOption(question: Question, answers: Answers): QuestionOp
   const answer = answers[question.id];
   if (answer === undefined) return undefined;
   return question.options.find((option) => option.id === answer);
+}
+
+export interface AnswerIssue {
+  id: string;
+  message: string;
+}
+
+/**
+ * What is wrong with an answer set the quiz sends, as plain sentences; empty when it is complete.
+ * Every visible question (all twelve, the city question included) is answered with one of its
+ * own option ids, and nothing else is sent. POST /api/match and the admin preview of a pasted
+ * answer set both apply it. Saved results are never checked against it, so a version 1 result
+ * without q2 still renders.
+ */
+export function answerIssues(
+  answers: Readonly<Answers>,
+  bank: readonly Question[] = QUESTION_BANK,
+): AnswerIssue[] {
+  const byId = new Map(bank.map((question) => [question.id, question]));
+  const issues: AnswerIssue[] = [];
+  for (const [questionId, optionId] of Object.entries(answers)) {
+    const question = byId.get(questionId);
+    if (!question) {
+      issues.push({ id: questionId, message: `${questionId} is not a question in the bank.` });
+      continue;
+    }
+    if (!isQuestionVisible(question, answers)) {
+      issues.push({ id: questionId, message: `${questionId} does not apply to these answers.` });
+      continue;
+    }
+    if (!question.options.some((option) => option.id === optionId)) {
+      issues.push({ id: questionId, message: `${questionId} has no option ${optionId}.` });
+    }
+  }
+  for (const question of bank) {
+    if (isQuestionVisible(question, answers) && !Object.hasOwn(answers, question.id)) {
+      issues.push({ id: question.id, message: `${question.id} is not answered.` });
+    }
+  }
+  return issues;
 }

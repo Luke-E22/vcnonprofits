@@ -28,8 +28,14 @@ export function normalizeGroups(vector: Readonly<MatchVector>): MatchVector {
 }
 
 /**
- * Build the donor profile from answers. Answers for questions that are not visible (question 2
- * without "My city" on question 1) and answers naming unknown options are ignored.
+ * Build the donor profile from answers. Answers for questions that are not visible and answers
+ * naming unknown options are ignored. The city is set only when q1 is my_city ("Near where I
+ * live") and the city question (q2) names a county option; "Outside the county", or any other q1
+ * answer, leaves it null and the city penalty off (SPEC 6.6). City options carry no weights, so a
+ * version 1 answer set, where q2 was asked only after my_city, builds the same profile it did.
+ *
+ * homeCity is the county option q2 names whatever q1 is, and null for Outside the county or a
+ * version 1 answer set without q2. Only result assembly reads it (the Featured city rule).
  */
 export function buildDonorProfile(
   answers: Answers,
@@ -58,6 +64,7 @@ export function buildDonorProfile(
   return {
     vector: normalizeGroups(vector),
     city: wantsCity ? chosenCity : null,
+    homeCity: chosenCity,
     countywideBonus,
   };
 }

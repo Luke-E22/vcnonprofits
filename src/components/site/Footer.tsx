@@ -76,8 +76,17 @@ export function Footer() {
           <FooterColumn heading="Coalition" links={COALITION} />
           <FooterColumn heading="Legal" links={LEGAL} />
         </div>
-        <div className="mt-space-7 border-t border-on-navy/25 pt-space-5">
+        <div className="mt-space-7 flex flex-wrap items-center justify-between gap-x-space-5 gap-y-space-3 border-t border-on-navy/25 pt-space-5">
           <ThemeToggle />
+          <p className="t-body-sm text-on-navy-muted">
+            Website by{' '}
+            <a
+              href="https://lukeerickson.com"
+              className="inline-flex min-h-11 items-center text-on-navy underline-offset-4 hover:underline"
+            >
+              Luke Erickson
+            </a>
+          </p>
         </div>
       </Container>
     </footer>

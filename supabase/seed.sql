@@ -1,4 +1,4 @@
--- Seed: settings, the two founding partners and the first policy position (structure only).
+-- Seed: settings, the three founding partners and the first policy position (structure only).
 -- Safe to run more than once. Nothing in this file is a fabricated number: every figure below
 -- was read from the October 2026 IRS Exempt Organizations Business Master File or from SPEC.md,
 -- and the items still waiting on Luke are marked [CONFIRM].
@@ -144,6 +144,69 @@ insert into public.organizations (
 )
 on conflict (ein) do nothing;
 
+-- Serra Cross Conservancy, the third founding partner (Luke, October 28, 2026).
+-- EIN, address, NTEE code, ruling year, revenue and filing codes were read from the October 2026
+-- IRS file; the website from Luke's own Serra Cross Park site. It files a 990-N, so the file's
+-- revenue is 0 and the band is 'Small organization' (SPEC 7.3). Its vector is its IRS seed
+-- (seedVectorFromNtee('A80', 0, '02') in src/lib/match/vectors.ts), and its cause areas follow
+-- from it. It serves Ventura and is not countywide, so Donor Match features it only for donors
+-- in Ventura.
+insert into public.organizations (
+  ein, slug, name, street, city, state, zip, city_normalized, website,
+  ntee_code, cause_areas, subsection, foundation_code, revenue_amount, revenue_band, ruling_year,
+  irs_status, verified, featured, founding_partner, donor_match_eligible, match_vector,
+  cities_served, countywide, source
+) values (
+  '208615264',
+  'serra-cross-conservancy-ventura',
+  'Serra Cross Conservancy',
+  'PO Box 48',
+  'Ventura',
+  'CA',
+  '93002-0048',
+  'Ventura',
+  'https://serracrosspark.com',
+  'A80',
+  array['arts_culture'],
+  '03',
+  '15',
+  0,
+  'Small organization',
+  2007,
+  'active',
+  true,
+  true,
+  true,
+  true,
+  '{
+    "cause.arts_culture": 1,
+    "cause.education": 0.3,
+    "cause.youth": 0.3,
+    "cause.economic_opportunity": 0,
+    "cause.basic_needs": 0,
+    "cause.health": 0,
+    "cause.environment": 0,
+    "cause.animals": 0,
+    "cause.seniors": 0,
+    "cause.community_civic": 0,
+    "beneficiary.children": 0.4,
+    "beneficiary.adults_families": 0,
+    "beneficiary.seniors": 0,
+    "beneficiary.community": 0.6,
+    "giving.money": 1,
+    "giving.time": 0.5,
+    "giving.events": 0.5,
+    "horizon.relief": 0,
+    "horizon.build": 0.8,
+    "size.small": 1,
+    "size.established": 0
+  }'::jsonb,
+  array['Ventura'],
+  false,
+  'manual'
+)
+on conflict (ein) do nothing;
+
 -- Founding status is re-asserted on every run, even when the rows already existed, so an import
 -- that ran first cannot leave a founding partner unflagged.
 update public.organizations
@@ -155,13 +218,29 @@ set
   countywide = true
 where ein in ('770406042', '392204612');
 
+-- Serra Cross Conservancy's row came from the IRS import before it became a founding partner, so
+-- the insert above does nothing where it exists and this sets its founding status, website and
+-- Ventura-only reach, and source 'manual' as the other founding partners have. Its vector and
+-- cause areas are left as they are, so a later tuning survives a re-run.
+update public.organizations
+set
+  founding_partner = true,
+  featured = true,
+  verified = true,
+  donor_match_eligible = true,
+  website = 'https://serracrosspark.com',
+  countywide = false,
+  cities_served = array['Ventura'],
+  source = 'manual'
+where ein = '208615264';
+
 -- The founding partner membership (SPEC 4 tier 'founding', SPEC 8.1): comped, Featured, unlimited
 -- posts (posts_per_year null). do nothing on conflict so a re-run never resets a row Stripe or an
 -- admin has since changed.
 insert into public.memberships (org_id, tier, status, featured_addon, posts_per_year)
 select o.id, 'founding', 'comped', true, null
 from public.organizations o
-where o.ein in ('770406042', '392204612')
+where o.ein in ('770406042', '392204612', '208615264')
 on conflict (org_id) do nothing;
 
 -- ---------------------------------------------------------------------------

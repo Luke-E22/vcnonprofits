@@ -1,8 +1,9 @@
 'use client';
 
 // The Donor Match quiz (SPEC 5.2, 6.5, 10): one question per screen, driven by the question bank.
-// Answers live in state until the last Next, which posts them to /api/match and opens the saved
-// results. Scoring never runs here.
+// The first screen asks every donor their city (a native select, version 2 of the bank); the rest
+// are radio groups. Answers live in state until the last Next, which posts them to /api/match and
+// opens the saved results. Scoring never runs here.
 
 import { useRouter } from 'next/navigation';
 import {
@@ -46,7 +47,10 @@ function isAnswered(question: Question, answers: Answers): boolean {
   return answer !== undefined && question.options.some((option) => option.id === answer);
 }
 
-/** Only the answers to questions still visible, so a city left over from "My city" is dropped. */
+/**
+ * The answers to the bank's visible questions, in bank order. Every question is visible since
+ * version 2, so the city goes with every set; scoring uses it only after "Near where I live".
+ */
 export function answersToSubmit(answers: Answers): Answers {
   const submitted: Answers = {};
   for (const question of visibleQuestions(answers)) {
@@ -209,6 +213,8 @@ export function Quiz() {
         </h2>
 
         {question.kind === 'city-select' ? (
+          // Named by the question heading, as the radio groups are. The visible City label stays,
+          // and the name contains it.
           <SelectField
             id={selectId}
             label="City"
@@ -216,6 +222,7 @@ export function Quiz() {
             options={question.options.map((option) => ({ value: option.id, label: option.label }))}
             value={chosen ?? ''}
             onChange={onCityChange}
+            aria-labelledby={headingId}
             disabled={pending}
           />
         ) : (

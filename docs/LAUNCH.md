@@ -123,11 +123,16 @@ Read this once. The steps below rely on it.
 - [ ] **Run the seed.** Paste and run `supabase/seed.sql` in the SQL editor (or
       `psql "$DATABASE_URL" -f supabase/seed.sql`). It is safe to run again.
 
-  Worked when: this returns New West Symphony Association and Startup Ventura, with every flag
-  true:
+  Worked when: this returns the three founding partners, New West Symphony Association, Serra
+  Cross Conservancy and Startup Ventura, with founding_partner, featured and verified true on
+  each. New West Symphony Association and Startup Ventura are countywide true with all ten
+  cities; Serra Cross Conservancy is countywide false with cities_served {Ventura}, so Donor Match
+  features it only for donors in Ventura:
 
   ```sql
-  select name, founding_partner, featured, verified from public.organizations;
+  select name, founding_partner, featured, verified, countywide, cities_served
+  from public.organizations
+  order by name;
   ```
 
 - [ ] **Set the auth URLs.** Under Authentication, URL configuration:
@@ -267,7 +272,7 @@ Netlify's interface calls a site a project in some places. These steps say site.
 
 - [ ] **Check the site reads the database.** Open `https://<site-name>.netlify.app/directory`.
 
-  Worked when: it lists the two founding partners and nothing else (the IRS seed is step 5).
+  Worked when: it lists the three founding partners and nothing else (the IRS seed is step 5).
 
 - [ ] **Check the functions see the secrets.** Run the manual reconcile route, with your secret in
       place of the placeholder:

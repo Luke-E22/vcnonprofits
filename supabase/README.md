@@ -24,7 +24,7 @@ supabase/
                                     helpers, match_vector, claim, RSS feed and member story guards
     20261028000400_followups.sql    rss_feeds.last_modified for If-Modified-Since, kept from members
                                     like etag, and match_candidates with verified
-  seed.sql                          settings, the two founding partners, the first policy position
+  seed.sql                          settings, the three founding partners, the first policy position
   migrations.test.ts                static checks on the SQL (RLS everywhere, timestamps, no em dash)
 ```
 

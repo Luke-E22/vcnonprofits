@@ -5,6 +5,7 @@
 // bonus read back from the stored answers. Pure: no database.
 
 import { buildDonorProfile } from '@/lib/match/donor';
+import { answerIssues } from '@/lib/match/questions';
 import { isEligible, scoreOrganization } from '@/lib/match/score';
 import {
   normalizeVector,
@@ -63,6 +64,7 @@ export function donorProfileFromStored(
   return {
     vector: hasVector ? normalizeVector(result.donor_vector) : fromAnswers.vector,
     city: fromAnswers.city,
+    homeCity: fromAnswers.homeCity,
     countywideBonus: fromAnswers.countywideBonus,
   };
 }
@@ -103,14 +105,19 @@ export function scoreDistribution(
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** A pasted answer set: a JSON object of question id to option id. Throws with a plain message. */
+/**
+ * A pasted answer set: a JSON object of question id to option id that POST /api/match would accept
+ * (answerIssues), so every question is answered, the city question (q2) included, with one of its
+ * own option ids. Throws with a plain message. A saved result previewed by id is not checked, so a
+ * version 1 result without q2 still previews.
+ */
 export function parseAnswersJson(text: string): Answers {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
     throw new Error(
-      'The answers are not valid JSON. Paste an object such as {"q1": "across_county"}.',
+      'The answers are not valid JSON. Paste an object with an answer to all twelve questions, such as {"q2": "outside_county", "q1": "across_county", "q3": "culture"} and the rest to q12.',
     );
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -124,6 +131,12 @@ export function parseAnswersJson(text: string): Answers {
       throw new Error(`The answer to ${question} must be an option id in quotes.`);
     }
     answers[question] = option;
+  }
+  const issues = answerIssues(answers);
+  if (issues.length > 0) {
+    throw new Error(
+      `The quiz would not send these answers. ${issues.map((issue) => issue.message).join(' ')}`,
+    );
   }
   return answers;
 }

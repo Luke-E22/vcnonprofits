@@ -118,17 +118,18 @@ describe('About page', () => {
     for (const heading of headings) expect(heading).toHaveClass('t-heading-1');
   });
 
-  it('names the four pillars and the founding partners, in three paragraphs', async () => {
+  it('names the four pillars in two paragraphs and names no founding partner', async () => {
     await renderAbout();
     const section = region('What we are');
     const paragraphs = section.querySelectorAll('.t-body.vcn-prose > p');
-    expect(paragraphs).toHaveLength(3);
+    expect(paragraphs).toHaveLength(2);
     const text = Array.from(paragraphs, (p) => p.textContent).join(' ');
     for (const pillar of ['Policy Agenda', 'Directory', 'News', 'Donor Match']) {
       expect(text).toContain(pillar);
     }
-    expect(text).toContain('New West Symphony');
-    expect(text).toContain('Startup Ventura');
+    expect(section.textContent).not.toMatch(/founding partner/i);
+    expect(section.textContent).not.toContain('New West Symphony');
+    expect(section.textContent).not.toContain('Startup Ventura');
     expect(section.querySelector('img')).toBeNull();
   });
 

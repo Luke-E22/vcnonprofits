@@ -1,4 +1,4 @@
-// Seed organization vectors from NTEE codes and revenue (SPEC 6.4), plus the two founding partners.
+// Seed organization vectors from NTEE codes and revenue (SPEC 6.4), plus the founding partners.
 
 import { CAUSE_KEYS as CAUSE_AREA_KEYS, type CauseKey } from '@/data/cause-areas';
 import {
@@ -125,6 +125,14 @@ export const NEW_WEST_SYMPHONY_EIN = '770406042';
 export const STARTUP_VENTURA_EIN = '392204612';
 
 /**
+ * Serra Cross Conservancy, Ventura: the third founding partner, Luke's decision of October 28,
+ * 2026 (SPEC 6.4 names only the first two). EIN 20-8615264, read from the October 2026 IRS EO BMF
+ * row for SERRA CROSS CONSERVANCY. It is Featured only for donors in Ventura (featuredReaches in
+ * assemble.ts, FOUNDING_PARTNER_REACH in src/lib/irs/run-import.ts).
+ */
+export const SERRA_CROSS_CONSERVANCY_EIN = '208615264';
+
+/**
  * Founding partner size inputs, read from the IRS EO BMF, October 2026, by EIN. New West Symphony
  * reports REVENUE_AMT 1916153. Startup Ventura's FILING_REQ_CD is 02 (Form 990-N), so it reports no
  * revenue amount. SPEC 6.4 lists no size for either; the sizes below come from seedSize, the same
@@ -134,7 +142,11 @@ export const NEW_WEST_SYMPHONY_REVENUE_AMOUNT = 1_916_153;
 export const STARTUP_VENTURA_REVENUE_AMOUNT: number | null = null;
 export const STARTUP_VENTURA_FILING_REQ_CODE: string = FORM_990N_FILING_REQ_CODE;
 
-/** The SPEC 6.4 founding partner weights, keyed by EIN. Dimensions SPEC leaves out are 0. */
+/**
+ * The founding partner vectors, keyed by EIN: the SPEC 6.4 weights for New West Symphony and
+ * Startup Ventura (dimensions SPEC leaves out are 0), and the IRS seed for Serra Cross
+ * Conservancy.
+ */
 export const FOUNDING_PARTNER_VECTORS: Readonly<Record<string, MatchVector>> = {
   [NEW_WEST_SYMPHONY_EIN]: {
     ...emptyVector(),
@@ -166,4 +178,8 @@ export const FOUNDING_PARTNER_VECTORS: Readonly<Record<string, MatchVector>> = {
     'horizon.relief': 0.1,
     ...seedSize(STARTUP_VENTURA_REVENUE_AMOUNT, STARTUP_VENTURA_FILING_REQ_CODE),
   },
+  // Serra Cross Conservancy has no SPEC 6.4 vector. This is its IRS seed, the vector the import
+  // gives it from the October 2026 file: NTEE A80, REVENUE_AMT 0, FILING_REQ_CD 02 (Form 990-N).
+  // Luke can tune it later.
+  [SERRA_CROSS_CONSERVANCY_EIN]: seedVectorFromNtee('A80', 0, '02'),
 };

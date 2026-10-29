@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildDonorProfile } from './donor';
 import { DIMENSION_LABELS, dimensionLabel, explainMatch, matchReasons } from './explain';
 import { DIMENSION_KEYS } from './types';
 import { makeDonor, makeOrg, vector } from './test-helpers';
@@ -74,6 +75,29 @@ describe('explainMatch', () => {
     expect(explainMatch(donor, org)).toBe('Health · Countywide');
     const local = makeOrg({ vector: vector({ 'cause.health': 0.8 }), city_normalized: 'Ojai' });
     expect(explainMatch(donor, local)).toBe('Health');
+  });
+
+  it('explains from the answers: the city counts only after Near where I live', () => {
+    const health = { q3: 'immediate_help' };
+    const countywide = makeOrg({ vector: vector({ 'cause.basic_needs': 0.8 }), countywide: true });
+    const nearHome = buildDonorProfile({ q2: 'ojai', q1: 'my_city', ...health });
+    expect(explainMatch(nearHome, countywide)).toBe('Food, housing and crisis · Countywide');
+    // A city with another q1 answer, or Outside the county with my_city, names no city.
+    for (const answers of [
+      { q2: 'ojai', q1: 'not_sure', ...health },
+      { q2: 'outside_county', q1: 'my_city', ...health },
+    ]) {
+      expect(explainMatch(buildDonorProfile(answers), countywide)).toBe('Food, housing and crisis');
+    }
+  });
+
+  it('explains a saved version 1 answer set as it did before', () => {
+    const countywide = makeOrg({ vector: vector({ 'cause.health': 0.8 }), countywide: true });
+    // Version 1 asked q2 only after My city; without it the donor named no city.
+    const withCity = buildDonorProfile({ q1: 'my_city', q2: 'ojai', q10: 'free_clinic' });
+    const withoutCity = buildDonorProfile({ q1: 'not_sure', q10: 'free_clinic' });
+    expect(explainMatch(withCity, countywide)).toBe('Health · Countywide');
+    expect(explainMatch(withoutCity, countywide)).toBe('Health');
   });
 
   it('ignores Countywide when the donor neither chose the county nor a city', () => {

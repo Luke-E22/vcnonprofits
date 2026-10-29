@@ -8,7 +8,7 @@ export function vector(values: Partial<MatchVector>): MatchVector {
 }
 
 export function makeDonor(overrides: Partial<DonorProfile> = {}): DonorProfile {
-  return { vector: emptyVector(), city: null, countywideBonus: 0, ...overrides };
+  return { vector: emptyVector(), city: null, homeCity: null, countywideBonus: 0, ...overrides };
 }
 
 let nextId = 1;

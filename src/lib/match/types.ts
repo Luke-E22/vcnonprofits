@@ -109,8 +109,18 @@ export function normalizeVector(input: unknown): MatchVector {
 /** What the quiz answers reduce to before scoring (SPEC 6.6). */
 export interface DonorProfile {
   vector: MatchVector;
-  /** Set only when question 1 was "My city" and question 2 was answered. */
+  /**
+   * Set only when q1 was my_city ("Near where I live") and the city question (q2) named a county
+   * option. Outside the county, or any other q1 answer, leaves it null.
+   */
   city: CityOption | null;
+  /**
+   * The county option the donor named in the city question (q2), whatever q1 is. Outside the
+   * county, or a version 1 answer set without q2, leaves it null. Scoring never reads it; result
+   * assembly does, to decide which Featured organizations may take a slot (featuredReaches in
+   * assemble.ts). Luke, October 28, 2026.
+   */
+  homeCity: CityOption | null;
   /** Sum of the countywide bonus options chosen; 0.2 each from "Across the county" and "A plan for the whole county". */
   countywideBonus: number;
 }

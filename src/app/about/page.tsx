@@ -116,10 +116,7 @@ export default async function AboutPage() {
             members publish and the coalition&apos;s own announcements. Donor Match is a short quiz
             that points donors to organizations that fit what they care about.
           </p>
-          <p>
-            New West Symphony and Startup Ventura are the founding partners.
-            {WHO_RUNS_IT ? ` ${WHO_RUNS_IT}` : null}
-          </p>
+          {WHO_RUNS_IT ? <p>{WHO_RUNS_IT}</p> : null}
         </div>
         {!WHO_RUNS_IT && preview ? (
           <Notice

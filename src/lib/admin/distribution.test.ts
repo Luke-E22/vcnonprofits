@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildDonorProfile } from '@/lib/match/donor';
+import { answerIssues } from '@/lib/match/questions';
 import { scoreOrganization } from '@/lib/match/score';
 import {
   DEFAULT_MATCH_SETTINGS,
   emptyVector,
+  type Answers,
   type MatchVector,
   type OrgCandidate,
 } from '@/lib/match/types';
@@ -109,12 +111,16 @@ describe('donorProfileFromStored', () => {
     expect(profile.city).toBeNull();
   });
 
-  it('reads the city back from the answers', () => {
-    const profile = donorProfileFromStored({
-      answers: { q1: 'my_city', q2: 'ojai' },
-      donor_vector: { 'cause.environment': 1 },
-    });
-    expect(profile.city).toBe('Ojai');
+  it('reads the city back from the answers, version 1 rows included', () => {
+    const stored = (answers: Record<string, string>) =>
+      donorProfileFromStored({ answers, donor_vector: { 'cause.environment': 1 } });
+    // Version 1 asked q2 only after My city.
+    expect(stored({ q1: 'my_city', q2: 'ojai' }).city).toBe('Ojai');
+    expect(stored({ q1: 'not_sure' }).city).toBeNull();
+    // Version 2 asks q2 first; the city counts only with my_city, and Outside the county names none.
+    expect(stored({ q2: 'ojai', q1: 'my_city' }).city).toBe('Ojai');
+    expect(stored({ q2: 'ojai', q1: 'across_county' }).city).toBeNull();
+    expect(stored({ q2: 'outside_county', q1: 'my_city' }).city).toBeNull();
   });
 
   it('rebuilds the vector from the answers when none was stored', () => {
@@ -177,17 +183,46 @@ describe('scoreDistribution', () => {
 });
 
 describe('answer parsing', () => {
+  /** A complete version 2 answer set: the city question first, then q1 to q12. */
+  const COMPLETE: Record<string, string> = {
+    q2: 'ojai',
+    q1: 'my_city',
+    q3: 'culture',
+    q4: 'whole_community',
+    q5: 'kid_learns_instrument',
+    q6: 'money',
+    q7: 'no_preference',
+    q8: 'people_stories',
+    q9: 'give_and_go',
+    q10: 'youth_orchestra',
+    q11: 'disconnected',
+    q12: 'over_years',
+  };
+
   it('keeps only string option ids from a stored answer set', () => {
     expect(answersFrom({ q1: 'across_county', q2: 3, q3: null })).toEqual({ q1: 'across_county' });
     expect(answersFrom(null)).toEqual({});
     expect(answersFrom(['q1'])).toEqual({});
   });
 
-  it('parses a pasted JSON answer set', () => {
-    expect(parseAnswersJson('{"q1": "across_county", "q6": "money"}')).toEqual({
-      q1: 'across_county',
-      q6: 'money',
-    });
+  it('parses a pasted JSON answer set the quiz would send', () => {
+    expect(parseAnswersJson(JSON.stringify(COMPLETE))).toEqual(COMPLETE);
+    const outside = { ...COMPLETE, q2: 'outside_county', q1: 'my_city' };
+    expect(parseAnswersJson(JSON.stringify(outside))).toEqual(outside);
+  });
+
+  it('refuses a pasted set POST /api/match would refuse, naming each problem', () => {
+    const withoutCity: Record<string, string> = { ...COMPLETE };
+    delete withoutCity.q2;
+    expect(() => parseAnswersJson(JSON.stringify(withoutCity))).toThrow(
+      'The quiz would not send these answers. q2 is not answered.',
+    );
+    expect(() => parseAnswersJson('{"q1": "across_county", "q6": "money"}')).toThrow(
+      /^The quiz would not send these answers\. q2 is not answered\. q3 is not answered\./,
+    );
+    expect(() => parseAnswersJson(JSON.stringify({ ...COMPLETE, q2: 'malibu' }))).toThrow(
+      'The quiz would not send these answers. q2 has no option malibu.',
+    );
   });
 
   it('refuses JSON that is not an object of strings, in plain words', () => {
@@ -195,5 +230,27 @@ describe('answer parsing', () => {
     expect(() => parseAnswersJson('["q1"]')).toThrow(/JSON object/);
     expect(() => parseAnswersJson('{}')).toThrow(/empty/);
     expect(() => parseAnswersJson('{"q1": 1}')).toThrow(/q1/);
+  });
+
+  it('suggests, for text that is not JSON, the start of a set the quiz would send', () => {
+    let message = '';
+    try {
+      parseAnswersJson('{q1: across}');
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(
+      /^The answers are not valid JSON\. Paste an object with an answer to all twelve questions, such as \{"q2": /,
+    );
+    // The example's answers are real options, the city question first; only the questions it
+    // leaves to "the rest to q12" are missing.
+    const example = JSON.parse(
+      message.slice(message.indexOf('{'), message.indexOf('}') + 1),
+    ) as Answers;
+    expect(answerIssues(example).map((issue) => issue.message)).toEqual(
+      ['q4', 'q5', 'q6', 'q7', 'q8', 'q9', 'q10', 'q11', 'q12'].map(
+        (id) => `${id} is not answered.`,
+      ),
+    );
   });
 });

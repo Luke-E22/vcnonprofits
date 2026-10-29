@@ -10,8 +10,12 @@ export const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']
 /** Impacts that fail a page. SPEC 10: zero serious violations is the bar. */
 const FAILING_IMPACTS: ReadonlySet<string> = new Set(['serious', 'critical']);
 
-/** A complete answer set for POST /api/match that skips the city question. */
+/**
+ * A complete answer set for POST /api/match. Every donor answers the city question (q2) first
+ * since bank version 2; Outside the county names no city.
+ */
 export const FIXED_ANSWERS: Readonly<Record<string, string>> = {
+  q2: 'outside_county',
   q1: 'across_county',
   q3: 'culture',
   q4: 'whole_community',

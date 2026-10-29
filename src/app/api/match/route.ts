@@ -1,7 +1,8 @@
 // POST /api/match (SPEC 3, 5.2, 6.6): answers in, a saved quiz result out. Scoring happens here,
 // on the server, over every eligible organization; the client only ever sees the result id.
 //
-// Body: { "answers": { "q1": "across_county", "q3": "culture", ... } }
+// Body: { "answers": { "q2": "ventura", "q1": "across_county", "q3": "culture", ... } }, an answer
+//       to every question in the bank, the city question (q2) included.
 // 201: { "id": "<quiz_results uuid>" }. The saved row holds the shown ids, then the five more, and
 //      shown_count, the number of shown ids.
 // 400: the body is not JSON, or the answers do not fit the question bank.

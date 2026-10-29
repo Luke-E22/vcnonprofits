@@ -17,7 +17,10 @@ export type City = (typeof CITIES)[number];
 
 export const UNINCORPORATED = 'Unincorporated Ventura County';
 
-/** The choices the quiz offers for "Which city?" (SPEC 6.5, question 2). */
+/**
+ * The county choices the quiz offers for "Which city are you in?" (SPEC 6.5, question 2, asked
+ * first since version 2 of the bank), in this order, before its last option, Outside the county.
+ */
 export const CITY_OPTIONS = [...CITIES, UNINCORPORATED] as const;
 export type CityOption = (typeof CITY_OPTIONS)[number];
 

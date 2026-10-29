@@ -4,7 +4,13 @@ import path from 'node:path';
 import { createClient } from '@supabase/supabase-js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CITIES } from '@/data/cities';
-import { FOUNDING_PARTNER_VECTORS, seedVectorFromNtee } from '@/lib/match/vectors';
+import {
+  FOUNDING_PARTNER_VECTORS,
+  NEW_WEST_SYMPHONY_EIN,
+  seedVectorFromNtee,
+  SERRA_CROSS_CONSERVANCY_EIN,
+  STARTUP_VENTURA_EIN,
+} from '@/lib/match/vectors';
 import type { Database } from '@/lib/supabase/database.types';
 import {
   ADMIN_ONLY_NEWS_COLUMNS,
@@ -22,6 +28,9 @@ import {
   FakeImportStore,
   FILTER_CHAR_BUDGET,
   FIXTURE_FILE_NAMES,
+  FOUNDING_PARTNER_REACH,
+  FOUNDING_PARTNER_WEBSITES,
+  foundingPartnerReach,
   ImportRefusedError,
   INCLUDE_SUBSECTIONS,
   keepsProPublicaRevenue,
@@ -43,6 +52,7 @@ import {
 const NOW = new Date('2026-10-27T12:00:00.000Z');
 const NEW_WEST = '770406042';
 const STARTUP_VENTURA = '392204612';
+const SERRA_CROSS = '208615264';
 
 /** A file row with every BMF column, defaults for a plain active 501(c)(3) public charity. */
 function bmf(fields: Partial<BmfRow>): BmfRow {
@@ -164,6 +174,23 @@ const ROWS = {
 };
 
 const ALL_ROWS = Object.values(ROWS);
+
+/**
+ * Serra Cross Conservancy's row in the October 2026 file. Kept out of ROWS so the counts the other
+ * tests check stay as they are; the founding partner reach tests add it.
+ */
+const SERRA_CROSS_ROW = bmf({
+  EIN: SERRA_CROSS,
+  NAME: 'SERRA CROSS CONSERVANCY',
+  STREET: 'PO BOX 48',
+  CITY: 'VENTURA',
+  ZIP: '93002-0048',
+  RULING: '200711',
+  FILING_REQ_CD: '02',
+  REVENUE_AMT: '0',
+  NTEE_CD: 'A80',
+  TAX_PERIOD: '202512',
+});
 
 const ZERO_COUNTS = {
   new: 0,
@@ -1090,6 +1117,162 @@ describe('runImport', () => {
     const second = await readFile(path.join(fixturesDir, FIXTURE_FILE_NAMES.organizations), 'utf8');
     expect(second).toBe(first);
     expect(first.split('\n')).toHaveLength(13);
+  });
+
+  it('gives each founding partner its own reach on a first run: Serra Cross serves Ventura only', async () => {
+    const store = new FakeImportStore(() => NOW);
+    const result = await run([...ALL_ROWS, SERRA_CROSS_ROW], store);
+    expect(result.counts.new).toBe(11);
+
+    const serraCross = store.get(SERRA_CROSS) as Organization;
+    expect(serraCross.slug).toBe('serra-cross-conservancy-ventura');
+    expect(serraCross.name).toBe('Serra Cross Conservancy');
+    expect(serraCross.city_normalized).toBe('Ventura');
+    expect(serraCross.founding_partner).toBe(true);
+    expect(serraCross.featured).toBe(true);
+    expect(serraCross.verified).toBe(true);
+    expect(serraCross.donor_match_eligible).toBe(true);
+    expect(serraCross.countywide).toBe(false);
+    expect(serraCross.cities_served).toEqual(['Ventura']);
+    expect(serraCross.website).toBe('https://serracrosspark.com');
+    expect(serraCross.match_vector).toEqual(FOUNDING_PARTNER_VECTORS[SERRA_CROSS]);
+    expect(serraCross.match_vector).toEqual(seedVectorFromNtee('A80', 0, '02'));
+    expect(serraCross.cause_areas).toEqual(['arts_culture']);
+    expect(serraCross.source).toBe('manual');
+    expect(serraCross.revenue_amount).toBe(0);
+    expect(serraCross.revenue_band).toBe('Small organization');
+    expect(serraCross.ruling_year).toBe(2007);
+
+    // The SPEC 6.4 partners stay countywide with all ten cities.
+    for (const ein of [NEW_WEST, STARTUP_VENTURA]) {
+      const partner = store.get(ein) as Organization;
+      expect(partner.countywide, ein).toBe(true);
+      expect(partner.cities_served, ein).toEqual([...CITIES]);
+    }
+  });
+
+  it('never overwrites a founding partner flag, website, vector, cities_served or countywide on refresh', async () => {
+    const store = new FakeImportStore(() => NOW);
+    await run([...ALL_ROWS, SERRA_CROSS_ROW], store);
+
+    // Luke tunes Serra Cross's vector and website in the dashboard after the first run.
+    const tuned = {
+      ...(FOUNDING_PARTNER_VECTORS[SERRA_CROSS] as Record<string, number>),
+      'cause.environment': 0.6,
+    };
+    const first = store.get(SERRA_CROSS) as Organization;
+    store.organizations.set(SERRA_CROSS, {
+      ...first,
+      match_vector: tuned,
+      website: 'https://serracrosspark.com/visit',
+    });
+
+    const later = new Date('2026-11-27T12:00:00.000Z');
+    const moved = bmf({ ...SERRA_CROSS_ROW, STREET: 'PO BOX 49', ZIP: '93002-0049' });
+    const result = await run([...ALL_ROWS, moved], store, { mode: 'refresh', now: later });
+    expect(result.counts.updated).toBe(11);
+    expect(result.counts.new).toBe(0);
+
+    const serraCross = store.get(SERRA_CROSS) as Organization;
+    expect(serraCross.street).toBe('PO Box 49');
+    expect(serraCross.zip).toBe('93002-0049');
+    expect(serraCross.irs_last_seen_at).toBe(later.toISOString());
+    expect(serraCross.founding_partner).toBe(true);
+    expect(serraCross.featured).toBe(true);
+    expect(serraCross.verified).toBe(true);
+    expect(serraCross.countywide).toBe(false);
+    expect(serraCross.cities_served).toEqual(['Ventura']);
+    expect(serraCross.website).toBe('https://serracrosspark.com/visit');
+    expect(serraCross.match_vector).toEqual(tuned);
+    expect(serraCross.source).toBe('manual');
+    const listed = await store.listIrsOrganizations();
+    expect(listed.some((row) => row.ein === SERRA_CROSS)).toBe(false);
+
+    for (const ein of [NEW_WEST, STARTUP_VENTURA]) {
+      const partner = store.get(ein) as Organization;
+      expect(partner.countywide, ein).toBe(true);
+      expect(partner.cities_served, ein).toEqual([...CITIES]);
+      expect(partner.source, ein).toBe('manual');
+    }
+  });
+
+  it('refreshes Serra Cross as seed.sql inserted it without touching its reach or source', async () => {
+    const store = new FakeImportStore(() => NOW);
+    store.seed([
+      {
+        ein: SERRA_CROSS,
+        slug: 'serra-cross-conservancy-ventura',
+        name: 'Serra Cross Conservancy',
+        website: 'https://serracrosspark.com',
+        source: 'manual',
+        founding_partner: true,
+        featured: true,
+        verified: true,
+        countywide: false,
+        cities_served: ['Ventura'],
+        match_vector: FOUNDING_PARTNER_VECTORS[SERRA_CROSS],
+        cause_areas: ['arts_culture'],
+      },
+    ]);
+    const result = await run([...ALL_ROWS, SERRA_CROSS_ROW], store);
+    expect(result.counts.new).toBe(10);
+    expect(result.counts.updated).toBe(1);
+    const serraCross = store.get(SERRA_CROSS) as Organization;
+    expect(serraCross.countywide).toBe(false);
+    expect(serraCross.cities_served).toEqual(['Ventura']);
+    expect(serraCross.source).toBe('manual');
+    expect(serraCross.street).toBe('PO Box 48');
+    expect(serraCross.revenue_band).toBe('Small organization');
+  });
+
+  it('writes Serra Cross into the dry run fixtures with its Ventura-only reach', async () => {
+    const store = new FakeImportStore(() => NOW);
+    await run([...ALL_ROWS, SERRA_CROSS_ROW], store, { dryRun: true });
+    const organizations = JSON.parse(
+      await readFile(path.join(fixturesDir, FIXTURE_FILE_NAMES.organizations), 'utf8'),
+    ) as Organization[];
+    const serraCross = organizations.find((row) => row.ein === SERRA_CROSS) as Organization;
+    expect(serraCross).toMatchObject({
+      founding_partner: true,
+      featured: true,
+      verified: true,
+      countywide: false,
+      cities_served: ['Ventura'],
+      website: 'https://serracrosspark.com',
+      source: 'manual',
+      match_vector: FOUNDING_PARTNER_VECTORS[SERRA_CROSS],
+    });
+  });
+});
+
+describe('FOUNDING_PARTNER_REACH', () => {
+  it('names every founding partner, as the vectors and websites do', () => {
+    const eins = Object.keys(FOUNDING_PARTNER_VECTORS).sort();
+    expect(Object.keys(FOUNDING_PARTNER_REACH).sort()).toEqual(eins);
+    expect(Object.keys(FOUNDING_PARTNER_WEBSITES).sort()).toEqual(eins);
+    expect(eins).toEqual(
+      [NEW_WEST_SYMPHONY_EIN, STARTUP_VENTURA_EIN, SERRA_CROSS_CONSERVANCY_EIN].sort(),
+    );
+  });
+
+  it('keeps New West Symphony and Startup Ventura countywide with all ten cities', () => {
+    for (const ein of [NEW_WEST_SYMPHONY_EIN, STARTUP_VENTURA_EIN]) {
+      expect(foundingPartnerReach(ein), ein).toEqual({ countywide: true, cities_served: CITIES });
+    }
+  });
+
+  it('gives Serra Cross Conservancy Ventura alone, not countywide, and its own website', () => {
+    expect(foundingPartnerReach(SERRA_CROSS_CONSERVANCY_EIN)).toEqual({
+      countywide: false,
+      cities_served: ['Ventura'],
+    });
+    expect(FOUNDING_PARTNER_WEBSITES[SERRA_CROSS_CONSERVANCY_EIN]).toBe(
+      'https://serracrosspark.com',
+    );
+  });
+
+  it('gives an EIN without an entry the narrowest reach, never countywide', () => {
+    expect(foundingPartnerReach('100000001')).toEqual({ countywide: false, cities_served: [] });
   });
 });
 

@@ -1,5 +1,9 @@
-// Turn scored organizations into the results page (SPEC 6.6, result assembly, steps 1 to 6).
+// Turn scored organizations into the results page (SPEC 6.6, result assembly, steps 1 to 6), with
+// one rule SPEC 6.6 does not have: a Featured organization that is not countywide takes a Featured
+// slot only for a donor whose home city it serves (Luke, October 28, 2026).
 
+import type { CityOption } from '@/data/cities';
+import { servesCity } from './score';
 import {
   DEFAULT_MATCH_SETTINGS,
   type Answers,
@@ -31,6 +35,19 @@ export const MORE_RESULTS_COUNT = 5;
 /** SPEC 6.6 step 2: Featured with an active membership (featured_active), or a founding partner. */
 export function isFeaturedCandidate(org: Readonly<OrgCandidate>): boolean {
   return org.featured_active || org.founding_partner;
+}
+
+/**
+ * The Featured city rule (Luke, October 28, 2026): a Featured organization may take a Featured
+ * slot for a donor when it is countywide, or when it serves the donor's home city (the county
+ * option the donor named in q2; servesCity reads cities_served, or city_normalized when that is
+ * empty). A donor with no home city, outside the county or a version 1 answer set without q2,
+ * reaches countywide Featured organizations only. Scoring and the SPEC 6.6 city penalty do not
+ * change.
+ */
+export function featuredReaches(org: Readonly<OrgCandidate>, homeCity: CityOption | null): boolean {
+  if (org.countywide) return true;
+  return homeCity !== null && servesCity(org, homeCity);
 }
 
 const FNV_OFFSET_BASIS = 0x811c9dc5;
@@ -88,12 +105,15 @@ export function rankScored(scored: readonly ScoredOrg[], seed: number = 0): Scor
 
 /**
  * Steps 1 to 6 of SPEC 6.6 result assembly. seed breaks ties between equal scores (rankScored);
- * runMatch passes answersSeed(answers).
+ * runMatch passes answersSeed(answers). homeCity is the donor's home city (DonorProfile.homeCity)
+ * for the Featured city rule (featuredReaches); runMatch passes it. Left out, it is null, so only
+ * countywide Featured organizations can take a slot.
  */
 export function assembleResults(
   scored: readonly ScoredOrg[],
   settings: Readonly<MatchSettings> = DEFAULT_MATCH_SETTINGS,
   seed: number = 0,
+  homeCity: CityOption | null = null,
 ): AssembledResults {
   const ranked = rankScored(scored, seed);
   const resultsCount = Math.max(0, Math.floor(settings.results_count));
@@ -104,13 +124,20 @@ export function assembleResults(
     Math.min(Math.floor(settings.featured_max_slots), resultsCount - 1),
   );
 
-  // Steps 2 and 3: Featured organizations that clear the threshold, highest first.
+  // Steps 2 and 3: Featured organizations that clear the threshold and reach the donor's home
+  // city (featuredReaches), highest first.
   const featuredPicks = ranked
-    .filter((entry) => isFeaturedCandidate(entry.org) && entry.score >= settings.featured_min_score)
+    .filter(
+      (entry) =>
+        isFeaturedCandidate(entry.org) &&
+        entry.score >= settings.featured_min_score &&
+        featuredReaches(entry.org, homeCity),
+    )
     .slice(0, featuredCap);
 
   // Step 4: organic results are organizations without Featured status. A Featured organization
-  // that did not clear the threshold or did not win a slot is not shown unlabeled.
+  // that did not clear the threshold, does not reach the donor's home city or did not win a slot
+  // is not shown unlabeled.
   const organic = ranked.filter((entry) => !isFeaturedCandidate(entry.org));
   const organicShown = organic.slice(0, Math.max(0, resultsCount - featuredPicks.length));
 

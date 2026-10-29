@@ -5,7 +5,9 @@
 
 import { defineConfig, devices } from '@playwright/test';
 
-const PORT = 3400;
+// A port no other local project here uses (3400 belongs to another app on this Mac). Override it
+// with E2E_PORT if it is taken.
+const PORT = Number(process.env.E2E_PORT ?? 3417);
 const BASE_URL = `http://localhost:${PORT}`;
 const CI = Boolean(process.env.CI);
 
@@ -32,7 +34,9 @@ export default defineConfig({
   webServer: {
     command: `pnpm exec next start --port ${PORT}`,
     url: BASE_URL,
-    reuseExistingServer: !CI,
+    // Never reuse a server already on the port: it could be another project's, and the tests would
+    // pass or fail against the wrong site. A busy port fails the run instead.
+    reuseExistingServer: false,
     timeout: 120_000,
     stdout: 'ignore',
     stderr: 'pipe',

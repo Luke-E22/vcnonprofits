@@ -1420,33 +1420,75 @@ describe('seed.sql', () => {
     expect(seedSql).toMatch(/\[CONFIRM\][\s\S]*featured\.cap_per_cause/);
   });
 
-  it('inserts both founding partners with source manual and every founding flag', () => {
+  it('inserts the three founding partners with source manual and every founding flag', () => {
     expect(seedSql).toContain("'770406042'");
     expect(seedSql).toContain("'392204612'");
+    expect(seedSql).toContain("'208615264'");
     expect(seedSql).toContain("'new-west-symphony-association-thousand-oaks'");
     expect(seedSql).toContain("'startup-ventura-ventura'");
-    // Two value lists end with the source column set to 'manual'; the header comment is not counted.
-    expect((seedSql.match(/,\n  'manual'\n\)/g) ?? []).length).toBe(2);
+    expect(seedSql).toContain("'serra-cross-conservancy-ventura'");
+    // Three value lists end with the source column set to 'manual'; comments are not counted.
+    expect((seedSql.match(/,\n  'manual'\n\)/g) ?? []).length).toBe(3);
+    expect((seedSql.match(/on conflict \(ein\) do nothing;/g) ?? []).length).toBe(3);
     expect(seedSql).toMatch(
       /update public\.organizations\s+set\s+founding_partner = true,\s+featured = true,\s+verified = true,\s+donor_match_eligible = true,\s+countywide = true\s+where ein in \('770406042', '392204612'\)/,
     );
+    expect(seedSql).toMatch(
+      /update public\.organizations\s+set\s+founding_partner = true,\s+featured = true,\s+verified = true,\s+donor_match_eligible = true,\s+website = 'https:\/\/serracrosspark\.com',\s+countywide = false,\s+cities_served = array\['Ventura'\],\s+source = 'manual'\s+where ein = '208615264';/,
+    );
   });
 
-  it('seeds a comped founding membership with unlimited posts for both partners', () => {
+  it('seeds Serra Cross Conservancy with the October 2026 IRS facts and its website', () => {
+    const start = seedSql.indexOf("'208615264',");
+    const end = seedSql.indexOf('on conflict (ein) do nothing;', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const values = seedSql
+      .slice(start, seedSql.indexOf("'{", start))
+      .split(',\n')
+      .map((value) => value.trim());
+    expect(values).toEqual([
+      "'208615264'",
+      "'serra-cross-conservancy-ventura'",
+      "'Serra Cross Conservancy'",
+      "'PO Box 48'",
+      "'Ventura'",
+      "'CA'",
+      "'93002-0048'",
+      "'Ventura'",
+      "'https://serracrosspark.com'",
+      "'A80'",
+      "array['arts_culture']",
+      "'03'",
+      "'15'",
+      '0',
+      "'Small organization'",
+      '2007',
+      "'active'",
+      'true',
+      'true',
+      'true',
+      'true',
+      '',
+    ]);
+  });
+
+  it('seeds a comped founding membership with unlimited posts for all three partners', () => {
     expect(seedSql).toMatch(
-      /insert into public\.memberships \(org_id, tier, status, featured_addon, posts_per_year\)\s+select o\.id, 'founding', 'comped', true, null\s+from public\.organizations o\s+where o\.ein in \('770406042', '392204612'\)\s+on conflict \(org_id\) do nothing;/,
+      /insert into public\.memberships \(org_id, tier, status, featured_addon, posts_per_year\)\s+select o\.id, 'founding', 'comped', true, null\s+from public\.organizations o\s+where o\.ein in \('770406042', '392204612', '208615264'\)\s+on conflict \(org_id\) do nothing;/,
     );
   });
 
   it('stores NTEE codes as the IRS file writes them and marks the open items [CONFIRM]', () => {
     expect(seedSql).toContain("'A680'");
     expect(seedSql).toContain("'S20'");
+    expect(seedSql).toContain("'A80'");
     expect(seedSql).toMatch(/\[CONFIRM\] EIN and website with Luke/);
   });
 
   it('gives each founding partner a match_vector with all 21 dimension keys', () => {
     const vectors = [...seedSql.matchAll(/'(\{[\s\S]*?\})'::jsonb/g)].map((m) => JSON.parse(m[1]));
-    expect(vectors).toHaveLength(2);
+    expect(vectors).toHaveLength(3);
     for (const vector of vectors) {
       expect(Object.keys(vector).sort()).toEqual([...DIMENSION_KEYS].sort());
       for (const value of Object.values(vector)) {
@@ -1455,16 +1497,33 @@ describe('seed.sql', () => {
         expect(value).toBeLessThanOrEqual(1);
       }
     }
-    const [newWest, startupVentura] = vectors;
+    const [newWest, startupVentura, serraCross] = vectors;
     expect(newWest['cause.arts_culture']).toBe(1);
     expect(newWest['size.established']).toBe(1);
     expect(newWest['size.small']).toBe(0);
     expect(startupVentura['cause.economic_opportunity']).toBe(1);
     expect(startupVentura['size.small']).toBe(1);
     expect(startupVentura['size.established']).toBe(0);
+    // Serra Cross Conservancy's IRS seed (A80, a Form 990-N filer, so small).
+    expect(serraCross['cause.arts_culture']).toBe(1);
+    expect(serraCross['horizon.build']).toBe(0.8);
+    expect(serraCross['size.small']).toBe(1);
+    expect(serraCross['size.established']).toBe(0);
   });
 
-  it('lists all ten cities for both founding partners', () => {
+  it('keeps Serra Cross Conservancy off countywide, serving Ventura only', () => {
+    const start = seedSql.indexOf("'208615264',");
+    const insert = seedSql.slice(start, seedSql.indexOf('on conflict (ein) do nothing;', start));
+    expect(insert).toMatch(/\}'::jsonb,\n {2}array\['Ventura'\],\n {2}false,\n {2}'manual'\n\)/);
+    // The two SPEC 6.4 partners are the only rows the countywide = true update names.
+    const countywideUpdates = [
+      ...seedSql.matchAll(/countywide = true\s+where ein in \(([^)]*)\)/g),
+    ];
+    expect(countywideUpdates.map((m) => m[1])).toEqual(["'770406042', '392204612'"]);
+    expect(seedSql).toMatch(/countywide = false,\s+cities_served = array\['Ventura'\],/);
+  });
+
+  it('lists all ten cities for New West Symphony and Startup Ventura only', () => {
     const cities = [
       'Camarillo',
       'Fillmore',

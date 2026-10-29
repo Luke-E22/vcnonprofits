@@ -11,10 +11,10 @@ import { digitsEin } from './normalize';
 import { parseBmfFile } from './parse-bmf';
 
 const FILE = path.resolve(process.cwd(), '.cache/irs/eo_ca.csv');
-const FOUNDING_PARTNER_EINS = ['770406042', '392204612'];
+const FOUNDING_PARTNER_EINS = ['770406042', '392204612', '208615264'];
 
 describe.skipIf(!existsSync(FILE))('IRS EO BMF smoke test', () => {
-  it('keeps between 3,000 and 6,000 Ventura County rows including both founding partners', async () => {
+  it('keeps between 3,000 and 6,000 Ventura County rows including the three founding partners', async () => {
     let total = 0;
     let kept = 0;
     let review = 0;
@@ -57,5 +57,6 @@ describe.skipIf(!existsSync(FILE))('IRS EO BMF smoke test', () => {
     expect(keptOnSharedZipAlone).toBe(0);
     expect(keptPartners.has('770406042')).toBe(true);
     expect(keptPartners.has('392204612')).toBe(true);
+    expect(keptPartners.has('208615264')).toBe(true);
   }, 180_000);
 });
