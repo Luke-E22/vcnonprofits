@@ -209,7 +209,7 @@ describe('founding partner clearance report', () => {
     expect(answerSets.some((a) => a.q2 === 'ventura' && a.q1 !== 'my_city')).toBe(true);
   });
 
-  it(`each founding partner clears ${THRESHOLD} on at least ${MIN_CLEARANCE * 100}% of ${RUNS} runs, and every run has an organic result`, async ({
+  it(`New West Symphony and Startup Ventura each clear ${THRESHOLD} on at least ${MIN_CLEARANCE * 100}% of ${RUNS} runs, Serra Cross Conservancy is reported for Ventura donors only, and every run has an organic result`, async ({
     annotate,
   }) => {
     const newWestScores: number[] = [];

@@ -48,8 +48,9 @@ export function isStripeManaged(
 
 /**
  * The comped row for a tier. The founding tier carries the Featured add-on, as seed.sql gives the
- * two founding partners; other comped tiers are Featured only through the organization's Featured
- * comp flag. posts_per_year follows the tier and is null (unlimited) for founding.
+ * three founding partners (New West Symphony, Startup Ventura and Serra Cross Conservancy); other
+ * comped tiers are Featured only through the organization's Featured comp flag. posts_per_year
+ * follows the tier and is null (unlimited) for founding.
  */
 export function compedMembershipValues(tier: MembershipTier) {
   return {

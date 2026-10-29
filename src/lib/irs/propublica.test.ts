@@ -451,9 +451,9 @@ describe('runEnrichment', () => {
   });
 });
 
-// Runs only on request, against the live API, for the two founding partner EINs.
+// Runs only on request, against the live API, for the New West Symphony and Startup Ventura EINs.
 describe.skipIf(!process.env.RUN_NETWORK_TESTS)('ProPublica live', () => {
-  it('lists both founding partners', async () => {
+  it('lists New West Symphony and Startup Ventura', async () => {
     const limiter = createRateLimiter();
     for (const ein of [NEW_WEST, STARTUP_VENTURA]) {
       const result = await fetchOrganization(ein, { limiter, userAgent: 'vcnonprofits.org test' });
