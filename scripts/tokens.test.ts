@@ -129,4 +129,64 @@ describe('tokens.css generator', () => {
     broken.color.tokens.push({ name: 'ghost', value: '{nothing}', usage: 'test' });
     expect(() => generateTokensCss(broken)).toThrow(/aliases "nothing"/);
   });
+
+  describe('gradients', () => {
+    const gradients = tokens.gradient?.tokens ?? [];
+
+    it('has the four gradients Luke added on November 1, 2026, each listing its text colors', () => {
+      expect(gradients.map((g) => g.name)).toEqual([
+        'gradient-hero',
+        'gradient-band',
+        'gradient-wash',
+        'gradient-accent',
+      ]);
+      for (const g of gradients.filter((g) => g.name !== 'gradient-accent')) {
+        expect(g.text.length, g.name).toBeGreaterThan(0);
+      }
+    });
+
+    it('builds every stop from a color token, never a literal color', () => {
+      // Each gradient is declared in :root and in both dark blocks.
+      const lines = css.split('\n').filter((line) => line.trim().startsWith('--gradient-'));
+      expect(lines.length).toBe(gradients.length * 3);
+      for (const line of lines) {
+        expect(line).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+        expect(line).not.toMatch(/rgba?\(/);
+      }
+    });
+
+    it('turns an alpha into color-mix with transparent and a plain stop into var()', () => {
+      expect(css).toContain(
+        '--gradient-band: linear-gradient(160deg, var(--navy) 0%, var(--navy) 40%, color-mix(in srgb, var(--pacific) 35%, transparent) 100%);',
+      );
+    });
+
+    it('gives each theme its own values in both dark blocks', () => {
+      const darkBand =
+        '--gradient-band: linear-gradient(160deg, var(--navy) 0%, var(--navy) 40%, color-mix(in srgb, var(--pacific) 12%, transparent) 100%);';
+      expect(css.split(darkBand).length - 1).toBe(2);
+    });
+
+    it('writes a class per gradient with its flat fallback color underneath', () => {
+      for (const g of gradients) {
+        expect(css).toContain(
+          `.vcn-${g.name} {\n  background-color: var(--${g.fallback});\n  background-image: var(--${g.name});\n}`,
+        );
+      }
+    });
+
+    it('rejects a stop or a fallback that is not a color token, and an alpha outside 0 to 1', () => {
+      const badStop = structuredClone(tokens);
+      badStop.gradient!.tokens[0]!.value.light[0]!.stops[0]!.color = 'sunset';
+      expect(() => generateTokensCss(badStop)).toThrow(/uses "sunset"/);
+
+      const badFallback = structuredClone(tokens);
+      badFallback.gradient!.tokens[0]!.fallback = 'sunset';
+      expect(() => generateTokensCss(badFallback)).toThrow(/falls back to "sunset"/);
+
+      const badAlpha = structuredClone(tokens);
+      badAlpha.gradient!.tokens[0]!.value.light[0]!.stops[0]!.alpha = 1.5;
+      expect(() => generateTokensCss(badAlpha)).toThrow(/alpha outside 0 to 1/);
+    });
+  });
 });

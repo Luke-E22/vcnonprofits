@@ -46,7 +46,7 @@ function FooterColumn({ heading, links }: { heading: string; links: readonly Nav
  */
 export function Footer() {
   return (
-    <footer className="vcn-on-navy border-t border-navy-edge bg-navy text-on-navy">
+    <footer className="vcn-on-navy vcn-gradient-band border-t border-navy-edge text-on-navy">
       <Container className="py-space-8">
         <div className="grid gap-space-7 md:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))]">
           <div>

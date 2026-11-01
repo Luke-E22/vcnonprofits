@@ -50,8 +50,30 @@ interface FontFile {
   style: string;
 }
 
+/** One color stop: a color token name (or "transparent"), an optional alpha and a position. */
+interface GradientStop {
+  color: string;
+  alpha?: number;
+  at: string;
+}
+type GradientLayer =
+  | { type: 'linear'; angle: string; stops: GradientStop[] }
+  | { type: 'radial'; at: string; stops: GradientStop[] };
+interface GradientToken {
+  name: string;
+  /** The flat color token under the gradient, and what shows if a browser cannot draw it. */
+  fallback: string;
+  /** Text color tokens this gradient must hold 4.5:1 for (tests/e2e/gradients.spec.ts). */
+  text: string[];
+  /** Layers top first, as CSS background-image lists them. */
+  value: { light: GradientLayer[]; dark: GradientLayer[] };
+  usage: string;
+}
+
 export interface DesignTokens {
   color: { tokens: ColorToken[] };
+  /** Optional: added November 1, 2026 (see its note in tokens.json). */
+  gradient?: { note?: string; tokens: GradientToken[] };
   /** families holds one CSS font stack per family, faces in double quotes as tokens.json writes them. */
   type: { fonts: FontFile[]; families: Record<FontFamily, string>; groups: TypeGroup[] };
   spacing: { tokens: ValueToken[] };
@@ -109,6 +131,34 @@ function colorValue(token: ColorToken, theme: keyof ThemeValue, known: Set<strin
     return `var(--${target})`;
   }
   return value[theme];
+}
+
+/** A stop's color as CSS: a var() reference, mixed with transparent when it carries an alpha. */
+function stopColor(stop: GradientStop, owner: string, known: Set<string>): string {
+  if (stop.color === 'transparent') return 'transparent';
+  if (!known.has(stop.color)) {
+    throw new Error(`Gradient token "${owner}" uses "${stop.color}", which is not a color token`);
+  }
+  const color = `var(--${stop.color})`;
+  if (stop.alpha === undefined || stop.alpha === 1) return color;
+  if (!(stop.alpha > 0 && stop.alpha < 1)) {
+    throw new Error(`Gradient token "${owner}" has an alpha outside 0 to 1: ${stop.alpha}`);
+  }
+  const percent = Math.round(stop.alpha * 1000) / 10;
+  return `color-mix(in srgb, ${color} ${percent}%, transparent)`;
+}
+
+function gradientLayer(layer: GradientLayer, owner: string, known: Set<string>): string {
+  if (layer.stops.length < 2)
+    throw new Error(`Gradient token "${owner}" has a layer with one stop`);
+  const stops = layer.stops.map((stop) => `${stopColor(stop, owner, known)} ${stop.at}`).join(', ');
+  return layer.type === 'linear'
+    ? `linear-gradient(${layer.angle}, ${stops})`
+    : `radial-gradient(circle at ${layer.at}, ${stops})`;
+}
+
+function gradientValue(token: GradientToken, theme: keyof ThemeValue, known: Set<string>): string {
+  return token.value[theme].map((layer) => gradientLayer(layer, token.name, known)).join(', ');
 }
 
 function block(selector: string, declarations: Declaration[], indent = ''): string[] {
@@ -191,13 +241,36 @@ export function generateTokensCss(tokens: DesignTokens): string {
   const spacing: Declaration[] = tokens.spacing.tokens.map((t) => [t.name, t.value]);
   const radius: Declaration[] = tokens.radius.tokens.map((t) => [t.name, t.value]);
   const layout: Declaration[] = tokens.layout.tokens.map((t) => [t.name, t.value]);
+  const gradients = tokens.gradient?.tokens ?? [];
+  for (const token of gradients) {
+    if (!known.has(token.fallback)) {
+      throw new Error(
+        `Gradient token "${token.name}" falls back to "${token.fallback}", which is not a color token`,
+      );
+    }
+  }
+  const lightGradients: Declaration[] = gradients.map((t) => [
+    t.name,
+    gradientValue(t, 'light', known),
+  ]);
+  const darkGradients: Declaration[] = gradients.map((t) => [
+    t.name,
+    gradientValue(t, 'dark', known),
+  ]);
 
-  const dark = [...darkColors, ...darkShadows];
+  const dark = [...darkColors, ...darkShadows, ...darkGradients];
 
   const lines: string[] = [HEADER, ''];
 
   lines.push(
-    ...block(':root', [...lightColors, ...lightShadows, ...spacing, ...radius, ...layout]),
+    ...block(':root', [
+      ...lightColors,
+      ...lightShadows,
+      ...lightGradients,
+      ...spacing,
+      ...radius,
+      ...layout,
+    ]),
   );
   lines.push('');
 
@@ -216,6 +289,18 @@ export function generateTokensCss(tokens: DesignTokens): string {
   ];
   lines.push(...block('@theme inline', theme));
   lines.push('');
+
+  // One class per gradient. The flat fallback color stays underneath, so text keeps its contrast
+  // where a browser cannot draw the gradient (color-mix() is what older browsers lack).
+  for (const token of gradients) {
+    lines.push(
+      ...cssRule(`.vcn-${token.name}`, [
+        ['background-color', `var(--${token.fallback})`],
+        ['background-image', `var(--${token.name})`],
+      ]),
+    );
+    lines.push('');
+  }
 
   for (const group of tokens.type.groups) {
     for (const style of group.styles) {

@@ -26,7 +26,7 @@ export default async function Home() {
 
   return (
     <>
-      <NavyBand>
+      <NavyBand gradient="hero">
         <Container className="py-space-8 md:py-space-10">
           <h1 className="t-display-xl max-w-3xl">
             One voice for every nonprofit in Ventura County.

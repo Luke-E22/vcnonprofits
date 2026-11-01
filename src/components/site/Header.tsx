@@ -15,6 +15,8 @@ import { NavList } from './NavList';
 export function Header() {
   return (
     <header className="border-b border-line bg-surface">
+      {/* Decoration only: a thin bar in the brand chart colors (tokens.json gradient-accent). */}
+      <div aria-hidden="true" className="vcn-gradient-accent h-1" />
       <Container className="flex flex-wrap items-center justify-between gap-x-space-5 gap-y-space-3 py-space-3">
         {/* min-h-11 makes the home link a 44px target around the 40px lockup. */}
         <Link

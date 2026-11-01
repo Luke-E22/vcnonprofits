@@ -4,16 +4,16 @@ import { Button } from '@/components/ui';
 export const MEMBER_STRIP_HEADING_ID = 'claim-heading';
 
 /**
- * The member strip at the foot of the home page (SPEC 5.1), in the second person. The band steps
- * back on surface-sunken and the words sit on a surface-raised feature panel: the secondary
- * button's pacific label holds 4.5:1 on surface, surface-raised and pacific-soft, and in light it
- * falls just short of that on surface-sunken.
+ * The member strip at the foot of the home page (SPEC 5.1), in the second person. The band carries
+ * the sand wash gradient (tokens.json gradient-wash) and the words sit on a surface-raised feature
+ * panel: the secondary button's pacific label holds 4.5:1 on surface, surface-raised and
+ * pacific-soft, the colors the wash is made of.
  */
 export function MemberStrip() {
   return (
     <Section
       aria-labelledby={MEMBER_STRIP_HEADING_ID}
-      className="border-t border-line bg-surface-sunken"
+      className="vcn-gradient-wash border-t border-line"
     >
       <Container>
         <div className="rounded-lg border border-line bg-surface-raised p-space-6 md:p-space-7">

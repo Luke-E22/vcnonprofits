@@ -24,6 +24,7 @@ Ventura County Nonprofits: Policy Agenda, Directory, News, Donor Match. A coalit
 - Light and dark from the same tokens. Test both.
 - Icons: `lucide-react`, 20px at 1.75 stroke, 16px inside Tags and buttons, always with a text label where they carry meaning.
 - Cards rest on a `line` border. Shadows only on things that float. Motion is 150ms ease-out on color and shadow, nothing else.
+- Gradients: Luke allowed them on November 1, 2026, overriding BRAND.md's "No gradients anywhere". Use only the `gradient` group in `src/design/tokens.json` (classes `.vcn-gradient-hero`, `-band`, `-wash`, `-accent`), built from color tokens. Every text color a gradient carries is listed in its `text` field and measured at 4.5:1 by `tests/e2e/gradients.spec.ts`; add a gradient there before using it behind text.
 
 ## Commands
 ```

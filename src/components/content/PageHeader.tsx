@@ -16,7 +16,7 @@ export interface PageHeaderProps {
 
 export function PageHeader({ eyebrow, title, lead, children, className }: PageHeaderProps) {
   return (
-    <section className={cx('vcn-page-header', className)}>
+    <section className={cx('vcn-page-header vcn-gradient-wash', className)}>
       <div className="vcn-container">
         {eyebrow ? <p className="t-label vcn-page-header-eyebrow">{eyebrow}</p> : null}
         <h1 className="t-display">{title}</h1>

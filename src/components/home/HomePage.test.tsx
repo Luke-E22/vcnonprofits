@@ -346,14 +346,17 @@ describe('home page', () => {
     expect(button).toHaveClass('vcn-btn-secondary');
   });
 
-  it('sets the member strip button on a raised panel, never straight on the sunken band', async () => {
-    // Light pacific on surface-sunken is 4.47:1, short of 4.5:1 for the secondary button label.
+  it('sets the member strip button on a raised panel, never straight on the wash band', async () => {
+    // The band carries the sand wash gradient; the secondary button label sits on a raised panel.
     await renderHome();
     const strip = screen.getByRole('region', { name: 'Claim your profile' });
-    expect(strip).toHaveClass('bg-surface-sunken');
+    expect(strip).toHaveClass('vcn-gradient-wash');
     const button = within(strip).getByRole('link', { name: 'Find your organization' });
     let ground: Element | null = button;
-    while (ground && !/(^|\s)bg-surface(-raised|-sunken)?(\s|$)/.test(ground.className)) {
+    while (
+      ground &&
+      !/(^|\s)(bg-surface(-raised|-sunken)?|vcn-gradient-wash)(\s|$)/.test(ground.className)
+    ) {
       ground = ground.parentElement;
     }
     expect(ground).not.toBe(strip);

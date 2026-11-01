@@ -327,6 +327,29 @@ export default function StyleguidePage() {
             ))}
           </ul>
         </Block>
+
+        <Block id="sg-gradient" title="Gradient">
+          <ul className="grid gap-space-4 sm:grid-cols-2">
+            {(tokens.gradient?.tokens ?? []).map((token) => (
+              <li
+                key={token.name}
+                className="overflow-hidden rounded-md border border-line bg-surface-raised"
+              >
+                <span aria-hidden="true" className={`block h-space-9 vcn-${token.name}`} />
+                <div className="p-space-4">
+                  <div className="t-body-strong">{token.name}</div>
+                  <div className="t-code text-ink-muted">.vcn-{token.name}</div>
+                  <p className="t-body-sm mt-space-1 text-ink-muted">{token.usage}</p>
+                  {token.text.length > 0 ? (
+                    <p className="t-caption mt-space-1 text-ink-muted">
+                      Text it carries at 4.5:1 or more: {token.text.join(', ')}
+                    </p>
+                  ) : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </Block>
       </Container>
     </>
   );
