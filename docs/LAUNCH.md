@@ -107,8 +107,8 @@ Read this once. The steps below rely on it.
 
 - [ ] **Apply the migrations in order.** Either path in `supabase/README.md` works.
   - SQL editor (nothing to install): open SQL editor, then paste and run each file in
-    `supabase/migrations` in filename order, all eleven, from `20261027000100_extensions.sql` to
-    `20261028000400_followups.sql`. Each depends on the one before it.
+    `supabase/migrations` in filename order, all twelve, from `20261027000100_extensions.sql` to
+    `20261110000100_filing_enrichment.sql`. Each depends on the one before it.
   - Supabase CLI: `supabase link --project-ref <project-ref>`, then `supabase db push`.
 
   Worked when: Table editor lists organizations, profiles, org_claims, memberships, news_items,
@@ -320,6 +320,72 @@ Netlify's interface calls a site a project in some places. These steps say site.
   1,200 rows for review. A newer IRS file moves these a little; the summary names the file's
   month. Then `/admin/data` shows the import with its counts, the home page shows its Stats with
   their source lines, and `/directory` lists the county's organizations.
+
+- [ ] **Apply the filing import's migration, if this database was set up before it existed.** A
+      project that ran all twelve migrations in step 2 already has it. Otherwise open SQL editor,
+      then paste and run `supabase/migrations/20261110000100_filing_enrichment.sql`. The code and
+      this migration can ship in either order: until it is applied the site shows no filing source
+      lines and Donor Match ranks by score alone.
+
+  Worked when: this returns 7:
+
+  ```sql
+  select count(*)
+  from information_schema.columns
+  where table_schema = 'public'
+    and table_name = 'organizations'
+    and column_name in ('mission_source', 'description_source', 'website_source',
+                        'donate_url_source', 'vector_source', 'filings_checked_at',
+                        'filing_removed');
+  ```
+
+- [ ] **Rehearse the filing import.** It fills blank profiles from public IRS filings: mission,
+      description, website, Donate link and Donor Match data (SPEC 7.6). This run writes nothing
+      to the database:
+
+  ```
+  pnpm seed:filings --dry-run
+  ```
+
+  It downloads the IRS e-file index and the Form 990-N file into `.cache/irs-filings`, reads each
+  organization's latest return and checks each filed website, at most four page fetches per site.
+  All of that stays on disk, so the real run does not repeat it. A saved site check lasts 30 days,
+  and only until the check's own rules change.
+
+  Worked when: the last lines start with `Dry run: nothing was written.` and count what a real
+  run would write. `Missions` should be near 1,289, what the county's 1,550 returns gave in
+  November 2026; newer IRS files move it a little. Any failure names the organization in the
+  lines above.
+
+- [ ] **Run the filing import** against the production database. It stops before doing any work if
+      the migration is not in, and names the file to apply.
+
+  ```
+  pnpm seed:filings
+  ```
+
+  Worked when: the last lines start with `Done.`, `/admin/data` lists a run with the source
+  `irs_filings` and its counts, and a profile that was blank shows a mission with a line under it
+  such as `Source: IRS Form 990, tax year 2024, as filed by this organization.` A claimed
+  organization and any field someone has edited or removed are left as they were.
+
+- [ ] **Run `pnpm seed:filings` again once a month,** after the IRS refresh on the 2nd, with the
+      same two keys in `.env.local`. No scheduled function runs it. The IRS adds returns through
+      the year and the refresh adds organizations. A re-run fills what is still blank and updates
+      only what the import wrote itself, so member and admin edits stay. A field someone removed
+      stays removed: the import will not refill it. A website or Donate link the import wrote is
+      taken back when the site is parked, resold or no longer names the organization, or when the
+      link is gone. A temporary failure takes nothing back. The last lines count what was taken
+      back, and `/admin/data` notes it on the run.
+
+  To let the import fill a removed field again, run this in SQL editor with the field and the
+  organization's EIN:
+
+  ```sql
+  update public.organizations
+  set filing_removed = array_remove(filing_removed, 'donate_url')
+  where ein = '123456789';
+  ```
 
 - [ ] **Take the service role key out of `.env.local`** when the seed is done, or keep the file
       only as long as you need it.
@@ -550,8 +616,9 @@ Do these on the production deploy, with Stripe in test mode, before switching St
   the Membership tab shows the membership as Ended.
 
 - [ ] **Claim a test organization both ways.** By email domain: sign in with an address at the
-      organization's website domain and claim it. By document: claim another one with a PDF, then
-      approve it at `/admin/claims`.
+      organization's website domain and claim it. Its website has to be the home page of its own
+      domain, because a page further in does not open this path. By document: claim another one
+      with a PDF, then approve it at `/admin/claims`.
 
   Worked when: the domain claim is approved at once and the profile shows Verified; the document
   claim waits in the queue, the approval verifies it, and both decision emails arrive.

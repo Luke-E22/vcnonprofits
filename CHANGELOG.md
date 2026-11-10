@@ -30,6 +30,20 @@ One line per shipped change. Newest first within a phase.
 - Donor Match asks every donor their city first, as Luke decided on October 28, 2026. SPEC 6.5 (and 5.2) put the city question second and showed it only after My city. The question keeps its id q2 so saved answers still read, and a saved version 1 result is never checked against the version 2 rules.
 - Serra Cross Conservancy is a third founding partner, Featured only for donors in Ventura, as Luke decided on October 28, 2026 (SPEC 6.4 names two). The city rule: a Featured organization (founding partner, admin comp or paid add-on) takes a Featured slot only when it is countywide or serves the donor's home city, the county option the donor named in q2 whatever q1 is, judged by servesCity (cities_served, or city_normalized when that is empty). A donor outside the county, or a saved version 1 answer set without q2, has no home city and gets countywide Featured organizations only. A Featured organization that misses the rule is left out of the results, as one under the threshold is, never shown unlabeled. Scoring, the city penalty and DonorProfile.city are unchanged, and the admin score distribution still counts the threshold alone.
 - Gradients: Luke asked on November 1, 2026 for a hero that is less dark and monochromatic, and for gradients in the theme, overriding BRAND.md's "No gradients anywhere" and its flat navy hero. design/BRAND.md and design/tokens.json stay as the kit shipped; src/design/tokens.json gains a gradient group built only from color tokens, and CLAUDE.md records the rule.
+- Filing import (SPEC 7.6, Luke, November 10, 2026): phone numbers in filings are not imported, because small groups often list a personal number.
+- Filing import: filed text is cleaned, never rewritten. Whitespace, line-break artifacts, doubled small words and all-caps text are fixed. Typos stay as filed.
+- Filing import: a Form 990-N website field that holds only an email address reads as no website, including one written as http://name@gmail.com.
+- Filing import (decided November 10, 2026): the site check allows four page fetches per site, so a redirect inside one fetch is not counted again, and one verification request to a donation platform does not read that platform's robots.txt. robots.txt and the page leave room for two Donate candidates. The check that a page names the organization is deliberately strict: half the name's words side by side, a place in the name must be on the page, and a one-word name must be at the top. Only anchors are read for Donate links, so a form button or a JavaScript button is not found.
+- Filing import: run it by hand once a month, after the IRS refresh on the 2nd (docs/LAUNCH.md step 5). The design sets no schedule, and filings arrive through the year.
+- Filing import, same-period returns (decided November 10, 2026): when an organization has two returns for one tax period, the later submission wins, because a second return for a period is an amendment.
+- Filing import, shared names (decided November 10, 2026): the name on the filing is also tried when the site check looks for the organization's name, so an organization the Directory lists under a national or legal name can still pass.
+- Filing import, a partly edited profile (decided November 10, 2026): the source line stays where it is, under the mission and description. When both show and only one is still as filed, the line says which one it covers.
+- Filing import: the note under a filled field on the member's form follows the saved row, so it stays after a refused save and goes once a change is saved.
+- Filing import, Donate links: a donate page names the organization when a visitor can read the name anywhere on that page. Title and meta tags are read even from a hidden element, because some frameworks stream them there. A section of a larger site with nothing marking where it ends, such as a filed page addressed by its query, admits no Donate link. WordPress.com's login redirect does not count as a script forward to a stranger, because every page it hosts has one.
+- Filing import, parked pages: gambling text in the body takes 3 different terms. A domain's own label stops counting as the organization's name only when it is written in lower case and runs two words of the name together, so a brand written FurryFunding still counts.
+- Filing import, text: a sentence under 30 words that cites a schedule, a part and line or Form 990 counts as pointing at the form. Preparer software's cut lengths are taken to be 1,000 characters, where a text with no end mark is always cut, and 40, 50 and 55, where the last word decides. A paired single tilde is escaped, because the site's Markdown parser strikes it through.
+- Donor Match ties: among equal scores an organization with a website or a Donate link goes first, as approved. NEAR_TIE_BAND in src/lib/match/assemble.ts is zero, so only equal scores tie. Featured organizations always rank on their real score, and featured_min_score reads the real score.
+- Donor Match classification from filing text is rules-based: fixed phrase lists in src/lib/match/classify-lexicon.ts, no model and no network, so the same text always gives the same vector. Setting a vector takes 3 points of evidence for the strongest cause, and overturning an IRS category that names a cause takes 6. Program lines count in full up to 9 points for one cause, then at a quarter. A defining name (a church, a Rotary club, a homeowners association) puts its cause first.
 
 ## Phase 0: Scaffold and design
 
@@ -619,9 +633,60 @@ One line per shipped change. Newest first within a phase.
 - Add tests/e2e/gradients.spec.ts: it hides the text in each gradient area, screenshots the background and checks every pixel against each text color the gradient carries, in light and dark at desktop and phone widths. Worst cases: hero muted text 4.93:1 (light, phone), footer muted text 4.9:1 (dark), page header Pacific text 4.52:1 (light, the plain sand).
 - Show the gradients in the styleguide.
 
+## IRS profile import
+
+Luke approved this on November 10, 2026. SPEC 7.6 has the rules.
+
+- Add the IRS filing readers: the e-file index and the latest-return pick, the Form 990-N file, the parser for Forms 990, 990-EZ and 990-PF, and a reader that fetches one return by byte range or from a disk cache. All 1,550 county returns on disk parse with 0 failures (src/lib/irs/filings/filing-index.ts, epostcard.ts, parse-return.ts, efile-reader.ts).
+- Add filed text cleaning, all-caps to sentence case with a proper noun list, and the mission and markdown description composed from a return. Over the 1,550 returns: 1,289 missions, 1,147 descriptions, none over a limit (src/lib/irs/filings/clean-text.ts, compose-profile.ts, src/data/proper-nouns.ts).
+- Add the website check and the Donate link finder. On a live sample of 60 filed websites, before the corrections below, 42 were accepted and 18 rejected, and 28 Donate links were found (src/lib/irs/filings/site-fetch.ts, site-check.ts, donate-link.ts).
+- Add Donor Match classification from filed text. Of the 1,550 organizations, 1,212 classify and 338 keep their NTEE seed (src/lib/match/classify-text.ts, classify-lexicon.ts).
+- Add migration 20261110000100_filing_enrichment.sql: the source columns, filings_checked_at, the trigger that clears a source when a person edits the value, apply_filing_enrichment for the service role only, and can_act on match_candidates (scripts/db-check/rls.mjs covers it).
+- Leave the filing columns out of the IRS seed row: only apply_filing_enrichment writes them, so the monthly refresh can still insert a new organization on a database that does not have the migration yet (src/lib/irs/run-import.ts).
+- Add the filing import run behind pnpm seed:filings, which fills blanks only and has a --dry-run that writes nothing (src/lib/irs/filings/enrich.ts, scripts/enrich-filings.ts).
+- Show a source line under filed text on a profile, "Source: IRS Form 990, tax year 2024, as filed by this organization.", and under the buttons a note naming the host of a Donate link the import found. Both are plain caption text and read as absent on a database without the migration (src/app/directory/[slug]/page.tsx, profile.ts).
+- Add can_act to OrgCandidate: read from match_candidates, derived from the website or Donate link in preview mode, and false when missing (src/lib/match/types.ts, src/lib/data/shared.ts, fixtures.ts, supabase.ts).
+- Break Donor Match ties in favor of an organization a donor can act on, with no change to any score, the threshold or the disclosure. Founding partner clearance is unchanged at 96.0%, 96.5% and 78.9%.
+- Record the import in SPEC sections 4, 6.4, 6.6 and 7.6, the launch checklist and the README.
+
+### Corrections after review
+
+Decided November 10, 2026. SPEC 4, 5.10, 6.6 and 7.6 have the rules.
+
+- Keep a filed mission however short: a program line never replaces it, and the programs stay in the description (src/lib/irs/filings/compose-profile.ts).
+- Show a mission the filer's software cut off as cut, ending at its last whole word with an ellipsis (src/lib/irs/filings/clean-text.ts).
+- Take form labels off program lines and drop sentences that only point at the tax form (src/lib/irs/filings/compose-profile.ts, clean-text.ts).
+- Stop reading a period after e.g., i.e., a state abbreviation or Ventura Co. as the end of a sentence (src/lib/irs/filings/clean-text.ts).
+- Apply 104 capitalization fixes from reading the county's all-caps filings (src/data/proper-nouns.ts, src/lib/irs/filings/clean-text.ts).
+- Escape Markdown only where it would act, so a member editing a seeded description sees the text as filed, and break every bare address, including one after an underscore, so filed text cannot render a link (src/lib/irs/filings/compose-profile.ts).
+- Remember a removal: a person who blanks a mission, description, website or Donate link adds it to organizations.filing_removed, and the import will not refill it (20261110000100_filing_enrichment.sql, src/lib/irs/filings/enrich.ts).
+- Take back a website or Donate link the import wrote when a later run finds the site parked, resold or no longer naming the organization, or the link gone. A temporary failure takes nothing back (apply_filing_enrichment, src/lib/irs/filings/enrich.ts).
+- Keep cause areas someone picked: the import writes them only while they and the vector are still the NTEE seed, and cause areas compare as sets, so a form that only reorders them edits nothing (20261110000100_filing_enrichment.sql, src/lib/irs/filings/enrich.ts).
+- Leave updated_at alone when a run only stamps filings_checked_at, so the sitemap does not report unchanged profiles as changed (20261110000100_filing_enrichment.sql).
+- Make the organization speak for a Donate link: named at the top of its site or on the donate page, with a dependent word such as PTA or Foundation among what matched, on a page that really asks for money (src/lib/irs/filings/site-check.ts, donate-link.ts).
+- Refuse more uncertain links: more than one platform account on a page, hidden anchors and visitors' links, a meta refresh or script forward to a stranger, a sibling on a shared host, a PayPal form with no payee, and a link longer than the edit forms accept (src/lib/irs/filings/donate-link.ts).
+- Catch more lapsed domains: more parked and for-sale wording, a lander titled with its own domain, and gambling text in the body (src/lib/irs/filings/site-check.ts).
+- Bound the work one hostile page can cause, with caps on what is read and loops in place of regular expressions that go quadratic (src/lib/irs/filings/site-check.ts, donate-link.ts, src/lib/claims/domain.ts).
+- Keep a stored website's query apart from tracking parameters, so the profile links to the page that was checked (src/lib/irs/filings/site-check.ts).
+- Read the robots.txt group that names this crawler, and read no page while robots.txt answers with a server error. That counts as a temporary failure, so it takes nothing back and the next run asks again (src/lib/irs/filings/site-check.ts).
+- Save each site check with a version, so a run acts on no verdict from older rules, and stop saving a temporary failure (src/lib/irs/filings/enrich.ts).
+- Take the website from the newest filing that gives one, pass over a Form 990-N more than three tax years behind, and give an organization whose newest filing is final or terminated no website or Donate link (src/lib/irs/filings/enrich.ts, parse-return.ts).
+- Never let a filing with an older tax year replace text from a newer one, and use the saved index when the IRS has no such file today (src/lib/irs/filings/enrich.ts, 20261110000100_filing_enrichment.sql).
+- Stop one bad answer from the IRS failing a batch for the rest of the run (src/lib/irs/filings/efile-reader.ts).
+- Stop a website past the home page opening the instant email domain claim, on the claim page and in claim_email_domain_matches (src/lib/claims/domain.ts, 20261110000100_filing_enrichment.sql).
+- Name the text a filing source line covers when the mission and description both show and only one has a source: "Source for the mission: IRS Form 990, tax year 2024, as filed by this organization." (src/app/directory/[slug]/profile.ts).
+- Say under Directory cards, search results and Donor Match results where missions come from, in one static sentence that needs no migration (src/app/directory/copy.ts, src/app/match/results/[id]/copy.ts).
+- Tell a member what was filled in for them: a caption under the mission, description, website and Donate page while each still has a source. The Profile tab reads the member's own row with select('*'), so it still works before the migration (src/components/dashboard/ProfileForm.tsx, src/app/dashboard/page.tsx, _lib/member.ts).
+- Add the description to the admin organization edit, limit 10,000 characters. Blanking it is allowed, and a browser's line breaks are stored as the text's own, so saving the form for another reason does not count as an edit (src/lib/admin/organizations.ts, src/components/admin/OrganizationEditForm.tsx, src/app/admin/organizations/actions.ts).
+- Correct the record: generic purposes of up to three words are dropped, and the classification count leaves out names with no filed text (CHANGELOG.md, SPEC.md).
+
 ## Open questions for Luke
 
 Beyond SPEC.md section 14, which still stands in full:
+
+- Filing import, blank missions: 46 of the 1,335 Form 990 and 990-EZ returns give no usable mission, and 39 of those have usable programs, which go in the description. A program line never replaces a filed mission, and none fills a blank one today. Say if the first program should fill a blank mission.
+- Filing import, email domain claims: a website the import wrote opens the instant email domain claim when it is the home page of its own domain, with only the automated site check behind it. Say if those claims should wait in the admin queue until someone has looked.
+- Filing import, near ties: only equal scores count as ties today. On the 3,291 eligible organizations and 300 sample donors in the final dry run, the top three results a donor can act on are 49.6% with exact ties, and would be 71.4% if scores within 0.03 counted as tied, at an average cost of 0.006 of score per changed slot. Say if near ties should count.
 
 - Featured threshold: at featured_min_score 0.30, with question bank version 2, New West Symphony clears in 96.0% of 200 random quizzes and Startup Ventura in 96.5% (92.5% and 95.5% with version 1). Keep 0.30 or tune it.
 - Policy Agenda sign-on: the schema gates it on a verified profile (SPEC 4 and 5.9). If a paid membership should gate it too (SPEC 5.10 and 8.1 read that way), can_sign_on is the one-line change.

@@ -36,6 +36,7 @@ pnpm typecheck
 pnpm db:types       regenerate Supabase types after a migration
 pnpm seed:irs       download and import the IRS BMF for Ventura County
 pnpm seed:propublica
+pnpm seed:filings   fill profiles from IRS filings (--dry-run to preview)
 pnpm tokens         regenerate tokens.css from tokens.json
 ```
 

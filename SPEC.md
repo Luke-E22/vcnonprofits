@@ -83,9 +83,12 @@ sort_name           text
 street, city, state, zip  text
 city_normalized     text                        -- one of the ten cities or an unincorporated area, see 7.2
 website             text
+website_source      text                        -- the filing label, as in mission_source, while website is as the filing import wrote it, else null
 phone               text
-mission             text                        -- member-editable; seeded empty
+mission             text                        -- seeded from IRS filings (7.6); member-editable; never overwritten once edited
+mission_source      text                        -- 'Form 990, tax year 2024' while mission is as the filing import wrote it, else null
 description         text                        -- longer, member-editable, markdown
+description_source  text                        -- the filing label, as in mission_source, while description is as the filing import wrote it, else null
 logo_path           text                        -- Supabase Storage, members only
 ntee_code           text
 cause_areas         text[]                      -- from the fixed list in 6.3
@@ -100,15 +103,21 @@ verified            boolean default false       -- true only when a claim is app
 featured            boolean default false       -- true only with an active Featured add-on or founding status
 founding_partner    boolean default false       -- New West Symphony, Startup Ventura
 donate_url          text                        -- member-editable
+donate_url_source   text                        -- the page the link was found on, while donate_url is as the filing import wrote it, else null
 donor_match_eligible boolean default true       -- false for private foundations, revoked orgs, and orgs that opt out
-match_vector        jsonb                       -- see 6.4; seeded from NTEE, member-editable
+match_vector        jsonb                       -- see 6.4; seeded from NTEE and IRS filings (7.6); member-editable; never overwritten once edited
+vector_source       text                        -- 'filing_text' while match_vector and cause_areas are as the filing import wrote them, else null
 cities_served       text[]                      -- member-editable; empty = unknown
 countywide          boolean default false
 source              text                        -- 'irs_bmf' | 'manual'
 irs_last_seen_at    timestamptz
+filings_checked_at  timestamptz                 -- when the filing import last examined this organization
+filing_removed      text[] default '{}'         -- which of mission, description, website and donate_url a person blanked; the import never refills these
 search_tsv          tsvector generated          -- name, mission, city, cause_areas
 ```
 Indexes: `gin(search_tsv)`, `gin(name gin_trgm_ops)`, `btree(city_normalized)`, `gin(cause_areas)`, `btree(featured) where featured`.
+
+Luke's decision of November 10, 2026: `mission`, `description`, `website`, `donate_url`, `cause_areas` and `match_vector` are seeded from public IRS filings (section 7.6). A source column being set means the value is still exactly what the import wrote. An edit by a member or an admin clears it, and the import never writes over an edit. A field a person removes stays removed: blanking `mission`, `description`, `website` or `donate_url` adds it to `filing_removed`, and the import will not refill it. Members cannot write the source columns or `filing_removed`.
 
 ### profiles  (own row read/write; admin all)
 ```
@@ -259,7 +268,7 @@ The first position to ship, drafted by Luke, is the county contracting study. Wo
 
 ### 5.10 Claim `/claim/[slug]`
 - Sign in by magic link. Two verification paths:
-  1. Email domain match: the signer's email domain equals the org's website domain. Auto-approve, set `verified=true`, `claimed_by`, `profiles.role='member'`, `profiles.org_id`.
+  1. Email domain match: the signer's email domain equals the org's website domain. Auto-approve, set `verified=true`, `claimed_by`, `profiles.role='member'`, `profiles.org_id`. A website past the home page, such as a chapter page on a national site, does not open this path (section 7.6).
   2. Document: upload an IRS determination letter or a board resolution to private Storage. Creates a pending claim. Admin approves in `/admin/claims`. Email the claimant on decision.
 - A claim does not require payment. Membership is a separate step, offered immediately after approval: "Your profile is verified. Join to post news and sign the agenda."
 - One claim per org. A second claim on a claimed org goes to admin as a dispute.
@@ -307,7 +316,7 @@ Plus `cities_served[]` and `countywide` on the organization, and `city` on the d
 The ten `cause.*` keys above are the Directory's cause area list, with these display names: Arts and culture, Education, Youth, Economic opportunity, Food, housing and crisis, Health, Environment, Animals, Seniors, Community and civic life.
 
 ### 6.4 Seeding organization vectors from NTEE
-Map the NTEE major group letter to a starting vector. Members can edit theirs in the dashboard; unclaimed orgs keep the seed.
+Map the NTEE major group letter to a starting vector. Members can edit theirs in the dashboard. An unclaimed org keeps the seed unless its IRS filing says enough (below).
 
 | NTEE | cause weights | beneficiary | horizon |
 |---|---|---|---|
@@ -325,6 +334,8 @@ Map the NTEE major group letter to a starting vector. Members can edit theirs in
 | U, V, Y, Z | community_civic 0.4 | community 0.5 | build 0.5 |
 
 `size.small = 1` when revenue is under $1M, `size.established = 1` when over $1M, both 0.5 when unknown. `giving.money = 1` for everyone; `giving.time` and `giving.events` default 0.5 and are member-editable.
+
+When the filing says enough, its text overrides the NTEE seed (Luke's decision of November 10, 2026; the import is section 7.6). Fixed rules in `src/lib/match/classify-text.ts` read the organization's name, mission and program descriptions. The cause weights and `cause_areas` come from the text, and beneficiaries and horizon come from it when it speaks to them. `size.*` stays as seeded, `giving.money` stays 1, and `giving.time` and `giving.events` rise only on evidence. Overturning an IRS category that names a cause takes more evidence than agreeing with it. When the text says too little, the organization keeps its seed. Founding partners and vectors someone has edited are never touched.
 
 Founding partner seed vectors, set in the seed script and marked `founding_partner=true, featured=true, countywide=true, verified=true`:
 - **New West Symphony**: arts_culture 1.0, education 0.7, youth 0.7, community_civic 0.3; children 0.6, community 0.7; events 1.0, money 1.0, time 0.4; build 0.8, relief 0.1. [CONFIRM EIN and website with Luke; he sits on the board.]
@@ -407,9 +418,9 @@ clamp 0..1
 Only `donor_match_eligible = true` and `irs_status = 'active'` organizations are scored.
 
 Result assembly:
-1. Rank all eligible organizations by score.
+1. Rank all eligible organizations by score. Equal scores go to an organization a donor can act on, one with a website or a Donate link (Luke's decision of November 10, 2026), then to a verified organization, then order by a hash of the organization id seeded with the donor's answers, then by id. This only orders the list: a score itself never changes, the threshold in step 2 reads the real score, and Featured organizations rank on their real score.
 2. Featured set = `featured = true` with an active membership (or founding partner) and `score >= settings.match.featured_min_score`.
-3. Take up to `settings.match.featured_max_slots` from the featured set, highest score first.
+3. Take up to `settings.match.featured_max_slots` from the featured set, highest real score first.
 4. Fill the remaining slots up to `settings.match.results_count` with the highest non-featured organic results.
 5. Never show the same org twice. Always leave at least one organic slot.
 6. Record `result_org_ids` and `featured_org_ids` in `quiz_results`.
@@ -444,6 +455,45 @@ Monthly cron pulls the new BMF, upserts by EIN, marks orgs no longer present as 
 
 ### 7.5 First-run output
 The seed script prints a summary Luke can quote with its date: total organizations imported, by city, by cause area, sum of REVENUE_AMT where present. It writes the same summary to `settings.stats.*` so the home page Stats and their source lines are generated, not typed.
+
+### 7.6 Filing import
+Luke's decision of November 10, 2026. The BMF carries no mission, website or Donate link, so most of the Directory has none. `pnpm seed:filings` fills those blanks from public IRS filings, then derives Donor Match data from the filed text. It runs after the BMF import and again each month; `docs/LAUNCH.md` has the steps.
+
+**Sources.** The latest e-filed Form 990, 990-EZ or 990-PF, found through the IRS e-file index, and the latest Form 990-N e-Postcard. Latest means the newest tax period, then 990 over 990-EZ over 990-PF, then the later submission, because a second return for one period is an amendment.
+
+| Form | Mission | Programs | Website |
+|---|---|---|---|
+| 990 | Part III line 1, else Part I line 1 | Part III program service descriptions | Yes |
+| 990-EZ | Primary exempt purpose | Part III program service descriptions | Yes |
+| 990-PF | No | No | Yes |
+| 990-N | No | No | Yes, unless the filing is marked terminated or is more than three tax years behind the organization's newest filing |
+
+The website comes from the newest filing that gives a usable one, and from the e-filed return when the two share a tax year. An organization whose newest filing is a final return or a terminated Form 990-N gets no website or Donate link, because no site is looked at for it. A website or Donate link an earlier run wrote is taken back, and the organization's mission, description and Donor Match data are still written. A mission line that points to Schedule O is read from the Schedule O entry it points to. Phone numbers are not imported, because small groups often list a personal number.
+
+**Text.** Cleaned, never rewritten: whitespace, line-break artifacts, dashes used as punctuation, doubled small words, all-caps to sentence case. Typos stay as filed. Non-answers, pointers elsewhere, sentences that only point at a schedule, part or line of the form, form labels at the head of a program line and generic purposes of up to three words are dropped. A mission comes only from the lines in the table above or the Schedule O entry they point to. It is never replaced by a program line, however short it is, and with no usable filed mission it stays blank and the programs still go in the description. A mission the filer's software cut off ends at its last whole word with an ellipsis. `mission` holds at most 500 characters, cut at a sentence or a word. `description` is markdown of at most 10,000 characters: the whole mission when it had to be cut, then up to five program descriptions under "Programs reported to the IRS:", leaving out a program whose words sit inside the mission. Markdown is escaped only where it would act, and a bare web address is broken with an invisible character, so filed text cannot render a link.
+
+**Fill rules.** Fill blanks only. The database function `apply_filing_enrichment`, the import's only write to `organizations`, holds the same rules under a row lock.
+- An organization with `claimed_by` set is skipped entirely. A claimed organization is the member's.
+- `mission`, `description`, `website` and `donate_url` are written only when the stored value is blank or its source column is set. A filing with an older tax year never replaces text from a newer one.
+- A field a person removes stays removed: the import will not refill it. A trigger adds the field to `filing_removed` when a member or an admin blanks it.
+- `match_vector` and `cause_areas` are written together, only when the organization is not a founding partner and either `vector_source` is set or the stored vector and cause areas are still the NTEE seed's.
+- A website is written only from a site that passed the site check. A website someone typed stays, and the Donate link is looked for there. Otherwise it is looked for on the filed website.
+
+**Taking a link back.** A website the import wrote is taken back on a later run when the site is parked, resold or no longer names the organization. A Donate link the import wrote goes then too, and also when the link is gone, when the site names more than one organization, when the website beside it can no longer be read as an address, and when the site stops serving a web page, closes itself to us in robots.txt or answers that the page is gone (404 or 410). A temporary failure takes nothing back: a site that does not answer, or answers 403, 429 or a server error, is asked again on the next run, for a page or, with a server error, for robots.txt. A failed check of a different address from a newer filing takes nothing back either, because it says nothing about the site on the profile. Only a value still marked as the import's own is taken back, and a founding partner keeps what it has.
+
+**Site check.** A filed website reaches a profile only when it loads and belongs to the organization. When in doubt the answer is no: an empty website field costs little, and a stranger's site on a profile can cost a donor money. The check sends the generic user agent `Mozilla/5.0 (compatible; nonprofit-directory-link-check/1.0)`, honors robots.txt, where a group that names it replaces the group for everyone, and allows four page fetches per site, https first, then http. One verification request to a donation platform does not read that platform's robots.txt. It rejects a field that cannot be repaired into a web address, a site robots.txt closes to us, a host that does not answer, an HTTP error, a response that is not a web page, a parked or placeholder page, and a page that does not plainly name the organization. While robots.txt answers with a server error nothing else on that site is read, and the run counts it as an HTTP error. The name on the filing is tried as well as the Directory's, because some organizations are listed under a national or legal name. The website stored is the address the check landed on, without tracking parameters, and without its query if keeping it would pass the 500 characters the edit forms accept.
+
+**Donate link rule.** A wrong link sends someone's money to the wrong place, so anything uncertain is left out and the profile shows no Donate button. A link is read only from a site that passed the site check. It is found only on the organization's own site or a known donation platform (the commented list in `src/lib/irs/filings/donate-link.ts`), and it has to say it takes money, not goods or in-kind gifts. It is kept only when the organization is named at the top of its site or on the donate page and, on the organization's own site, when the page really asks for money. A name with a dependent word such as PTA or Foundation needs that word where it is named, so a PTA does not get its school's link. Only a plain link a visitor can see counts: hidden links, links marked as written by visitors, and form or script buttons do not. A page that is a section of a larger site, such as a chapter page on a national site, gives only links inside that section. A platform link has to be a live page for one account, so a platform's home page or a PayPal form with no payee is not a link, and a page that carries more than one platform account gives no platform link, because nothing says which is its own. A link longer than the 500 characters the edit forms accept is never stored. A site that names more than one organization in the Directory gives none of them a link. The site still never processes a donation (section 12).
+
+**What the public sees.** In About, under the mission and description, a `caption` line: "Source: IRS Form 990, tax year 2024, as filed by this organization." It shows only when `mission_source` or `description_source` is set, and names both when they differ. When the mission and description both show and only one has a source, the line names it: "Source for the mission: IRS Form 990, tax year 2024, as filed by this organization." or "Source for the description: IRS Form 990, tax year 2024, as filed by this organization." Under the website and Donate buttons, only when `donate_url_source` is set, a `caption` line: "We found this Donate link on the organization's website. It opens example.org." Directory cards, search results and Donor Match results carry the mission like any other, and the caption under each list ends with one static sentence: "Missions come from each organization or its latest IRS filing."
+
+**What a member sees.** On the dashboard's Profile tab, a field that still has a source carries a `caption` hint under it, so the one person who can check the value knows where it came from. Mission and description: "From your latest IRS filing. Edit it to make it yours." Website: "From your latest IRS filing." Donate page: "We found this on your website. Check that it goes to your donation page." The tab reads the member's own row with `select('*')`, so it still works before the migration.
+
+**Corrections.** An admin can correct or remove a filed mission, description (limit 10,000 characters), website or Donate link at `/admin/organizations/[id]`. Under the fill rules, a value removed there stays removed.
+
+**Claims.** A website past the home page, such as a chapter page on a national site, no longer opens the instant email domain claim in 5.10, because an address at that domain proves nothing about one chapter. The claimant uploads a document instead. The claim page and `claim_email_domain_matches` hold the same rule.
+
+**Shipping order.** The code and the migration `20261110000100_filing_enrichment.sql` can ship in either order. Without the migration the source columns and `can_act` are absent: no source lines or member hints show and Donor Match ranks by score alone. The sentence about missions under each list is static and shows either way.
 
 ---
 
