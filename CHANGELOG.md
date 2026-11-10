@@ -679,6 +679,7 @@ Decided November 10, 2026. SPEC 4, 5.10, 6.6 and 7.6 have the rules.
 - Tell a member what was filled in for them: a caption under the mission, description, website and Donate page while each still has a source. The Profile tab reads the member's own row with select('*'), so it still works before the migration (src/components/dashboard/ProfileForm.tsx, src/app/dashboard/page.tsx, _lib/member.ts).
 - Add the description to the admin organization edit, limit 10,000 characters. Blanking it is allowed, and a browser's line breaks are stored as the text's own, so saving the form for another reason does not count as an edit (src/lib/admin/organizations.ts, src/components/admin/OrganizationEditForm.tsx, src/app/admin/organizations/actions.ts).
 - Correct the record: generic purposes of up to three words are dropped, and the classification count leaves out names with no filed text (CHANGELOG.md, SPEC.md).
+- Try a filing import write again when the connection drops, up to five times over about half a minute. In the first live run, 37 of the 3,855 writes failed this way in one burst (scripts/enrich-filings.ts).
 
 ## Open questions for Luke
 

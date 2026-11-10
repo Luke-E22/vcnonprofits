@@ -313,6 +313,48 @@ describe('SupabaseFilingStore', () => {
     });
   });
 
+  function droppingClient(failures: number) {
+    let calls = 0;
+    const client = createClient<Database>('https://example.supabase.co', 'service-role-key', {
+      global: {
+        fetch: (async () => {
+          calls += 1;
+          if (calls <= failures) throw new TypeError('fetch failed');
+          return new Response(JSON.stringify(['mission']), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }) as unknown as typeof fetch,
+      },
+      auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
+    });
+    return { client, calls: () => calls };
+  }
+
+  it('tries a write again when the connection drops', async () => {
+    const { client, calls } = droppingClient(3);
+    const store = new SupabaseFilingStore(client, 10, () => 0);
+    await expect(store.apply('id-7', PATCH, null, [], [])).resolves.toEqual(['mission']);
+    expect(calls()).toBe(4);
+  });
+
+  it('gives up on a write after five dropped connections', async () => {
+    const { client, calls } = droppingClient(99);
+    const store = new SupabaseFilingStore(client, 10, () => 0);
+    await expect(store.apply('id-7', PATCH, null, [], [])).rejects.toThrow('fetch failed');
+    expect(calls()).toBe(5);
+  });
+
+  it('does not repeat a write the database refused', async () => {
+    const { calls, client } = recordedClient(
+      () => ({ code: '23514', message: 'violates check constraint' }),
+      () => 400,
+    );
+    const store = new SupabaseFilingStore(client, 10, () => 0);
+    await expect(store.apply('id-7', PATCH, null, [], [])).rejects.toThrow('violates check');
+    expect(calls).toHaveLength(1);
+  });
+
   it('sends a null for a stored vector that is not there', async () => {
     const { calls, client } = recordedClient(() => []);
     await new SupabaseFilingStore(client).apply('id-7', PATCH, undefined, [], []);

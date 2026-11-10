@@ -40,6 +40,9 @@ export const DEFAULT_CACHE_DIR = path.join(ROOT, '.cache', 'irs-filings');
 
 /** Rows per page when reading candidates. */
 export const PAGE_SIZE = 1000;
+/** Attempts at one write when the connection drops, spread over about half a minute. */
+const WRITE_ATTEMPTS = 5;
+const firstWriteRetryMs = 2000;
 
 export const USAGE = [
   'Usage: pnpm seed:filings [--dry-run] [--limit <n>] [--report <path>] [--skip-sites] [--refresh-sites]',
@@ -134,6 +137,8 @@ export class SupabaseFilingStore implements FilingStore {
   constructor(
     private readonly supabase: SupabaseClient<Database>,
     private readonly pageSize = PAGE_SIZE,
+    private readonly retryDelayMs: (attempt: number) => number = (attempt) =>
+      firstWriteRetryMs * 2 ** attempt,
   ) {}
 
   async assertMigrationApplied(): Promise<void> {
@@ -173,18 +178,22 @@ export class SupabaseFilingStore implements FilingStore {
     expectedCauseAreas: readonly string[],
     clear: readonly ClearableField[],
   ): Promise<string[]> {
-    const { data, error } = await this.supabase.rpc('apply_filing_enrichment', {
-      p_org_id: id,
-      p_patch: patch,
-      p_expected_vector: (expectedVector ?? null) as Json,
-      p_expected_cause_areas: [...expectedCauseAreas],
-      p_clear: [...clear],
-    });
-    if (error) {
+    for (let attempt = 0; ; attempt += 1) {
+      const { data, error } = await this.supabase.rpc('apply_filing_enrichment', {
+        p_org_id: id,
+        p_patch: patch,
+        p_expected_vector: (expectedVector ?? null) as Json,
+        p_expected_cause_areas: [...expectedCauseAreas],
+        p_clear: [...clear],
+      });
+      if (!error) return data ?? [];
       if (MISSING_MIGRATION_CODES.has(error.code)) throw new MissingMigrationError();
-      throw new Error(`Updating organization ${id} failed: ${error.message}`);
+      // A dropped connection says nothing about the row, and repeating this write changes nothing.
+      if (!/fetch failed/i.test(error.message) || attempt + 1 >= WRITE_ATTEMPTS) {
+        throw new Error(`Updating organization ${id} failed: ${error.message}`);
+      }
+      await new Promise((done) => setTimeout(done, this.retryDelayMs(attempt)));
     }
-    return data ?? [];
   }
 
   async insertRunLog(row: TablesInsert<'import_logs'>): Promise<void> {
