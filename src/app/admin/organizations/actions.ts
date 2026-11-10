@@ -94,6 +94,7 @@ export async function updateOrganization(
   const parsed = organizationEditSchema.safeParse({
     name: formText(formData, 'name'),
     mission: formText(formData, 'mission'),
+    description: formText(formData, 'description'),
     website: formText(formData, 'website'),
     donate_url: formText(formData, 'donate_url'),
     cause_areas: formList(formData, 'cause_areas'),

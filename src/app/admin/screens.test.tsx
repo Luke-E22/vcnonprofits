@@ -625,6 +625,7 @@ describe('Organizations', () => {
           id: ORG_ID,
           name: 'New West Symphony',
           mission: null,
+          description: null,
           website: null,
           donate_url: null,
           cause_areas: ['arts_culture'],
@@ -663,6 +664,7 @@ describe('Organizations', () => {
         id: ORG_ID,
         name: 'New West Symphony',
         mission: '',
+        description: '',
         website: 'https://newwestsymphony.org',
         donate_url: '',
         cause_areas: ['arts_culture', 'education'],
@@ -683,6 +685,7 @@ describe('Organizations', () => {
     expect(update.values).toEqual({
       name: 'New West Symphony',
       mission: null,
+      description: null,
       website: 'https://newwestsymphony.org',
       donate_url: null,
       cause_areas: ['arts_culture', 'education'],
@@ -692,6 +695,122 @@ describe('Organizations', () => {
       featured_comped: true,
       founding_partner: false,
       admin_hidden: false,
+    });
+  });
+
+  describe('the description', () => {
+    /** The description an update wrote after the admin form sent `description`. */
+    async function savedDescription(description: string) {
+      const state = await updateOrganization(
+        IDLE_STATE,
+        form({ id: ORG_ID, name: 'New West Symphony', description }),
+      );
+      const update = fake.calls.find((call) => isQuery(call, 'organizations', 'update'));
+      return { state, values: (update as RecordedQuery | undefined)?.values };
+    }
+
+    it('shows the stored text in a labeled box that holds 10,000 characters', async () => {
+      fakeWith((call) =>
+        isQuery(call, 'organizations', 'select') && single(call)
+          ? {
+              data: {
+                ...ORGANIZATION,
+                description: 'Concerts in Thousand Oaks.\n\n- Youth orchestra',
+              },
+            }
+          : undefined,
+      );
+      render(await AdminOrganizationPage({ params: Promise.resolve({ id: ORG_ID }) }));
+      const box = screen.getByLabelText('Description');
+      expect(box.tagName).toBe('TEXTAREA');
+      expect(box).toHaveValue('Concerts in Thousand Oaks.\n\n- Youth orchestra');
+      expect(box).toHaveAttribute('maxlength', '10000');
+      expect(box).toHaveAccessibleDescription(/Markdown/);
+    });
+
+    it('saves a corrected description', async () => {
+      const { state, values } = await savedDescription('A corrected description.');
+      expect(state.status).toBe('ok');
+      expect(values).toMatchObject({ description: 'A corrected description.' });
+    });
+
+    it('removes a description left blank, spaces included', async () => {
+      const { state, values } = await savedDescription('  \n ');
+      expect(state.status).toBe('ok');
+      expect(values).toMatchObject({ description: null });
+    });
+
+    it('stores the line breaks a browser sends as the ones the text already had', async () => {
+      // Otherwise saving the form for any reason would look like an edit of a filed description.
+      const { values } = await savedDescription('First.\r\n\r\n- One\r\n- Two\r');
+      expect(values).toMatchObject({ description: 'First.\n\n- One\n- Two' });
+    });
+
+    it('counts a line break once toward the limit', async () => {
+      const filled = `${'a'.repeat(5_000)}\r\n${'b'.repeat(4_999)}`;
+      const { state, values } = await savedDescription(filled);
+      expect(state.status).toBe('ok');
+      expect((values as { description: string }).description).toHaveLength(10_000);
+    });
+
+    it('refuses more than 10,000 characters, keeps what was typed and writes nothing', async () => {
+      const long = 'a'.repeat(10_001);
+      const { state } = await savedDescription(long);
+      expect(state.status).toBe('error');
+      expect(state.fieldErrors.description).toBe(
+        'Keep the description to 10,000 characters or fewer.',
+      );
+      expect(state.values?.description).toEqual([long]);
+      expect(fake.writes()).toEqual([]);
+    });
+
+    it('shows a refused description under its box and keeps what was typed', async () => {
+      const user = userEvent.setup();
+      const refusal = 'Keep the description to 10,000 characters or fewer.';
+      const action = vi.fn(async (_state: AdminActionState, formData: FormData) =>
+        actionError(
+          'Check the fields marked below.',
+          { description: refusal },
+          [],
+          formValues(formData),
+        ),
+      );
+      render(
+        <OrganizationEditForm
+          action={action}
+          organization={{
+            id: ORG_ID,
+            name: 'New West Symphony',
+            mission: null,
+            description: 'As stored.',
+            website: null,
+            donate_url: null,
+            cause_areas: [],
+            cities_served: [],
+            countywide: false,
+            donor_match_eligible: true,
+            featured_comped: false,
+            founding_partner: false,
+            admin_hidden: false,
+            merged: false,
+          }}
+        />,
+      );
+      const box = screen.getByLabelText('Description');
+      await user.clear(box);
+      await user.type(box, 'Typed by the admin.');
+      await user.click(screen.getByRole('button', { name: 'Save changes' }));
+      expect(await screen.findByText(refusal)).toBeInTheDocument();
+      expect(screen.getByLabelText('Description')).toHaveValue('Typed by the admin.');
+      expect(screen.getByLabelText('Description')).toHaveAccessibleDescription(
+        expect.stringContaining(refusal),
+      );
+    });
+
+    it('leaves the description alone on the row edit', async () => {
+      await quickEditOrganization(IDLE_STATE, form({ id: ORG_ID, donor_match_eligible: 'on' }));
+      const update = fake.calls.find((call) => isQuery(call, 'organizations', 'update'));
+      expect((update as RecordedQuery).values).not.toHaveProperty('description');
     });
   });
 

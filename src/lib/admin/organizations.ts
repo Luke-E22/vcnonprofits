@@ -12,6 +12,7 @@ import 'server-only';
 
 import { z } from 'zod';
 
+import { DESCRIPTION_MAX } from '@/app/dashboard/_lib/schemas';
 import { CAUSE_KEYS } from '@/data/cause-areas';
 import { CITIES, POSTAL_PLACE_NAMES } from '@/data/cities';
 import type { AdminSupabaseClient } from '@/lib/supabase/admin';
@@ -298,6 +299,14 @@ export const organizationEditSchema = z.object({
     .string()
     .trim()
     .max(2000, 'Keep the mission to 2,000 characters or fewer.')
+    .transform((value) => (value === '' ? null : value)),
+  // A browser sends a textarea's line breaks as CRLF and stored text uses LF. Left alone, saving
+  // the form for any reason would change a filed description and clear its source line, and
+  // CRLF pairs would count against the limit, so line breaks are settled before the length check.
+  description: z
+    .string()
+    .transform((value) => value.replace(/\r\n?/g, '\n').trim())
+    .pipe(z.string().max(DESCRIPTION_MAX, 'Keep the description to 10,000 characters or fewer.'))
     .transform((value) => (value === '' ? null : value)),
   website: httpUrl('The website'),
   donate_url: httpUrl('The donate link'),

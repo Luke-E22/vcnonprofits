@@ -51,6 +51,12 @@ export interface ProfileFormValues {
   vector: Record<EditableVectorKey, number>;
 }
 
+/** The fields the filing import can fill (SPEC 7.6). */
+type FillableField = 'mission' | 'description' | 'website' | 'donate_url';
+
+/** Which fields are still as the import wrote them. A field left out is not. */
+export type FilledFields = Partial<Record<FillableField, boolean>>;
+
 export interface ProfileFormProps {
   action: DashboardAction;
   orgId: string;
@@ -59,11 +65,39 @@ export interface ProfileFormProps {
   sliderGroups: readonly SliderGroup[];
   /** The current logo's public URL, or null when none is uploaded. */
   logoUrl: string | null;
+  /** Fields the import filled and nobody has changed. Each gets a note saying where it came from. */
+  filled?: FilledFields;
   /** Injected in tests; defaults to the browser upload to Supabase Storage. */
   uploadLogo?: (orgId: string, file: File) => Promise<LogoUploadResult>;
 }
 
 const LIST_FIELDS = ['cause_areas', 'cities_served'];
+
+/** A field and its note, on the spacing .vcn-form-field gives a field's own lines. */
+const FIELD_WITH_NOTE = 'flex flex-col gap-space-2';
+
+const FILLED_NOTES: Record<FillableField, string> = {
+  mission: 'From your latest IRS filing. Edit it to make it yours.',
+  description: 'From your latest IRS filing. Edit it to make it yours.',
+  website: 'From your latest IRS filing.',
+  donate_url: 'We found this on your website. Check that it goes to your donation page.',
+};
+
+/** Links a field to its note, so a screen reader says where the value came from. */
+function filledNoteId(field: FillableField, filled: FilledFields): string | undefined {
+  return filled[field] ? `${field}-filled-note` : undefined;
+}
+
+/** The caption under a field the import filled. The member is the one person who can check it. */
+function FilledNote({ field, filled }: { field: FillableField; filled: FilledFields }) {
+  const id = filledNoteId(field, filled);
+  if (!id) return null;
+  return (
+    <p id={id} className="t-caption text-ink-muted">
+      {FILLED_NOTES[field]}
+    </p>
+  );
+}
 
 /** The file chosen in the form's logo input, read from the input itself, or null. */
 function chosenLogo(form: HTMLFormElement | null): File | null {
@@ -102,6 +136,7 @@ export function ProfileForm({
   initial,
   sliderGroups,
   logoUrl,
+  filled = {},
   uploadLogo = browserUploadLogo,
 }: ProfileFormProps) {
   const formRef = useRef<HTMLFormElement>(null);
@@ -155,32 +190,44 @@ export function ProfileForm({
         <h2 id="profile-about" className="t-heading-2 text-ink">
           About your organization
         </h2>
-        <TextArea
-          id="mission"
-          label="Mission"
-          hint="One or two sentences. It shows on your Directory card and your profile."
-          maxLength={MISSION_MAX}
-          defaultValue={values.mission}
-          error={errors.mission}
-        />
-        <TextArea
-          id="description"
-          label="Description"
-          hint="This renders as Markdown on your profile: a blank line starts a new paragraph, **bold** and [links](https://example.org) work, and so do lists."
-          maxLength={DESCRIPTION_MAX}
-          rows={10}
-          defaultValue={values.description}
-          error={errors.description}
-        />
-        <TextField
-          id="website"
-          label="Website"
-          inputMode="url"
-          autoComplete="url"
-          hint="Starts with https:// or http://. We add https:// if you leave it off."
-          defaultValue={values.website}
-          error={errors.website}
-        />
+        <div className={FIELD_WITH_NOTE}>
+          <TextArea
+            id="mission"
+            label="Mission"
+            hint="One or two sentences. It shows on your Directory card and your profile."
+            maxLength={MISSION_MAX}
+            defaultValue={values.mission}
+            error={errors.mission}
+            aria-describedby={filledNoteId('mission', filled)}
+          />
+          <FilledNote field="mission" filled={filled} />
+        </div>
+        <div className={FIELD_WITH_NOTE}>
+          <TextArea
+            id="description"
+            label="Description"
+            hint="This renders as Markdown on your profile: a blank line starts a new paragraph, **bold** and [links](https://example.org) work, and so do lists."
+            maxLength={DESCRIPTION_MAX}
+            rows={10}
+            defaultValue={values.description}
+            error={errors.description}
+            aria-describedby={filledNoteId('description', filled)}
+          />
+          <FilledNote field="description" filled={filled} />
+        </div>
+        <div className={FIELD_WITH_NOTE}>
+          <TextField
+            id="website"
+            label="Website"
+            inputMode="url"
+            autoComplete="url"
+            hint="Starts with https:// or http://. We add https:// if you leave it off."
+            defaultValue={values.website}
+            error={errors.website}
+            aria-describedby={filledNoteId('website', filled)}
+          />
+          <FilledNote field="website" filled={filled} />
+        </div>
         <TextField
           id="phone"
           type="tel"
@@ -189,14 +236,18 @@ export function ProfileForm({
           defaultValue={values.phone}
           error={errors.phone}
         />
-        <TextField
-          id="donate_url"
-          label="Donate page"
-          inputMode="url"
-          hint="Your own donation page. Your profile links to it; this site never takes donations."
-          defaultValue={values.donate_url}
-          error={errors.donate_url}
-        />
+        <div className={FIELD_WITH_NOTE}>
+          <TextField
+            id="donate_url"
+            label="Donate page"
+            inputMode="url"
+            hint="Your own donation page. Your profile links to it; this site never takes donations."
+            defaultValue={values.donate_url}
+            error={errors.donate_url}
+            aria-describedby={filledNoteId('donate_url', filled)}
+          />
+          <FilledNote field="donate_url" filled={filled} />
+        </div>
       </section>
 
       <section aria-labelledby="profile-logo" className="vcn-form">

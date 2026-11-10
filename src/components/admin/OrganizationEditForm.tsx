@@ -1,6 +1,7 @@
 'use client';
 
 import { useActionState } from 'react';
+import { DESCRIPTION_MAX } from '@/app/dashboard/_lib/schemas';
 import { CheckboxField, Fieldset, SubmitButton, TextArea, TextField } from '@/components/form';
 import { CAUSE_AREAS } from '@/data/cause-areas';
 import { CITY_OPTIONS } from '@/data/cities';
@@ -18,6 +19,7 @@ export interface OrganizationEditValuesProp {
   id: string;
   name: string;
   mission: string | null;
+  description: string | null;
   website: string | null;
   donate_url: string | null;
   cause_areas: string[];
@@ -75,6 +77,15 @@ export function OrganizationEditForm({
         maxLength={2000}
         defaultValue={textDefault(values, 'mission', organization.mission)}
         error={errors.mission}
+      />
+      <TextArea
+        id="description"
+        label="Description"
+        hint="This renders as Markdown on the public profile. Clear the box to remove it."
+        maxLength={DESCRIPTION_MAX}
+        rows={10}
+        defaultValue={textDefault(values, 'description', organization.description)}
+        error={errors.description}
       />
       <TextField
         id="website"

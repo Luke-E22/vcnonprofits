@@ -1,11 +1,11 @@
 import type { Metadata } from 'next';
 
 import { DashboardUnavailable } from '@/components/dashboard/DashboardUnavailable';
-import { ProfileForm } from '@/components/dashboard/ProfileForm';
+import { ProfileForm, type FilledFields } from '@/components/dashboard/ProfileForm';
 import { Notice } from '@/components/form';
 import { Button, Tag } from '@/components/ui';
 
-import { loadMemberPage } from './_lib/member';
+import { loadMemberPage, type DashboardOrganization } from './_lib/member';
 import { LOGOS_BUCKET } from './_lib/schemas';
 import { SLIDER_GROUPS, sliderValuesFrom } from './_lib/vector';
 import { hiddenProfileReason, profileVisibility } from './_lib/visibility';
@@ -17,6 +17,21 @@ export const metadata: Metadata = {
     "Edit your organization's Directory profile, logo, cause areas, cities served and what you do for Donor Match.",
   robots: { index: false, follow: false },
 };
+
+/**
+ * The fields still as the filing import wrote them (SPEC 7.6): any edit clears a field's source.
+ * A row from a database without the source columns has none, so the form shows no notes.
+ */
+function filledFields(org: DashboardOrganization): FilledFields {
+  const filled = (value: string | null, source: string | null | undefined) =>
+    Boolean(value?.trim() && source?.trim());
+  return {
+    mission: filled(org.mission, org.mission_source),
+    description: filled(org.description, org.description_source),
+    website: filled(org.website, org.website_source),
+    donate_url: filled(org.donate_url, org.donate_url_source),
+  };
+}
 
 export default async function DashboardProfilePage() {
   const page = await loadMemberPage('/dashboard');
@@ -64,6 +79,7 @@ export default async function DashboardProfilePage() {
         orgName={org.name}
         logoUrl={logoUrl}
         sliderGroups={SLIDER_GROUPS}
+        filled={filledFields(org)}
         initial={{
           mission: org.mission ?? '',
           description: org.description ?? '',

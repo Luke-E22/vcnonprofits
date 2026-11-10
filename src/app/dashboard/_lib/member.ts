@@ -20,20 +20,24 @@ export const SIGNED_OUT_MESSAGE = 'Your session has ended. Sign in again, then t
 export const NO_ORGANIZATION_MESSAGE =
   'Your profile is not attached to an organization, so there is nothing to change here.';
 
-/** The organizations columns the dashboard reads. All of them are the member's own row. */
-export const DASHBOARD_ORGANIZATION_COLUMNS =
-  'id, slug, name, mission, description, website, phone, donate_url, logo_path, cause_areas, cities_served, countywide, match_vector, verified, featured, featured_comped, founding_partner, irs_status, admin_hidden, revenue_amount, updated_at';
-
+/**
+ * The organization columns the dashboard reads. The source columns are optional: they are absent
+ * on a database without the filing import's migration (SPEC 7.6).
+ */
 export type DashboardOrganization = Pick<
   Organization,
   | 'id'
   | 'slug'
   | 'name'
   | 'mission'
+  | 'mission_source'
   | 'description'
+  | 'description_source'
   | 'website'
+  | 'website_source'
   | 'phone'
   | 'donate_url'
+  | 'donate_url_source'
   | 'logo_path'
   | 'cause_areas'
   | 'cities_served'
@@ -92,7 +96,9 @@ export async function resolveActionMember(): Promise<ActionMemberResult> {
 /**
  * The member's organization row, once per request: the layout and the page both ask for it.
  * The organizations_member_select policy lets a member read their own row even when the IRS
- * status hides it from the public.
+ * status hides it from the public. Every column, not a list: naming a source column the database
+ * does not have yet would fail the read, and with it the whole dashboard. The row stays on the
+ * server.
  */
 export const getDashboardOrganization = cache(
   async (orgId: string): Promise<DashboardOrganization | null> => {
@@ -100,7 +106,7 @@ export const getDashboardOrganization = cache(
     if (!supabase) return null;
     const { data, error } = await supabase
       .from('organizations')
-      .select(DASHBOARD_ORGANIZATION_COLUMNS)
+      .select('*')
       .eq('id', orgId)
       .maybeSingle();
     if (error || !data) return null;

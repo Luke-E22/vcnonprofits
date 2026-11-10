@@ -191,6 +191,7 @@ export default async function AdminOrganizationPage({
             id: org.id,
             name: org.name,
             mission: org.mission,
+            description: org.description,
             website: org.website,
             donate_url: org.donate_url,
             cause_areas: org.cause_areas ?? [],
