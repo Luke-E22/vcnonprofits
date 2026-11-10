@@ -6,7 +6,9 @@
 // - the website is the registrable domain itself (the name a registrar sells, such as example.org
 //   or example.co.uk), or www. in front of it. A website on a subdomain (a chapter page on a
 //   national organization's site, a store on a hosting platform, a page on a city or college
-//   site) sits on a domain other people share, so an address at that domain proves nothing;
+//   site) sits on a domain other people share, so an address at that domain proves nothing. The same
+//   goes for a website that is a page further in than the home page: example.org/chapters/ventura
+//   is one chapter on a site that belongs to someone else;
 // - the domain is not a shared host (a mail provider, a site builder, a social profile);
 // - the domain is not a government, military or school name (.gov, .mil, .edu, the state and city
 //   names under .us), whose staff and students all hold addresses there.
@@ -140,27 +142,52 @@ export const SHARED_DOMAINS: ReadonlySet<string> = new Set([
 
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
+/** No real web address is longer, and these values can come from a filing anyone can write. */
+const WEBSITE_MAX_LENGTH = 2048;
+
+const HOME_PATH =
+  /^\/(?:(?:en|es|fr|de|it|pt|zh|ko|ja|vi|tl)(?:-[a-z]{2})?\/?)?(?:(?:index|default|home)(?:\.[a-z]+)?\/?)?$/i;
+
+/** True for a site's home page: /, /index.html, /home, /en/. */
+export function isHomePath(pathname: string): boolean {
+  return HOME_PATH.test(pathname);
+}
+
+/**
+ * A website value as a URL, or null for a blank, an overlong value, a non-web scheme or embedded
+ * credentials.
+ */
+function websiteUrl(value: string | null | undefined): URL | null {
+  const raw = (value ?? '').trim();
+  if (!raw || raw.length > WEBSITE_MAX_LENGTH) return null;
+  if (/^(?:mailto|tel|sms|javascript|data|file|ftp):/i.test(raw)) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`;
+  try {
+    const url = new URL(withScheme);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    // A user name or password in a website value is a trick, not a site.
+    return url.username || url.password ? null : url;
+  } catch {
+    return null;
+  }
+}
+
+/** Walks back from the end, because a regex for a trailing run takes quadratic time on many dots. */
+function withoutTrailingDots(text: string): string {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === '.') end -= 1;
+  return text.slice(0, end);
+}
+
 /**
  * The lowercase host name of a website value as the IRS file or a member typed it: "www.Example.org",
  * "https://example.org/about" and "example.org:8080/x" all give "example.org" or "www.example.org".
  * Null for a blank value, an IP address, a single-label name or anything that is not a host.
  */
 export function hostName(value: string | null | undefined): string | null {
-  const raw = (value ?? '').trim();
-  if (!raw) return null;
-  if (/^(?:mailto|tel|sms|javascript|data|file|ftp):/i.test(raw)) return null;
-  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`;
-  let host: string;
-  try {
-    const url = new URL(withScheme);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-    // A user name or password in a website value is a trick, not a site.
-    if (url.username || url.password) return null;
-    host = url.hostname;
-  } catch {
-    return null;
-  }
-  host = host.toLowerCase().replace(/\.+$/, '');
+  const url = websiteUrl(value);
+  if (!url) return null;
+  const host = withoutTrailingDots(url.hostname.toLowerCase());
   if (!host || host.startsWith('[')) return null;
   if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return null;
   const labels = host.split('.');
@@ -213,8 +240,9 @@ export function isInstitutionalHost(host: string | null | undefined): boolean {
 
 /**
  * The registrable domain of an organization's website, or null when there is no usable website
- * or it cannot stand for the organization: a shared host, a government or school name, or a
- * subdomain of someone else's domain. Null means the email domain path is unavailable.
+ * or it cannot stand for the organization: a shared host, a government or school name, a subdomain
+ * of someone else's domain, or a page further in than the home page. Null means the email domain
+ * path is unavailable.
  */
 export function websiteDomain(website: string | null | undefined): string | null {
   const host = hostName(website);
@@ -222,7 +250,8 @@ export function websiteDomain(website: string | null | undefined): string | null
   if (!host || !domain) return null;
   if (SHARED_DOMAINS.has(domain) || isInstitutionalHost(host)) return null;
   const bare = host.startsWith('www.') ? host.slice('www.'.length) : host;
-  return bare === domain ? domain : null;
+  if (bare !== domain) return null;
+  return isHomePath(websiteUrl(website)?.pathname ?? '') ? domain : null;
 }
 
 /** The registrable domain of an email address: "Jane@Mail.Example.org" gives "example.org". */

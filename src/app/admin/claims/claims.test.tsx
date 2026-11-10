@@ -122,6 +122,7 @@ const FORGED_ID = '55555555-5555-4555-8555-555555555555';
 const HIDDEN_ID = '66666666-6666-4666-8666-666666666666';
 const MERGED_ID = '77777777-7777-4777-8777-777777777777';
 const MERGE_TARGET = '88888888-8888-4888-8888-888888888888';
+const CHAPTER_ID = '99999999-9999-4999-8999-999999999990';
 
 function pendingClaim(
   id: string,
@@ -158,7 +159,7 @@ const CHECKED = [
   pendingClaim(MATCHED_ID, 'email_domain', 'director@mail.harborarts.test', {
     id: 'org-matched',
     name: 'Harbor Arts',
-    website: 'https://www.harborarts.test/about',
+    website: 'https://www.harborarts.test/',
   }),
   pendingClaim(FORGED_ID, 'email_domain', 'someone@gmail.com', {
     id: 'org-forged',
@@ -175,6 +176,11 @@ const CHECKED = [
     name: 'Old Name Society',
     admin_hidden: true,
     merged_into: MERGE_TARGET,
+  }),
+  pendingClaim(CHAPTER_ID, 'email_domain', 'lead@nationalgroup.test', {
+    id: 'org-chapter',
+    name: 'Ventura Chapter',
+    website: 'https://www.nationalgroup.test/chapters/ventura',
   }),
 ];
 
@@ -299,7 +305,7 @@ describe('the claims queue checks', () => {
     render(await AdminClaimsPage());
 
     const pending = screen.getByRole('table', { name: 'Pending claims' });
-    const [, matched, forged, hidden, merged] = within(pending).getAllByRole('row');
+    const [, matched, forged, hidden, merged, chapter] = within(pending).getAllByRole('row');
 
     // A subdomain of the claimant's mail server still reduces to the website's domain.
     expect(within(matched).getByText('Email domain')).toBeInTheDocument();
@@ -319,6 +325,10 @@ describe('the claims queue checks', () => {
     // No website on file: a domain claim cannot match.
     expect(within(merged).getByText('Domain does not match')).toBeInTheDocument();
     expect(within(merged).getByText('No website on file')).toBeInTheDocument();
+
+    // A page further in than the home page can be one chapter on somebody else's site.
+    expect(within(chapter).getByText('Domain does not match')).toBeInTheDocument();
+    expect(within(chapter).queryByText('Domain matched')).toBeNull();
   });
 
   it('marks a claim on a hidden or merged organization, whose approval will be refused', async () => {

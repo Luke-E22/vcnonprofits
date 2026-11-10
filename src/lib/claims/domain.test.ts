@@ -11,10 +11,10 @@ import {
 } from './domain';
 
 describe('websiteDomain', () => {
-  it('strips the protocol, www, the port and the path', () => {
-    expect(websiteDomain('https://www.venturafoodbank.org/about/us?x=1#top')).toBe(
-      'venturafoodbank.org',
-    );
+  it('strips the protocol, www, the port and the home page', () => {
+    expect(websiteDomain('https://www.venturafoodbank.org/?x=1#top')).toBe('venturafoodbank.org');
+    expect(websiteDomain('https://www.venturafoodbank.org/index.html')).toBe('venturafoodbank.org');
+    expect(websiteDomain('https://www.venturafoodbank.org/home')).toBe('venturafoodbank.org');
     expect(websiteDomain('http://venturafoodbank.org:8080')).toBe('venturafoodbank.org');
     expect(websiteDomain('www.VenturaFoodBank.ORG')).toBe('venturafoodbank.org');
     expect(websiteDomain('venturafoodbank.org/')).toBe('venturafoodbank.org');
@@ -23,8 +23,14 @@ describe('websiteDomain', () => {
 
   it('keeps a website on its own registrable domain, with or without www', () => {
     expect(websiteDomain('https://www.foodbank.org.uk')).toBe('foodbank.org.uk');
-    expect(websiteDomain('https://foodbank.org.uk/about')).toBe('foodbank.org.uk');
+    expect(websiteDomain('https://foodbank.org.uk/')).toBe('foodbank.org.uk');
     expect(websiteDomain('https://www.venturafoodbank.us')).toBe('venturafoodbank.us');
+  });
+
+  it('is null for a page further in than the home page, which may be a chapter of someone else', () => {
+    expect(websiteDomain('https://www.nationalgroup.org/chapters/ventura')).toBeNull();
+    expect(websiteDomain('https://wish.org/cvs')).toBeNull();
+    expect(websiteDomain('https://www.venturafoodbank.org/about/us?x=1#top')).toBeNull();
   });
 
   it('is null for a website on a subdomain, which sits on a domain others share', () => {
@@ -118,9 +124,7 @@ describe('emailDomain', () => {
 
 describe('domainsMatch', () => {
   it('matches the same registrable domain, case-insensitively, whatever the subdomains', () => {
-    expect(domainsMatch('jane@venturafoodbank.org', 'https://www.venturafoodbank.org/about')).toBe(
-      true,
-    );
+    expect(domainsMatch('jane@venturafoodbank.org', 'https://www.venturafoodbank.org/')).toBe(true);
     expect(domainsMatch('JANE@VENTURAFOODBANK.ORG', 'venturafoodbank.org')).toBe(true);
     expect(domainsMatch('jane@staff.venturafoodbank.org', 'http://venturafoodbank.org')).toBe(true);
   });
@@ -172,5 +176,26 @@ describe('hostName', () => {
     expect(hostName('HTTPS://WWW.Example.org/path')).toBe('www.example.org');
     expect(hostName('example.org')).toBe('example.org');
     expect(hostName('ftp://example.org')).toBeNull();
+  });
+
+  it('takes every dot off the end of the host, and no other character', () => {
+    expect(hostName('https://example.org.')).toBe('example.org');
+    expect(hostName('https://example.org....')).toBe('example.org');
+    expect(hostName(`example.org${'.'.repeat(2000)}`)).toBe('example.org');
+    expect(hostName('https://....')).toBeNull();
+  });
+
+  it('reads a value of 2,048 characters and refuses a longer one', () => {
+    const atTheLimit = `example.org/${'a'.repeat(2048 - 'example.org/'.length)}`;
+    expect(atTheLimit).toHaveLength(2048);
+    expect(hostName(atTheLimit)).toBe('example.org');
+    expect(hostName(`${atTheLimit}a`)).toBeNull();
+    expect(hostName(`${'.'.repeat(100_000)}example.org`)).toBeNull();
+    expect(websiteDomain(`https://example.org/?q=${'a'.repeat(3000)}`)).toBeNull();
+  });
+
+  it('measures the value without the spaces around it', () => {
+    const padded = `${' '.repeat(3000)}example.org${' '.repeat(3000)}`;
+    expect(hostName(padded)).toBe('example.org');
   });
 });
