@@ -24,6 +24,11 @@ supabase/
                                     helpers, match_vector, claim, RSS feed and member story guards
     20261028000400_followups.sql    rss_feeds.last_modified for If-Modified-Since, kept from members
                                     like etag, and match_candidates with verified
+    20261110000100_filing_enrichment.sql  source columns for what the IRS filings fill in, the
+                                    trigger that clears a source on an edit and remembers a
+                                    field a person removed in filing_removed,
+                                    apply_filing_enrichment, match_candidates with can_act, and
+                                    claim_email_domain_matches with the home page rule
   seed.sql                          settings, the three founding partners, the first policy position
   migrations.test.ts                static checks on the SQL (RLS everywhere, timestamps, no em dash)
 ```
@@ -46,6 +51,7 @@ order:
 9. `20261028000200_search_cause_labels.sql`
 10. `20261028000300_member_write_guards.sql`
 11. `20261028000400_followups.sql`
+12. `20261110000100_filing_enrichment.sql`
 
 Then paste and run `seed.sql`.
 

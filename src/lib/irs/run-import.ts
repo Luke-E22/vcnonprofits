@@ -295,10 +295,25 @@ export type OrganizationRefreshRow = OrganizationRefreshUpdate & {
 
 /**
  * Every insertable organizations column, with none optional, so a first-time insert always sends
- * the same keys and the dry run can build a complete Row from it.
+ * the same keys and the dry run can build a complete Row from it. The filing columns are the
+ * exception: only apply_filing_enrichment writes them, and an insert that named them would fail on
+ * a database without 20261110000100, which may reach production after this code.
  */
 export type OrganizationSeedRow = Required<
-  Omit<OrganizationInsert, 'id' | 'search_tsv' | 'created_at' | 'updated_at'>
+  Omit<
+    OrganizationInsert,
+    | 'id'
+    | 'search_tsv'
+    | 'created_at'
+    | 'updated_at'
+    | 'mission_source'
+    | 'description_source'
+    | 'website_source'
+    | 'donate_url_source'
+    | 'vector_source'
+    | 'filings_checked_at'
+    | 'filing_removed'
+  >
 >;
 
 export type ImportReviewInsert = TablesInsert<'import_review'>;
@@ -547,7 +562,7 @@ function assignSlug(base: string, ein: string, taken: Set<string>): string {
   return slug;
 }
 
-/** The complete first-insert row for one mapped organization. Every insertable column is set. */
+/** The complete first-insert row for one mapped organization: every seed row key is set. */
 export function seedRowFrom(
   org: IrsOrganization,
   slug: string,

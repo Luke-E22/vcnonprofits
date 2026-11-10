@@ -98,7 +98,7 @@ function policyDefinition(sql: string, policy: string, table: string): string {
 const PURE_JOIN_TABLES = new Set<string>([]);
 
 describe('migration files', () => {
-  it('are the eleven expected files in order', () => {
+  it('are the twelve expected files in order', () => {
     expect(migrationFiles).toEqual([
       '20261027000100_extensions.sql',
       '20261027000200_tables.sql',
@@ -111,6 +111,7 @@ describe('migration files', () => {
       '20261028000200_search_cause_labels.sql',
       '20261028000300_member_write_guards.sql',
       '20261028000400_followups.sql',
+      '20261110000100_filing_enrichment.sql',
     ]);
   });
 
@@ -861,6 +862,8 @@ describe('20261028000300_member_write_guards.sql', () => {
   it('accepts every address the claim page matches by domain and refuses unrelated ones', () => {
     // claim_email_domain_matches step for step, so the claim page's own matches (domainsMatch in
     // src/lib/claims/domain.ts) are checked against the database's test.
+    const HOME_PATH =
+      /^\/(?:(?:en|es|fr|de|it|pt|zh|ko|ja|vi|tl)(?:-[a-z]{2})?\/?)?(?:(?:index|default|home)(?:\.[a-z]+)?\/?)?$/;
     const sqlRule = (email: string, website: string | null): boolean => {
       const address = email.trim().toLowerCase();
       if (!address.includes('@')) return false;
@@ -868,6 +871,8 @@ describe('20261028000300_member_write_guards.sql', () => {
       let site = (website ?? '').trim().toLowerCase();
       site = site.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
       site = site.replace(/^[/\\]+/, '');
+      const path = (/^[^/?#\\]*([/\\][^?#]*)/.exec(site)?.[1] ?? '/').replaceAll('\\', '/');
+      if (!HOME_PATH.test(path)) return false;
       site = site.replace(/[/?#\\].*$/, '');
       site = site.replace(/^.*@/, '');
       site = site.replace(/:[0-9]*$/, '');
@@ -880,6 +885,8 @@ describe('20261028000300_member_write_guards.sql', () => {
     for (const step of [
       `regexp_replace(coalesce(v_site, ''), '^[a-z][a-z0-9+.-]*://', '')`,
       `regexp_replace(v_site, '^[/\\\\]+', '')`,
+      `substring(v_site from '^[^/?#\\\\]*([/\\\\][^?#]*)')`,
+      `'^/(?:(?:en|es|fr|de|it|pt|zh|ko|ja|vi|tl)(?:-[a-z]{2})?/?)?(?:(?:index|default|home)(?:\\.[a-z]+)?/?)?$'`,
       `regexp_replace(v_site, '[/?#\\\\].*$', '')`,
       `regexp_replace(v_site, '^.*@', '')`,
       `regexp_replace(v_site, ':[0-9]*$', '')`,
@@ -892,15 +899,21 @@ describe('20261028000300_member_write_guards.sql', () => {
     }
 
     const matched: Array<[string, string]> = [
-      ['jane@venturafoodbank.org', 'https://www.venturafoodbank.org/about'],
+      ['jane@venturafoodbank.org', 'https://www.venturafoodbank.org/'],
       ['JANE@VENTURAFOODBANK.ORG', 'venturafoodbank.org'],
       ['jane@staff.venturafoodbank.org', 'http://venturafoodbank.org'],
-      ['jane@venturafoodbank.org', 'https://www.venturafoodbank.org/about/us?x=1#top'],
+      ['jane@venturafoodbank.org', 'https://www.venturafoodbank.org/?x=1#top'],
       ['jane@venturafoodbank.org', 'http://venturafoodbank.org:8080'],
       ['jane@venturafoodbank.org', 'www.VenturaFoodBank.ORG'],
       ['jane@venturafoodbank.org', '  https://venturafoodbank.org.  '],
+      ['jane@venturafoodbank.org', 'https://venturafoodbank.org/index.html'],
+      ['jane@venturafoodbank.org', 'https://venturafoodbank.org/Default.aspx'],
+      ['jane@venturafoodbank.org', 'https://venturafoodbank.org/home'],
+      ['jane@venturafoodbank.org', 'https://venturafoodbank.org/en/'],
+      ['jane@venturafoodbank.org', 'https://venturafoodbank.org/es-mx/index.php'],
+      ['jane@venturafoodbank.org', 'https://venturafoodbank.org\\'],
       ['jane@foodbank.org.uk', 'https://www.foodbank.org.uk'],
-      ['jane@mail.foodbank.org.uk', 'https://foodbank.org.uk/about'],
+      ['jane@mail.foodbank.org.uk', 'https://foodbank.org.uk/'],
       ['jane@venturafoodbank.us', 'https://www.venturafoodbank.us'],
       ['"odd@name"@example.org', 'example.org'],
       ['jane@edu-foundation.org', 'https://www.edu-foundation.org'],
@@ -908,6 +921,21 @@ describe('20261028000300_member_write_guards.sql', () => {
     for (const [email, website] of matched) {
       expect(domainsMatch(email, website), `${email} ${website}`).toBe(true);
       expect(sqlRule(email, website), `${email} ${website}`).toBe(true);
+    }
+    // Further in than the home page, so both rules say no even though the domain is the same.
+    const pastHome: Array<[string, string]> = [
+      ['jane@venturafoodbank.org', 'https://www.venturafoodbank.org/about'],
+      ['jane@venturafoodbank.org', 'https://www.venturafoodbank.org/about/us?x=1#top'],
+      ['jane@mail.foodbank.org.uk', 'https://foodbank.org.uk/about'],
+      ['staff@nationalgroup.org', 'https://www.nationalgroup.org/chapters/ventura'],
+      ['staff@nationalgroup.org', 'nationalgroup.org:8080/chapters/ventura'],
+      ['staff@nationalgroup.org', 'https://nationalgroup.org\\chapters\\ventura'],
+      ['staff@nationalgroup.org', 'https://nationalgroup.org/en/chapters'],
+      ['staff@nationalgroup.org', 'https://nationalgroup.org//'],
+    ];
+    for (const [email, website] of pastHome) {
+      expect(domainsMatch(email, website), `${email} ${website}`).toBe(false);
+      expect(sqlRule(email, website), `${email} ${website}`).toBe(false);
     }
     const unrelated: Array<[string, string | null]> = [
       ['jane@gmail.com', 'https://venturafoodbank.org'],
@@ -1135,26 +1163,31 @@ describe('20261028000300_member_write_guards.sql', () => {
   });
 });
 
+/** The column list of a returns table (...) clause, one entry per line. */
+function returnColumns(definition: string): string[] {
+  const list = definition.match(/returns table \(\n([\s\S]*?)\n\)/)?.[1] ?? '';
+  return list
+    .split('\n')
+    .map((line) => line.trim().replace(/,$/, ''))
+    .filter(Boolean);
+}
+
+/** The select list of a sql function body that reads organizations. */
+function selectedColumns(definition: string): string {
+  return definition.match(/select\n([\s\S]*?)\n\s+from public\.organizations o/)?.[1] ?? '';
+}
+
+/** The from and where clauses of a sql function body, up to the closing semicolon. */
+function fromWhere(definition: string): string {
+  return definition.match(/\n\s+from public\.organizations o\n[\s\S]*?;\n/)?.[0] ?? '';
+}
+
 describe('20261028000400_followups.sql', () => {
   const followups = migrations[10].sql;
   const guards = migrations[9].sql;
   const integration = migrations[7].sql;
   /** The file without its comments, for assertions about what it runs. */
   const statements = followups.replace(/--.*$/gm, '');
-
-  /** The column list of a returns table (...) clause, one entry per line. */
-  function returnColumns(definition: string): string[] {
-    const list = definition.match(/returns table \(\n([\s\S]*?)\n\)/)?.[1] ?? '';
-    return list
-      .split('\n')
-      .map((line) => line.trim().replace(/,$/, ''))
-      .filter(Boolean);
-  }
-
-  /** The from and where clauses of a sql function body, up to the closing semicolon. */
-  function fromWhere(definition: string): string {
-    return definition.match(/\n\s+from public\.organizations o\n[\s\S]*?;\n/)?.[0] ?? '';
-  }
 
   it('touches only rss_feeds.last_modified, its guard and match_candidates', () => {
     // Top-level statements start at column 0; function bodies are indented.
@@ -1236,20 +1269,23 @@ describe('20261028000400_followups.sql', () => {
     expect(drop).toBeGreaterThan(0);
     expect(create).toBeGreaterThan(drop);
 
-    const final = lastFunctionDefinition(allSql, 'match_candidates');
+    // This file's own definition; 20261110000100 recreates it with can_act and the same filters
+    // (tested below).
+    const recreated = lastFunctionDefinition(followups, 'match_candidates');
     const earlier = lastFunctionDefinition(integration, 'match_candidates');
-    expect(followups).toContain(final);
-    expect(returnColumns(final)).toEqual([...returnColumns(earlier), 'verified boolean']);
-    expect(final).toMatch(/as featured_active,\n\s+o\.verified\n\s+from public\.organizations o/);
+    expect(returnColumns(recreated)).toEqual([...returnColumns(earlier), 'verified boolean']);
+    expect(recreated).toMatch(
+      /as featured_active,\n\s+o\.verified\n\s+from public\.organizations o/,
+    );
     // Every earlier select item is still selected, in order.
-    const selected = (definition: string) =>
-      definition.match(/select\n([\s\S]*?)\n\s+from public\.organizations o/)?.[1] ?? '';
-    expect(selected(earlier)).toMatch(/^\s+o\.id,\n[\s\S]*as featured_active$/);
-    expect(selected(final)).toContain(selected(earlier));
+    expect(selectedColumns(earlier)).toMatch(/^\s+o\.id,\n[\s\S]*as featured_active$/);
+    expect(selectedColumns(recreated)).toContain(selectedColumns(earlier));
     // The same filters: active, not hidden or merged, in Donor Match, with a vector.
     expect(fromWhere(earlier)).toMatch(/where o\.irs_status = 'active'/);
-    expect(fromWhere(final)).toBe(fromWhere(earlier));
-    expect(final).toMatch(/\nlanguage sql\nstable\nsecurity definer\nset search_path = public\n/);
+    expect(fromWhere(recreated)).toBe(fromWhere(earlier));
+    expect(recreated).toMatch(
+      /\nlanguage sql\nstable\nsecurity definer\nset search_path = public\n/,
+    );
   });
 
   it('runs the recreated match_candidates for the service role only', () => {
@@ -1270,6 +1306,147 @@ describe('20261028000400_followups.sql', () => {
   it('is listed in supabase/README.md with what it does', () => {
     expect(readme).toMatch(/20261028000400_followups\.sql\s+rss_feeds\.last_modified/);
     expect(readme).toContain('`last_modified`');
+  });
+});
+
+describe('20261110000100_filing_enrichment.sql', () => {
+  const enrichment = migrations[11].sql;
+  const followups = migrations[10].sql;
+  /** The file without its comments, for assertions about what it runs. */
+  const statements = enrichment.replace(/--.*$/gm, '');
+
+  it('recreates match_candidates with can_act last, the same filters and the same definer settings', () => {
+    const drop = enrichment.indexOf('drop function public.match_candidates();');
+    const create = enrichment.indexOf('create function public.match_candidates()');
+    expect(drop).toBeGreaterThan(0);
+    expect(create).toBeGreaterThan(drop);
+
+    const final = lastFunctionDefinition(allSql, 'match_candidates');
+    const earlier = lastFunctionDefinition(followups, 'match_candidates');
+    expect(enrichment).toContain(final);
+    expect(returnColumns(final)).toEqual([...returnColumns(earlier), 'can_act boolean']);
+    // Every earlier select item is still selected, in order, and can_act comes after them.
+    expect(selectedColumns(final)).toContain(selectedColumns(earlier));
+    expect(selectedColumns(final)).toMatch(
+      /\n\s+concat\(o\.website, o\.donate_url\) ~ '.+' as can_act$/,
+    );
+    expect(fromWhere(final)).toBe(fromWhere(earlier));
+    expect(final).toMatch(/\nlanguage sql\nstable\nsecurity definer\nset search_path = public\n/);
+  });
+
+  it('adds filing_removed, empty for every row that exists, and leaves it to the guard', () => {
+    expect(enrichment).toMatch(/add column filing_removed text\[\] not null default '\{\}';/);
+    expect(enrichment).toMatch(/comment on column public\.organizations\.filing_removed is/);
+    expect(MEMBER_EDITABLE_ORGANIZATION_COLUMNS).not.toContain('filing_removed');
+    const guard = lastFunctionDefinition(allSql, 'organizations_guard_member_update');
+    expect(guard.match(/editable text\[\] := array\[([\s\S]*?)\];/)?.[1]).not.toContain(
+      "'filing_removed'",
+    );
+  });
+
+  it('adds filing_removed to the organization types, optional until the migration is applied', () => {
+    const organizations = typesSource.slice(
+      typesSource.indexOf('      organizations: {'),
+      typesSource.indexOf('      policy_positions: {'),
+    );
+    const row = organizations.slice(
+      organizations.indexOf('Row: {'),
+      organizations.indexOf('Insert: {'),
+    );
+    const update = organizations.slice(organizations.indexOf('Update: {'));
+    expect(row).toMatch(/\n {10}filing_removed\?: string\[\];/);
+    expect(update).toMatch(/\n {10}filing_removed\?: string\[\];/);
+    const bySlug = typesSource.slice(
+      typesSource.indexOf('organization_by_slug: {'),
+      typesSource.indexOf('SetofOptions', typesSource.indexOf('organization_by_slug: {')),
+    );
+    expect(bySlug).toMatch(/\n {10}filing_removed\?: string\[\];/);
+  });
+
+  it('marks a removal in the trigger only when the statement left the source alone', () => {
+    const fn = lastFunctionDefinition(allSql, 'organizations_sources_follow_edits');
+    expect(fn).toMatch(
+      /foreach v_field in array array\['mission', 'description', 'website', 'donate_url'\] loop/,
+    );
+    expect(fn).toMatch(
+      /v_new -> \(v_field \|\| '_source'\) is not distinct from v_old -> \(v_field \|\| '_source'\)/,
+    );
+    expect(fn).toMatch(/new\.filing_removed := array_append\(new\.filing_removed, v_field\);/);
+  });
+
+  it('reads cause_areas as a set in the trigger, and restores updated_at for a look alone', () => {
+    const fn = lastFunctionDefinition(allSql, 'organizations_sources_follow_edits');
+    expect(fn).toMatch(
+      /not \(new\.cause_areas @> old\.cause_areas and new\.cause_areas <@ old\.cause_areas\)/,
+    );
+    expect(fn).not.toMatch(/new\.cause_areas is distinct from old\.cause_areas/);
+    expect(fn).toMatch(
+      /v_not_edits constant text\[\] := array\['filings_checked_at', 'updated_at', 'search_tsv'\];/,
+    );
+    expect(fn).toMatch(/new\.updated_at := old\.updated_at;/);
+    // Triggers fire in name order. The guard has to see the row before filing_removed changes, and
+    // organizations_set_updated_at has to have run for the restored value to be the one that stays.
+    const inFiringOrder = [
+      ...allSql.matchAll(/create trigger (\w+)\s+before update on public\.organizations\b/g),
+    ]
+      .map((m) => m[1])
+      .sort();
+    const order = (name: string) => inFiringOrder.indexOf(name);
+    expect(order('organizations_set_updated_at')).toBeGreaterThanOrEqual(0);
+    expect(order('organizations_guard_member_update')).toBeGreaterThanOrEqual(0);
+    const followEdits = order('organizations_sources_follow_edits');
+    expect(followEdits).toBeGreaterThan(order('organizations_set_updated_at'));
+    expect(followEdits).toBeGreaterThan(order('organizations_guard_member_update'));
+  });
+
+  it('gives apply_filing_enrichment what it needs to compare and to clear, for the service role only', () => {
+    const fn = lastFunctionDefinition(allSql, 'apply_filing_enrichment');
+    expect(fn).toMatch(
+      /p_expected_vector jsonb default null,\n {2}p_expected_cause_areas text\[\] default null,\n {2}p_clear text\[\] default '\{\}'\n\)/,
+    );
+    expect(fn).toMatch(/and not v_field = any\(v_org\.filing_removed\)/);
+    expect(fn).toMatch(/and v_org\.cause_areas @> p_expected_cause_areas/);
+    expect(fn).toMatch(/and v_org\.cause_areas <@ p_expected_cause_areas/);
+    expect(fn).toMatch(/v_written := v_written \|\| \('cleared:' \|\| v_field\);/);
+    const signature = 'public.apply_filing_enrichment(uuid, jsonb, jsonb, text[], text[])';
+    expect(enrichment).toContain(`revoke execute on function ${signature} from public;`);
+    expect(enrichment).toContain(
+      `revoke execute on function ${signature} from anon, authenticated;`,
+    );
+    expect(enrichment).toContain(`grant execute on function ${signature} to service_role;`);
+  });
+
+  it('declares the arguments apply_filing_enrichment takes', () => {
+    const declared = typesSource.slice(
+      typesSource.indexOf('      apply_filing_enrichment: {'),
+      typesSource.indexOf('Returns: string[];', typesSource.indexOf('apply_filing_enrichment: {')),
+    );
+    expect(declared).toMatch(/p_expected_cause_areas\?: string\[\];/);
+    expect(declared).toMatch(/p_clear\?: string\[\];/);
+  });
+
+  it('leaves the grants on claim_email_domain_matches to the file that set them', () => {
+    expect(statements).toMatch(
+      /create or replace function public\.claim_email_domain_matches\(org_id uuid\)/,
+    );
+    expect(statements).not.toMatch(
+      /(grant|revoke) execute on function public\.claim_email_domain_matches/,
+    );
+  });
+
+  it('runs the recreated match_candidates for the service role only', () => {
+    const create = enrichment.indexOf('create function public.match_candidates()');
+    const grants = enrichment.slice(create);
+    expect(grants).toMatch(/revoke execute on function public\.match_candidates\(\) from public;/);
+    expect(grants).toMatch(
+      /revoke execute on function public\.match_candidates\(\) from anon, authenticated;/,
+    );
+    expect(grants).toMatch(
+      /grant execute on function public\.match_candidates\(\) to service_role;/,
+    );
+    expect(statements).not.toMatch(
+      /grant execute on function public\.match_candidates\(\) to [^;]*\b(anon|authenticated)\b/,
+    );
   });
 });
 

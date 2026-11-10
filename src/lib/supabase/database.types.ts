@@ -303,6 +303,8 @@ export type Database = {
       };
       organizations: {
         Row: {
+          // The source columns and filings_checked_at (20261110000100) are optional here so the code
+          // can ship before the migration; the next `pnpm db:types` makes them required.
           admin_hidden: boolean;
           cause_areas: string[];
           cities_served: string[];
@@ -312,11 +314,15 @@ export type Database = {
           countywide: boolean;
           created_at: string;
           description: string | null;
+          description_source?: string | null;
           donate_url: string | null;
+          donate_url_source?: string | null;
           donor_match_eligible: boolean;
           ein: string;
           featured: boolean;
           featured_comped: boolean;
+          filing_removed?: string[];
+          filings_checked_at?: string | null;
           foundation_code: string | null;
           founding_partner: boolean;
           id: string;
@@ -326,6 +332,7 @@ export type Database = {
           match_vector: Json | null;
           merged_into: string | null;
           mission: string | null;
+          mission_source?: string | null;
           name: string;
           ntee_code: string | null;
           phone: string | null;
@@ -344,11 +351,13 @@ export type Database = {
           street: string | null;
           subsection: string | null;
           updated_at: string;
+          vector_source?: string | null;
           verified: boolean;
           // Optional until the row builders in src/lib/data, src/lib/irs and src/lib/stripe set it
           // (0700 migration); the next `pnpm db:types` makes it required here and adds it to Insert.
           verified_at?: string | null;
           website: string | null;
+          website_source?: string | null;
           zip: string | null;
         };
         Insert: {
@@ -361,11 +370,15 @@ export type Database = {
           countywide?: boolean;
           created_at?: string;
           description?: string | null;
+          description_source?: string | null;
           donate_url?: string | null;
+          donate_url_source?: string | null;
           donor_match_eligible?: boolean;
           ein: string;
           featured?: boolean;
           featured_comped?: boolean;
+          filing_removed?: string[];
+          filings_checked_at?: string | null;
           foundation_code?: string | null;
           founding_partner?: boolean;
           id?: string;
@@ -375,6 +388,7 @@ export type Database = {
           match_vector?: Json | null;
           merged_into?: string | null;
           mission?: string | null;
+          mission_source?: string | null;
           name: string;
           ntee_code?: string | null;
           phone?: string | null;
@@ -393,10 +407,12 @@ export type Database = {
           street?: string | null;
           subsection?: string | null;
           updated_at?: string;
+          vector_source?: string | null;
           verified?: boolean;
           // verified_at is left out until OrganizationSeedRow in src/lib/irs/run-import.ts, which
           // requires every insertable column, sets it; no insert writes it today.
           website?: string | null;
+          website_source?: string | null;
           zip?: string | null;
         };
         Update: {
@@ -409,11 +425,15 @@ export type Database = {
           countywide?: boolean;
           created_at?: string;
           description?: string | null;
+          description_source?: string | null;
           donate_url?: string | null;
+          donate_url_source?: string | null;
           donor_match_eligible?: boolean;
           ein?: string;
           featured?: boolean;
           featured_comped?: boolean;
+          filing_removed?: string[];
+          filings_checked_at?: string | null;
           foundation_code?: string | null;
           founding_partner?: boolean;
           id?: string;
@@ -423,6 +443,7 @@ export type Database = {
           match_vector?: Json | null;
           merged_into?: string | null;
           mission?: string | null;
+          mission_source?: string | null;
           name?: string;
           ntee_code?: string | null;
           phone?: string | null;
@@ -441,9 +462,11 @@ export type Database = {
           street?: string | null;
           subsection?: string | null;
           updated_at?: string;
+          vector_source?: string | null;
           verified?: boolean;
           verified_at?: string | null;
           website?: string | null;
+          website_source?: string | null;
           zip?: string | null;
         };
         Relationships: [
@@ -709,6 +732,18 @@ export type Database = {
       [_ in never]: never;
     };
     Functions: {
+      // 20261110000100: the IRS filing import's write, for the service role only. Returns the field
+      // names it wrote, and cleared:<field> for each website or Donate link it took back.
+      apply_filing_enrichment: {
+        Args: {
+          p_org_id: string;
+          p_patch: Json;
+          p_expected_vector?: Json;
+          p_expected_cause_areas?: string[];
+          p_clear?: string[];
+        };
+        Returns: string[];
+      };
       can_sign_on: {
         Args: { org_id: string };
         Returns: boolean;
@@ -727,9 +762,10 @@ export type Database = {
           label: string;
         }[];
       };
-      // 20261028000300: whether the caller's confirmed sign-in email is at the organization's
-      // website host or a subdomain of it. org_claims_own_insert requires it of an email domain
-      // claim. Signed-in callers and the service role only.
+      // 20261028000300, redefined by 20261110000100: whether the caller's confirmed sign-in email is
+      // at the organization's website host or a subdomain of it, and the website is a home page.
+      // org_claims_own_insert requires it of an email domain claim. Signed-in callers and the
+      // service role only.
       claim_email_domain_matches: {
         Args: { org_id: string };
         Returns: boolean;
@@ -764,6 +800,8 @@ export type Database = {
           featured_active: boolean;
           // Since 20261028000400.
           verified: boolean;
+          // Since 20261110000100. A database that has not run it leaves this out, which reads as false.
+          can_act: boolean;
         }[];
       };
       // Since 20261028000300 a signed-in caller gets an answer only about their own organization
@@ -794,11 +832,15 @@ export type Database = {
           countywide: boolean;
           created_at: string;
           description: string | null;
+          description_source?: string | null;
           donate_url: string | null;
+          donate_url_source?: string | null;
           donor_match_eligible: boolean;
           ein: string;
           featured: boolean;
           featured_comped: boolean;
+          filing_removed?: string[];
+          filings_checked_at?: string | null;
           foundation_code: string | null;
           founding_partner: boolean;
           id: string;
@@ -808,6 +850,7 @@ export type Database = {
           match_vector: Json | null;
           merged_into: string | null;
           mission: string | null;
+          mission_source?: string | null;
           name: string;
           ntee_code: string | null;
           phone: string | null;
@@ -826,9 +869,11 @@ export type Database = {
           street: string | null;
           subsection: string | null;
           updated_at: string;
+          vector_source?: string | null;
           verified: boolean;
           verified_at?: string | null;
           website: string | null;
+          website_source?: string | null;
           zip: string | null;
         }[];
         SetofOptions: {

@@ -2397,18 +2397,32 @@ await scenario(
     );
     await q(`update auth.users set email_confirmed_at = now() where id = $1`, [U.DONOR.id]);
     await q(
-      `update public.organizations set website = 'https://www.OjaiValleyLandTrust.org/about?x=1' where id = $1`,
+      `update public.organizations set website = 'https://www.OjaiValleyLandTrust.org/?x=1' where id = $1`,
       [O.B],
     );
     await q(`update public.organizations set website = 'moorparkseniors.org' where id = $1`, [O.G]);
 
     // The website forms the claim page reads (hostName in src/lib/claims/domain.ts).
     const websites = [
-      ['https://www.OjaiValleyLandTrust.org/about?x=1', true],
+      ['https://www.OjaiValleyLandTrust.org/?x=1', true],
       ['ojaivalleylandtrust.org', true],
-      ['http://ojaivalleylandtrust.org:8080/x', true],
+      ['http://ojaivalleylandtrust.org:8080/', true],
       ['//www.ojaivalleylandtrust.org/', true],
       ['HTTPS://OJAIVALLEYLANDTRUST.ORG.', true],
+      // A home page by another name (isHomePath in src/lib/claims/domain.ts).
+      ['https://ojaivalleylandtrust.org/index.html', true],
+      ['https://ojaivalleylandtrust.org/Default.aspx', true],
+      ['https://ojaivalleylandtrust.org/home', true],
+      ['https://ojaivalleylandtrust.org/en/', true],
+      ['https://ojaivalleylandtrust.org/es-mx/index.php', true],
+      ['https://ojaivalleylandtrust.org\\', true],
+      // Further in than the home page: one chapter on somebody else's site, for all we know.
+      ['https://www.OjaiValleyLandTrust.org/about?x=1', false],
+      ['http://ojaivalleylandtrust.org:8080/x', false],
+      ['https://ojaivalleylandtrust.org/chapters/ventura', false],
+      ['https://ojaivalleylandtrust.org\\chapters\\ventura', false],
+      ['https://ojaivalleylandtrust.org/en/chapters', false],
+      ['https://ojaivalleylandtrust.org//', false],
       ['https://ojaivalleylandtrust.org.example.com', false],
       ['https://landtrust.org', false],
       ['https://example.org', false],
@@ -2426,6 +2440,22 @@ await scenario(
         String(ok),
       );
     }
+
+    await setRequest('service_role');
+    await q(
+      `update public.organizations set website = 'https://www.ojaivalleylandtrust.org/chapters/ventura' where id = $1`,
+      [O.C],
+    );
+    await setRequest('authenticated', U.OTHER);
+    const chapter = await attempt(
+      `insert into public.org_claims (org_id, user_id, status, method) values ($1, $2, 'pending', 'email_domain')`,
+      [O.C, U.OTHER.id],
+    );
+    check(
+      'an email domain claim on a website past the home page is refused',
+      !chapter.ok && chapter.error.code === '42501',
+      errText(chapter),
+    );
 
     await setRequest('authenticated', U.OTHER);
     const domain = await attempt(
@@ -2520,6 +2550,17 @@ await scenario(
       'anon cannot execute claim_email_domain_matches(uuid)',
       !anon.ok && anon.error.code === '42501',
       errText(anon),
+    );
+    const grants = await q(
+      `select r.rolname, has_function_privilege(r.oid, 'public.claim_email_domain_matches(uuid)', 'execute') as can
+       from pg_roles r
+       where r.rolname in ('anon', 'authenticated', 'service_role')`,
+    );
+    const can = Object.fromEntries(grants.map((g) => [g.rolname, g.can]));
+    check(
+      'redefining claim_email_domain_matches left its grants as they were',
+      can.anon === false && can.authenticated === true && can.service_role === true,
+      JSON.stringify(can),
     );
   },
 );
@@ -2936,6 +2977,1300 @@ await scenario(
      values ('coalition-note', 'Note', 'Note body.', 'A summary in other words.', 'Coalition', 'coalition', 'published', true, now()) returning id`,
     );
     check('an admin still posts a coalition announcement', coalition.ok, errText(coalition));
+  },
+);
+
+// ---------------------------------------------------------------------------
+// 20261110000100_filing_enrichment
+// ---------------------------------------------------------------------------
+
+const FORM_990_2023 = 'Form 990, tax year 2023';
+const FORM_990_2024 = 'Form 990, tax year 2024';
+const CHECKED_AT = '2026-11-10T08:00:00.000Z';
+const SEED_VECTOR = JSON.parse(VECTOR);
+const FILED_VECTOR = { 'cause.environment': 1, 'giving.money': 1, 'horizon.relief': 0.2 };
+const FILED_CAUSES = ['environment'];
+const VECTOR_PATCH = {
+  match_vector: FILED_VECTOR,
+  cause_areas: FILED_CAUSES,
+  vector_source: 'filing_text',
+};
+const SOURCE_COLUMNS = [
+  'mission_source',
+  'description_source',
+  'website_source',
+  'donate_url_source',
+  'vector_source',
+];
+
+/**
+ * apply_filing_enrichment as the import calls it. The result is the field names it wrote and
+ * cleared:<field> for each one it took back. The expected causes are the stored ones, as the import
+ * would have read them, unless a scenario says otherwise; null means it read none.
+ */
+async function enrich(org, patch, expectedVector = null, { causes, clear = [] } = {}) {
+  const expected =
+    causes === undefined
+      ? ((await q(`select cause_areas from public.organizations where id = $1`, [org]))[0]
+          ?.cause_areas ?? null)
+      : causes;
+  const rows = await q(
+    `select public.apply_filing_enrichment($1, $2::jsonb, $3::jsonb, $4::text[], $5::text[]) as written`,
+    [
+      org,
+      JSON.stringify(patch),
+      expectedVector === null ? null : JSON.stringify(expectedVector),
+      expected,
+      clear,
+    ],
+  );
+  return rows[0].written;
+}
+
+/** True when written is a list of exactly these field names. */
+function wrote(written, expected) {
+  return Array.isArray(written) && sameSet(written, expected);
+}
+
+/** The columns the import can write, as one organization has them now. */
+async function enrichable(org) {
+  const rows = await q(
+    `select mission, mission_source, description, description_source, website, website_source,
+            donate_url, donate_url_source, match_vector, cause_areas, vector_source,
+            filings_checked_at, filing_removed
+     from public.organizations where id = $1`,
+    [org],
+  );
+  return rows[0];
+}
+
+/** Put an organization in the state the import leaves it, every value beside its source. */
+async function leaveAsFiled(org) {
+  await setRequest('service_role');
+  // Sources first, because a value that changes under an unchanged source reads as an edit.
+  await q(
+    `update public.organizations
+     set mission_source = null, description_source = null, website_source = null,
+         donate_url_source = null, vector_source = null
+     where id = $1`,
+    [org],
+  );
+  await q(
+    `update public.organizations
+     set mission = 'Filed mission.', mission_source = $2,
+         description = 'Filed description.', description_source = $2,
+         website = 'https://example.org/filed', website_source = $2,
+         donate_url = 'https://example.org/filed/give',
+         donate_url_source = 'https://example.org/filed',
+         match_vector = $3::jsonb, cause_areas = $4, vector_source = 'filing_text'
+     where id = $1`,
+    [org, FORM_990_2024, JSON.stringify(FILED_VECTOR), FILED_CAUSES],
+  );
+}
+
+await scenario(
+  'only the service role runs apply_filing_enrichment (20261110000100)',
+  'anon',
+  null,
+  async () => {
+    const call = `select public.apply_filing_enrichment($1, $2::jsonb) as written`;
+    const args = [O.B, JSON.stringify({ mission: 'Defaced.', mission_source: FORM_990_2024 })];
+    const anon = await attempt(call, args);
+    check('anon cannot execute it', !anon.ok && anon.error.code === '42501', errText(anon));
+    for (const [who, user] of [
+      ['a signed-in donor', U.DONOR],
+      ['a member', U.A],
+      ['an admin', U.ADMIN],
+    ]) {
+      await setRequest('authenticated', user);
+      const r = await attempt(call, args);
+      check(`${who} cannot execute it`, !r.ok && r.error.code === '42501', errText(r));
+    }
+
+    await setRequest('service_role');
+    const untouched = await enrichable(O.B);
+    check('the refused calls wrote nothing', untouched.mission === null, untouched.mission);
+    const service = await attempt(call, args);
+    check(
+      'the service role can execute it',
+      service.ok && wrote(service.rows[0].written, ['mission']),
+      errText(service),
+    );
+
+    const signature = 'public.apply_filing_enrichment(uuid, jsonb, jsonb, text[], text[])';
+    const grants = await q(
+      `select r.rolname, has_function_privilege(r.oid, '${signature}', 'execute') as can
+       from pg_roles r
+       where r.rolname in ('anon', 'authenticated', 'service_role')`,
+    );
+    const can = Object.fromEntries(grants.map((g) => [g.rolname, g.can]));
+    const [pub] = await q(
+      `select has_function_privilege('public', '${signature}', 'execute') as c`,
+    );
+    check(
+      'execute is granted to the service role and revoked from public, anon and authenticated',
+      can.service_role === true && can.anon === false && can.authenticated === false && !pub.c,
+      JSON.stringify({ ...can, public: pub.c }),
+    );
+  },
+);
+
+await scenario(
+  'apply_filing_enrichment fills blanks and its own earlier values (20261110000100)',
+  'service_role',
+  null,
+  async () => {
+    const blank = await enrich(O.B, {
+      mission: 'We protect open land.',
+      mission_source: FORM_990_2023,
+    });
+    let row = await enrichable(O.B);
+    check(
+      'a blank mission is filled and gets its source',
+      wrote(blank, ['mission']) &&
+        row.mission === 'We protect open land.' &&
+        row.mission_source === FORM_990_2023,
+      JSON.stringify({ blank, row }),
+    );
+
+    const newer = await enrich(O.B, {
+      mission: 'We protect and restore open land.',
+      mission_source: FORM_990_2024,
+    });
+    row = await enrichable(O.B);
+    check(
+      'a mission with a source is replaced by a newer filing',
+      wrote(newer, ['mission']) &&
+        row.mission === 'We protect and restore open land.' &&
+        row.mission_source === FORM_990_2024,
+      JSON.stringify({ newer, row }),
+    );
+
+    // An amended return or better cleaning: new text under the label already stored.
+    const kept = 'We protect, restore and care for open land.';
+    const reread = await enrich(O.B, { mission: kept, mission_source: FORM_990_2024 });
+    row = await enrichable(O.B);
+    check(
+      'new text from the same filing replaces the old and keeps its source',
+      wrote(reread, ['mission']) && row.mission === kept && row.mission_source === FORM_990_2024,
+      JSON.stringify({ reread, row }),
+    );
+    const repeat = await enrich(O.B, { mission: kept, mission_source: FORM_990_2024 });
+    row = await enrichable(O.B);
+    check(
+      'the same text again keeps its source',
+      wrote(repeat, ['mission']) && row.mission === kept && row.mission_source === FORM_990_2024,
+      JSON.stringify({ repeat, row }),
+    );
+
+    for (const [label, patch] of [
+      ['a null value', { mission: null, mission_source: null }],
+      ['a blank value', { mission: '   ', mission_source: FORM_990_2024 }],
+      ['a value with no source', { mission: 'No source.' }],
+      ['a value with a null source', { mission: 'Null source.', mission_source: null }],
+    ]) {
+      const none = await enrich(O.B, patch);
+      row = await enrichable(O.B);
+      check(
+        `${label} in the patch changes nothing`,
+        wrote(none, []) && row.mission === kept && row.mission_source === FORM_990_2024,
+        JSON.stringify({ none, row }),
+      );
+    }
+
+    // A blank the import may fill, which a person blanking the seeded website would not leave.
+    await q(`update public.organizations set website = null where id = $1`, [O.G]);
+    await q(`update public.organizations set filing_removed = '{}' where id = $1`, [O.G]);
+    const every = await enrich(O.G, {
+      mission: 'Filed mission.',
+      mission_source: FORM_990_2024,
+      description: 'Filed description.',
+      description_source: FORM_990_2024,
+      website: 'https://example.org/filed',
+      website_source: 'Form 990-N, tax year 2024',
+      donate_url: 'https://example.org/filed/give',
+      donate_url_source: 'https://example.org/filed',
+    });
+    row = await enrichable(O.G);
+    check(
+      'description, website and donate_url fill the same way, each with its own source',
+      wrote(every, ['mission', 'description', 'website', 'donate_url']) &&
+        row.description === 'Filed description.' &&
+        row.description_source === FORM_990_2024 &&
+        row.website === 'https://example.org/filed' &&
+        row.website_source === 'Form 990-N, tax year 2024' &&
+        row.donate_url === 'https://example.org/filed/give' &&
+        row.donate_url_source === 'https://example.org/filed',
+      JSON.stringify({ every, row }),
+    );
+
+    await q(`update public.organizations set mission = $2, description = $3 where id = $1`, [
+      O.F,
+      ' \t\n',
+      '\u00a0\u3000',
+    ]);
+    const spaces = await enrich(O.F, {
+      mission: 'Filed mission.',
+      mission_source: FORM_990_2024,
+      description: 'Filed description.',
+      description_source: FORM_990_2024,
+    });
+    check(
+      'a stored value of only whitespace counts as blank',
+      wrote(spaces, ['mission', 'description']),
+      JSON.stringify(spaces),
+    );
+
+    await q(`update public.organizations set mission = 'Typed by a person.' where id = $1`, [O.N]);
+    const typed = await enrich(O.N, {
+      mission: 'From the filing.',
+      mission_source: FORM_990_2024,
+      website: 'https://example.org/filed',
+      website_source: FORM_990_2024,
+      filings_checked_at: CHECKED_AT,
+    });
+    row = await enrichable(O.N);
+    check(
+      'a mission with no source is left alone',
+      wrote(typed, []) && row.mission === 'Typed by a person.' && row.mission_source === null,
+      JSON.stringify({ typed, row }),
+    );
+    check(
+      'a website with no source is left alone',
+      row.website === 'https://example.org' && row.website_source === null,
+      JSON.stringify(row),
+    );
+    check(
+      'filings_checked_at is written even when nothing else is',
+      new Date(row.filings_checked_at).toISOString() === CHECKED_AT,
+      String(row.filings_checked_at),
+    );
+
+    const stamp = await enrich(O.C, { filings_checked_at: CHECKED_AT });
+    row = await enrichable(O.C);
+    check(
+      'filings_checked_at alone returns no field names',
+      wrote(stamp, []) && new Date(row.filings_checked_at).toISOString() === CHECKED_AT,
+      JSON.stringify({ stamp, row }),
+    );
+    await enrich(O.C, { mission: 'Filed mission.', mission_source: FORM_990_2024 });
+    row = await enrichable(O.C);
+    check(
+      'a patch without filings_checked_at keeps the last one',
+      new Date(row.filings_checked_at).toISOString() === CHECKED_AT,
+      String(row.filings_checked_at),
+    );
+
+    const missing = await enrich(oid(999), {
+      mission: 'Filed mission.',
+      mission_source: FORM_990_2024,
+      filings_checked_at: CHECKED_AT,
+    });
+    check(
+      'an organization that does not exist returns no field names',
+      wrote(missing, []),
+      JSON.stringify(missing),
+    );
+  },
+);
+
+await scenario(
+  'apply_filing_enrichment leaves a claimed organization to its member (20261110000100)',
+  'service_role',
+  null,
+  async () => {
+    const patch = {
+      mission: 'From the filing.',
+      mission_source: FORM_990_2024,
+      description: 'From the filing.',
+      description_source: FORM_990_2024,
+      donate_url: 'https://example.org/give',
+      donate_url_source: 'https://example.org',
+      ...VECTOR_PATCH,
+      filings_checked_at: CHECKED_AT,
+    };
+    const before = await enrichable(O.A);
+    const claimed = await enrich(O.A, patch, SEED_VECTOR);
+    const after = await enrichable(O.A);
+    check('it returns no field names', wrote(claimed, []), JSON.stringify(claimed));
+    check(
+      'every column it could write is untouched',
+      JSON.stringify(after) === JSON.stringify(before),
+      JSON.stringify(after),
+    );
+    check(
+      'it gets no filings_checked_at',
+      after.filings_checked_at === null,
+      String(after.filings_checked_at),
+    );
+
+    await leaveAsFiled(O.U);
+    const filedBefore = await enrichable(O.U);
+    const later = await enrich(O.U, patch, FILED_VECTOR);
+    const filedAfter = await enrichable(O.U);
+    check(
+      "an organization claimed after an import keeps even the import's values",
+      wrote(later, []) && JSON.stringify(filedAfter) === JSON.stringify(filedBefore),
+      JSON.stringify({ later, filedAfter }),
+    );
+  },
+);
+
+await scenario(
+  "apply_filing_enrichment writes the vector only over what it read or the import's own (20261110000100)",
+  'service_role',
+  null,
+  async () => {
+    const [partner] = await q(
+      `select id, match_vector, cause_areas from public.organizations where ein = $1`,
+      [NEW_WEST_EIN],
+    );
+    await q(`update public.organizations set mission = null where id = $1`, [partner.id]);
+    const founding = await enrich(
+      partner.id,
+      { mission: 'Filed mission.', mission_source: FORM_990_2024, ...VECTOR_PATCH },
+      partner.match_vector,
+    );
+    let row = await enrichable(partner.id);
+    check(
+      "a founding partner's blank mission fills",
+      wrote(founding, ['mission']) &&
+        row.mission === 'Filed mission.' &&
+        row.mission_source === FORM_990_2024,
+      JSON.stringify({ founding, row }),
+    );
+    check(
+      "a founding partner's vector and cause areas are untouched",
+      sameObject(row.match_vector, partner.match_vector) &&
+        sameSet(row.cause_areas, partner.cause_areas) &&
+        row.vector_source === null,
+      JSON.stringify(row),
+    );
+
+    const seeded = await enrich(O.C, VECTOR_PATCH, SEED_VECTOR);
+    row = await enrichable(O.C);
+    check(
+      'a vector still as it was read is replaced, with the cause areas and the source',
+      wrote(seeded, ['match_vector', 'cause_areas']) &&
+        sameObject(row.match_vector, FILED_VECTOR) &&
+        sameSet(row.cause_areas, FILED_CAUSES) &&
+        row.vector_source === 'filing_text',
+      JSON.stringify({ seeded, row }),
+    );
+
+    const reversed = Object.fromEntries(Object.entries(SEED_VECTOR).reverse());
+    const reordered = await enrich(O.F, VECTOR_PATCH, reversed);
+    check(
+      'the comparison ignores the order of the keys',
+      wrote(reordered, ['match_vector', 'cause_areas']),
+      JSON.stringify(reordered),
+    );
+
+    const edited = { ...SEED_VECTOR, 'cause.health': 0.4 };
+    await q(`update public.organizations set match_vector = $2::jsonb where id = $1`, [
+      O.N,
+      JSON.stringify(edited),
+    ]);
+    const stale = await enrich(O.N, VECTOR_PATCH, SEED_VECTOR);
+    row = await enrichable(O.N);
+    check(
+      'a vector edited since it was read is untouched',
+      wrote(stale, []) &&
+        sameObject(row.match_vector, edited) &&
+        sameSet(row.cause_areas, ['education']) &&
+        row.vector_source === null,
+      JSON.stringify({ stale, row }),
+    );
+
+    const unread = await enrich(O.G, VECTOR_PATCH);
+    row = await enrichable(O.G);
+    check(
+      'a stored vector is untouched when the import read none',
+      wrote(unread, []) && sameObject(row.match_vector, SEED_VECTOR),
+      JSON.stringify({ unread, row }),
+    );
+
+    const empty = await enrich(O.X, VECTOR_PATCH);
+    row = await enrichable(O.X);
+    check(
+      'no stored vector and none read is written',
+      wrote(empty, ['match_vector', 'cause_areas']) && sameObject(row.match_vector, FILED_VECTOR),
+      JSON.stringify({ empty, row }),
+    );
+
+    // vector_source is always filing_text, so the source stays only because the function clears
+    // it before writing.
+    const next = { ...FILED_VECTOR, 'horizon.relief': 0.7 };
+    const own = await enrich(O.C, { ...VECTOR_PATCH, match_vector: next }, { 'cause.other': 1 });
+    row = await enrichable(O.C);
+    check(
+      "the import's own vector is replaced whatever was read, and keeps vector_source",
+      wrote(own, ['match_vector', 'cause_areas']) &&
+        sameObject(row.match_vector, next) &&
+        row.vector_source === 'filing_text',
+      JSON.stringify({ own, row }),
+    );
+
+    for (const [label, patch] of [
+      ['a vector with no cause areas', { match_vector: next, vector_source: 'filing_text' }],
+      ['cause areas with no vector', { cause_areas: ['youth'], vector_source: 'filing_text' }],
+      ['a vector and cause areas with no source', { match_vector: next, cause_areas: ['youth'] }],
+    ]) {
+      const none = await enrich(O.B, patch, SEED_VECTOR);
+      row = await enrichable(O.B);
+      check(
+        `${label} in the patch changes nothing`,
+        wrote(none, []) &&
+          sameObject(row.match_vector, SEED_VECTOR) &&
+          sameSet(row.cause_areas, ['environment']),
+        JSON.stringify({ none, row }),
+      );
+    }
+  },
+);
+
+await scenario(
+  'a source does not outlive an edit (20261110000100)',
+  'service_role',
+  null,
+  async () => {
+    const returning = `returning ${SOURCE_COLUMNS.join(', ')}`;
+    for (const [column, set, source] of [
+      ['mission', `mission = 'Typed by the member.'`, 'mission_source'],
+      ['description', `description = 'Typed by the member.'`, 'description_source'],
+      ['website', `website = 'https://example.org/typed'`, 'website_source'],
+      ['donate_url', `donate_url = 'https://example.org/typed/give'`, 'donate_url_source'],
+      ['match_vector', `match_vector = '{"cause.health": 1}'::jsonb`, 'vector_source'],
+      ['cause_areas', `cause_areas = array['health']`, 'vector_source'],
+    ]) {
+      await leaveAsFiled(O.A);
+      await setRequest('authenticated', U.A);
+      const r = await attempt(`update public.organizations set ${set} where id = $1 ${returning}`, [
+        O.A,
+      ]);
+      check(
+        `a member's edit of ${column} clears ${source} and no other source`,
+        r.ok &&
+          r.rows.length === 1 &&
+          SOURCE_COLUMNS.every((name) => (r.rows[0][name] === null) === (name === source)),
+        r.ok ? JSON.stringify(r.rows[0]) : errText(r),
+      );
+    }
+
+    await leaveAsFiled(O.A);
+    await setRequest('authenticated', U.A);
+    const resaved = await attempt(
+      `update public.organizations
+     set mission = 'Filed mission.', website = 'https://example.org/filed', phone = '805-555-0100'
+     where id = $1 ${returning}`,
+      [O.A],
+    );
+    check(
+      'a member saving the same text with another field changed keeps the sources',
+      resaved.ok &&
+        resaved.rows.length === 1 &&
+        SOURCE_COLUMNS.every((name) => resaved.rows[0][name] !== null),
+      resaved.ok ? JSON.stringify(resaved.rows[0]) : errText(resaved),
+    );
+
+    for (const column of [...SOURCE_COLUMNS, 'filings_checked_at']) {
+      const value = column === 'filings_checked_at' ? 'now()' : `'Form 990, tax year 2020'`;
+      const r = await attempt(
+        `update public.organizations set ${column} = ${value} where id = $1`,
+        [O.A],
+      );
+      check(`a member cannot write ${column}`, !r.ok && r.error.code === '42501', errText(r));
+    }
+    const both = await attempt(
+      `update public.organizations set mission = 'Mine.', mission_source = $2 where id = $1`,
+      [O.A, FORM_990_2023],
+    );
+    check(
+      'a member cannot write a value and call it filed',
+      !both.ok && both.error.code === '42501',
+      errText(both),
+    );
+
+    await leaveAsFiled(O.B);
+    await setRequest('authenticated', U.ADMIN);
+    const admin = await attempt(
+      `update public.organizations set mission = 'Typed by an admin.' where id = $1 ${returning}`,
+      [O.B],
+    );
+    check(
+      'an admin edit clears the source',
+      admin.ok && admin.rows.length === 1 && admin.rows[0].mission_source === null,
+      errText(admin),
+    );
+
+    // saveOrganizationChanges in src/lib/admin/organizations.ts writes through the service role.
+    await leaveAsFiled(O.B);
+    const screen = await attempt(
+      `update public.organizations set description = 'Typed in the admin screen.' where id = $1 ${returning}`,
+      [O.B],
+    );
+    check(
+      'an edit through the service role clears the source too',
+      screen.ok && screen.rows.length === 1 && screen.rows[0].description_source === null,
+      errText(screen),
+    );
+
+    await leaveAsFiled(O.B);
+    const together = await attempt(
+      `update public.organizations set mission = 'A newer filing.', mission_source = $2
+     where id = $1 ${returning}`,
+      [O.B, FORM_990_2023],
+    );
+    check(
+      'the import writing a value and a new source together keeps the source',
+      together.ok &&
+        together.rows.length === 1 &&
+        together.rows[0].mission_source === FORM_990_2023,
+      errText(together),
+    );
+    const first = await attempt(
+      `update public.organizations
+     set match_vector = $2::jsonb, cause_areas = $3, vector_source = 'filing_text'
+     where id = $1 ${returning}`,
+      [O.C, JSON.stringify(FILED_VECTOR), FILED_CAUSES],
+    );
+    check(
+      'the import writing a first vector and its source together keeps the source',
+      first.ok && first.rows.length === 1 && first.rows[0].vector_source === 'filing_text',
+      errText(first),
+    );
+
+    // The refresh writes through INSERT ... ON CONFLICT (ein) DO UPDATE, with only the IRS columns.
+    await leaveAsFiled(O.F);
+    const refresh = await attempt(
+      `insert into public.organizations (ein, slug, name, city_normalized, irs_status, source)
+     values ('100000009', 'port-hueneme-harbor-cleanup-port-hueneme', 'Port Hueneme Harbor Cleanup Inc', 'Port Hueneme', 'active', 'irs_bmf')
+     on conflict (ein) do update
+       set name = excluded.name, city_normalized = excluded.city_normalized,
+           irs_status = excluded.irs_status, source = excluded.source
+     ${returning}`,
+    );
+    check(
+      'the monthly IRS refresh leaves every source in place',
+      refresh.ok &&
+        refresh.rows.length === 1 &&
+        SOURCE_COLUMNS.every((name) => refresh.rows[0][name] !== null),
+      refresh.ok ? JSON.stringify(refresh.rows[0]) : errText(refresh),
+    );
+
+    await leaveAsFiled(O.B);
+    await setRequest('anon');
+    const profile = await q(
+      `select mission_source, description_source, donate_url_source
+     from public.organization_by_slug('ojai-valley-land-trust-ojai')`,
+    );
+    check(
+      'the public profile read carries the sources',
+      profile.length === 1 &&
+        profile[0].mission_source === FORM_990_2024 &&
+        profile[0].description_source === FORM_990_2024 &&
+        profile[0].donate_url_source === 'https://example.org/filed',
+      JSON.stringify(profile),
+    );
+  },
+);
+
+const REMOVABLE_FIELDS = ['mission', 'description', 'website', 'donate_url'];
+const FILED_PATCHES = {
+  mission: { mission: 'From the filing.', mission_source: FORM_990_2024 },
+  description: { description: 'From the filing.', description_source: FORM_990_2024 },
+  website: { website: 'https://example.org/filed', website_source: FORM_990_2024 },
+  donate_url: {
+    donate_url: 'https://example.org/filed/give',
+    donate_url_source: 'https://example.org/filed',
+  },
+};
+
+await scenario(
+  'a field a person removed stays removed (20261110000100)',
+  'service_role',
+  null,
+  async () => {
+    for (const field of REMOVABLE_FIELDS) {
+      await leaveAsFiled(O.A);
+      await setRequest('authenticated', U.A);
+      const r = await attempt(
+        `update public.organizations set ${field} = null where id = $1
+         returning ${field}_source as source, filing_removed`,
+        [O.A],
+      );
+      check(
+        `a member blanking ${field} clears its source and records the removal`,
+        r.ok &&
+          r.rows.length === 1 &&
+          r.rows[0].source === null &&
+          wrote(r.rows[0].filing_removed, [field]),
+        r.ok ? JSON.stringify(r.rows[0]) : errText(r),
+      );
+      await setRequest('service_role');
+      await q(`update public.organizations set filing_removed = '{}' where id = $1`, [O.A]);
+    }
+
+    // saveOrganizationChanges in src/lib/admin/organizations.ts writes through the service role.
+    for (const field of REMOVABLE_FIELDS) {
+      await leaveAsFiled(O.B);
+      await q(`update public.organizations set ${field} = null where id = $1`, [O.B]);
+      const others = REMOVABLE_FIELDS.filter((other) => other !== field);
+      const written = await enrich(O.B, {
+        ...Object.assign({}, ...REMOVABLE_FIELDS.map((f) => FILED_PATCHES[f])),
+        filings_checked_at: CHECKED_AT,
+      });
+      const row = await enrichable(O.B);
+      check(
+        `the import leaves a removed ${field} blank and still writes the other fields`,
+        wrote(written, others) &&
+          row[field] === null &&
+          row[`${field}_source`] === null &&
+          wrote(row.filing_removed, [field]) &&
+          others.every((other) => row[other] !== null),
+        JSON.stringify({ written, row }),
+      );
+      await q(`update public.organizations set filing_removed = '{}' where id = $1`, [O.B]);
+    }
+
+    await leaveAsFiled(O.B);
+    for (const [label, column, blank] of [
+      ['spaces', 'mission', '   '],
+      ['an empty string', 'description', ''],
+      ['a no-break space', 'website', '\u00a0'],
+    ]) {
+      await q(`update public.organizations set ${column} = $2 where id = $1`, [O.B, blank]);
+      const row = await enrichable(O.B);
+      check(
+        `a value replaced by ${label} counts as removed`,
+        row.filing_removed.includes(column),
+        JSON.stringify(row.filing_removed),
+      );
+    }
+
+    await q(`update public.organizations set mission = null where id = $1`, [O.C]);
+    await q(`update public.organizations set mission = '' where id = $1`, [O.C]);
+    let row = await enrichable(O.C);
+    check(
+      'a blank that stays blank is not a removal',
+      row.filing_removed.length === 0,
+      JSON.stringify(row.filing_removed),
+    );
+
+    await q(`update public.organizations set website = null where id = $1`, [O.N]);
+    row = await enrichable(O.N);
+    check(
+      'blanking a value someone typed is a removal too',
+      wrote(row.filing_removed, ['website']),
+      JSON.stringify(row.filing_removed),
+    );
+    const typedBack = await enrich(O.N, FILED_PATCHES.website);
+    row = await enrichable(O.N);
+    check(
+      'so the import does not fill that one either',
+      wrote(typedBack, []) && row.website === null,
+      JSON.stringify({ typedBack, row }),
+    );
+
+    await q(`update public.organizations set website = 'https://example.org/typed' where id = $1`, [
+      O.N,
+    ]);
+    await q(`update public.organizations set website = null where id = $1`, [O.N]);
+    row = await enrichable(O.N);
+    check(
+      'removing the same field twice lists it once',
+      row.filing_removed.length === 1,
+      JSON.stringify(row.filing_removed),
+    );
+
+    await leaveAsFiled(O.F);
+    await q(`update public.organizations set mission = null, mission_source = null where id = $1`, [
+      O.F,
+    ]);
+    row = await enrichable(O.F);
+    check(
+      'a statement that writes the source with the blank is not a person removing it',
+      row.filing_removed.length === 0 && row.mission === null,
+      JSON.stringify(row),
+    );
+
+    await leaveAsFiled(O.A);
+    await setRequest('authenticated', U.A);
+    const direct = await attempt(
+      `update public.organizations set filing_removed = array['mission'] where id = $1`,
+      [O.A],
+    );
+    check(
+      'a member cannot write filing_removed',
+      !direct.ok && direct.error.code === '42501',
+      errText(direct),
+    );
+    await attempt(`update public.organizations set donate_url = null where id = $1`, [O.A]);
+    const lift = await attempt(
+      `update public.organizations set filing_removed = '{}' where id = $1`,
+      [O.A],
+    );
+    check(
+      'a member cannot lift a removal either',
+      !lift.ok && lift.error.code === '42501',
+      errText(lift),
+    );
+
+    await setRequest('anon');
+    const anon = await attempt(
+      `update public.organizations set filing_removed = array['mission'] where id = $1 returning id`,
+      [O.B],
+    );
+    check(
+      'anon cannot write filing_removed',
+      !anon.ok || anon.rows.length === 0,
+      anon.ok ? `${anon.rows.length} rows` : errText(anon),
+    );
+
+    await setRequest('authenticated', U.ADMIN);
+    const admin = await attempt(
+      `update public.organizations set filing_removed = '{}' where id = $1 returning filing_removed`,
+      [O.N],
+    );
+    check(
+      'an admin can lift a removal',
+      admin.ok && admin.rows.length === 1 && admin.rows[0].filing_removed.length === 0,
+      errText(admin),
+    );
+    await setRequest('service_role');
+    const filled = await enrich(O.N, FILED_PATCHES.website);
+    row = await enrichable(O.N);
+    check(
+      'and then the import fills it',
+      wrote(filled, ['website']) && row.website === 'https://example.org/filed',
+      JSON.stringify({ filled, row }),
+    );
+  },
+);
+
+await scenario(
+  'apply_filing_enrichment takes back only what it wrote (20261110000100)',
+  'service_role',
+  null,
+  async () => {
+    await leaveAsFiled(O.B);
+    let written = await enrich(O.B, { filings_checked_at: CHECKED_AT }, null, {
+      clear: ['donate_url'],
+    });
+    let row = await enrichable(O.B);
+    check(
+      'a Donate link the import wrote is cleared with its source, and said so',
+      wrote(written, ['cleared:donate_url']) &&
+        row.donate_url === null &&
+        row.donate_url_source === null &&
+        row.website === 'https://example.org/filed' &&
+        row.website_source === FORM_990_2024,
+      JSON.stringify({ written, row }),
+    );
+    check(
+      "the import's own clearing does not mark the field removed",
+      row.filing_removed.length === 0,
+      JSON.stringify(row.filing_removed),
+    );
+
+    await leaveAsFiled(O.B);
+    written = await enrich(O.B, {}, null, { clear: ['website', 'donate_url'] });
+    row = await enrichable(O.B);
+    check(
+      'the website and the Donate link can go together',
+      wrote(written, ['cleared:website', 'cleared:donate_url']) &&
+        row.website === null &&
+        row.website_source === null &&
+        row.donate_url === null &&
+        row.donate_url_source === null &&
+        row.filing_removed.length === 0,
+      JSON.stringify({ written, row }),
+    );
+    const refilled = await enrich(O.B, { ...FILED_PATCHES.website, ...FILED_PATCHES.donate_url });
+    row = await enrichable(O.B);
+    check(
+      'a site that comes back can be written again',
+      wrote(refilled, ['website', 'donate_url']) && row.website === 'https://example.org/filed',
+      JSON.stringify({ refilled, row }),
+    );
+
+    await leaveAsFiled(O.F);
+    await q(
+      `update public.organizations set donate_url = 'https://example.org/typed/give' where id = $1`,
+      [O.F],
+    );
+    written = await enrich(O.F, {}, null, { clear: ['website', 'donate_url'] });
+    row = await enrichable(O.F);
+    check(
+      'a Donate link with no source stays, beside a website that goes',
+      wrote(written, ['cleared:website']) &&
+        row.donate_url === 'https://example.org/typed/give' &&
+        row.website === null,
+      JSON.stringify({ written, row }),
+    );
+
+    written = await enrich(O.N, {}, null, { clear: ['website'] });
+    row = await enrichable(O.N);
+    check(
+      'a website someone typed is not cleared',
+      wrote(written, []) && row.website === 'https://example.org',
+      JSON.stringify({ written, row }),
+    );
+
+    await leaveAsFiled(O.A);
+    const claimedBefore = await enrichable(O.A);
+    written = await enrich(O.A, {}, null, { clear: ['website', 'donate_url'] });
+    const claimedAfter = await enrichable(O.A);
+    check(
+      'a claimed organization loses nothing',
+      wrote(written, []) && JSON.stringify(claimedAfter) === JSON.stringify(claimedBefore),
+      JSON.stringify({ written, claimedAfter }),
+    );
+
+    const [partner] = await q(`select id from public.organizations where ein = $1`, [NEW_WEST_EIN]);
+    await leaveAsFiled(partner.id);
+    const partnerBefore = await enrichable(partner.id);
+    written = await enrich(partner.id, {}, null, { clear: ['website', 'donate_url'] });
+    const partnerAfter = await enrichable(partner.id);
+    check(
+      "a founding partner's website and Donate link stay",
+      wrote(written, []) && JSON.stringify(partnerAfter) === JSON.stringify(partnerBefore),
+      JSON.stringify({ written, partnerAfter }),
+    );
+
+    await leaveAsFiled(O.C);
+    const otherBefore = await enrichable(O.C);
+    written = await enrich(O.C, {}, null, {
+      clear: ['mission', 'description', 'match_vector', 'nonsense'],
+    });
+    const otherAfter = await enrichable(O.C);
+    check(
+      'only a website or a Donate link can be taken back',
+      wrote(written, []) && JSON.stringify(otherAfter) === JSON.stringify(otherBefore),
+      JSON.stringify({ written, otherAfter }),
+    );
+
+    await leaveAsFiled(O.G);
+    written = await enrich(
+      O.G,
+      { website: 'https://example.org/newer', website_source: FORM_990_2024 },
+      null,
+      { clear: ['donate_url'] },
+    );
+    row = await enrichable(O.G);
+    check(
+      'a new website and the old link going happen in one call',
+      wrote(written, ['website', 'cleared:donate_url']) &&
+        row.website === 'https://example.org/newer' &&
+        row.website_source === FORM_990_2024 &&
+        row.donate_url === null &&
+        row.filing_removed.length === 0,
+      JSON.stringify({ written, row }),
+    );
+
+    written = await enrich(
+      O.G,
+      { website: 'https://example.org/newest', website_source: FORM_990_2024 },
+      null,
+      {
+        clear: ['website'],
+      },
+    );
+    row = await enrichable(O.G);
+    check(
+      'a field written in the call is not also cleared',
+      wrote(written, ['website']) && row.website === 'https://example.org/newest',
+      JSON.stringify({ written, row }),
+    );
+  },
+);
+
+await scenario(
+  'apply_filing_enrichment leaves hand-picked cause areas alone (20261110000100)',
+  'service_role',
+  null,
+  async () => {
+    const [before] = await q(`select cause_areas from public.organizations where id = $1`, [O.C]);
+    let written = await enrich(O.C, VECTOR_PATCH, SEED_VECTOR, { causes: ['animals'] });
+    let row = await enrichable(O.C);
+    check(
+      'cause areas that are not what the import read stay, with the vector',
+      wrote(written, []) &&
+        sameSet(row.cause_areas, before.cause_areas) &&
+        sameObject(row.match_vector, SEED_VECTOR) &&
+        row.vector_source === null,
+      JSON.stringify({ written, row }),
+    );
+
+    written = await enrich(O.C, VECTOR_PATCH, SEED_VECTOR, { causes: null });
+    check('a run that read no causes writes none', wrote(written, []), JSON.stringify(written));
+
+    await q(
+      `update public.organizations set cause_areas = array['education', 'youth'] where id = $1`,
+      [O.F],
+    );
+    written = await enrich(O.F, VECTOR_PATCH, SEED_VECTOR, { causes: ['youth', 'education'] });
+    check(
+      'the comparison ignores order',
+      wrote(written, ['match_vector', 'cause_areas']),
+      JSON.stringify(written),
+    );
+
+    await q(
+      `update public.organizations set cause_areas = array['education', 'youth'] where id = $1`,
+      [O.G],
+    );
+    written = await enrich(O.G, VECTOR_PATCH, SEED_VECTOR, { causes: ['education'] });
+    check(
+      'a set that is only part of what is stored fails',
+      wrote(written, []),
+      JSON.stringify(written),
+    );
+    written = await enrich(O.G, VECTOR_PATCH, SEED_VECTOR, {
+      causes: ['education', 'youth', 'health'],
+    });
+    check(
+      'so does one that is more than what is stored',
+      wrote(written, []),
+      JSON.stringify(written),
+    );
+
+    await leaveAsFiled(O.B);
+    written = await enrich(O.B, VECTOR_PATCH, { 'cause.other': 1 }, { causes: ['nonsense'] });
+    row = await enrichable(O.B);
+    check(
+      "the import's own vector and causes are replaced whatever was read",
+      wrote(written, ['match_vector', 'cause_areas']) && row.vector_source === 'filing_text',
+      JSON.stringify({ written, row }),
+    );
+  },
+);
+
+await scenario(
+  'the same causes in another order are not an edit (20261110000100)',
+  'service_role',
+  null,
+  async () => {
+    const filedCauses = ['environment', 'animals'];
+    const setUp = async () => {
+      await leaveAsFiled(O.A);
+      await q(`update public.organizations set vector_source = null where id = $1`, [O.A]);
+      await q(
+        `update public.organizations set cause_areas = $2, vector_source = 'filing_text' where id = $1`,
+        [O.A, filedCauses],
+      );
+    };
+
+    await setUp();
+    await setRequest('authenticated', U.A);
+    const same = await attempt(
+      `update public.organizations set cause_areas = $2 where id = $1 returning vector_source, cause_areas`,
+      [O.A, ['animals', 'environment']],
+    );
+    check(
+      'a form sending the same causes in its own order keeps vector_source',
+      same.ok && same.rows.length === 1 && same.rows[0].vector_source === 'filing_text',
+      same.ok ? JSON.stringify(same.rows[0]) : errText(same),
+    );
+
+    for (const [label, causes] of [
+      ['one fewer', ['environment']],
+      ['one more', ['environment', 'animals', 'health']],
+      ['a swap', ['environment', 'health']],
+    ]) {
+      await setRequest('service_role');
+      await setUp();
+      await setRequest('authenticated', U.A);
+      const edited = await attempt(
+        `update public.organizations set cause_areas = $2 where id = $1 returning vector_source`,
+        [O.A, causes],
+      );
+      check(
+        `${label} is an edit and clears vector_source`,
+        edited.ok && edited.rows.length === 1 && edited.rows[0].vector_source === null,
+        edited.ok ? JSON.stringify(edited.rows[0]) : errText(edited),
+      );
+    }
+  },
+);
+
+await scenario(
+  'a look at the filings that changes nothing moves no dates (20261110000100)',
+  'service_role',
+  null,
+  async () => {
+    const LONG_AGO = '2020-01-01T00:00:00.000Z';
+    const ageUpdatedAt = async (org) => {
+      await db.exec('reset role');
+      await q(`alter table public.organizations disable trigger organizations_set_updated_at`);
+      await q(`update public.organizations set updated_at = $2 where id = $1`, [org, LONG_AGO]);
+      await q(`alter table public.organizations enable trigger organizations_set_updated_at`);
+      await setRequest('service_role');
+    };
+    const updatedAt = async (org) => {
+      const [row] = await q(`select updated_at from public.organizations where id = $1`, [org]);
+      return new Date(row.updated_at).toISOString();
+    };
+
+    await ageUpdatedAt(O.C);
+    await enrich(O.C, { filings_checked_at: CHECKED_AT });
+    let row = await enrichable(O.C);
+    check(
+      'filings_checked_at alone leaves updated_at',
+      (await updatedAt(O.C)) === LONG_AGO &&
+        new Date(row.filings_checked_at).toISOString() === CHECKED_AT,
+      await updatedAt(O.C),
+    );
+
+    await leaveAsFiled(O.F);
+    await ageUpdatedAt(O.F);
+    await enrich(O.F, { filings_checked_at: CHECKED_AT });
+    check(
+      "the same on a row holding the import's values and sources",
+      (await updatedAt(O.F)) === LONG_AGO,
+      await updatedAt(O.F),
+    );
+
+    await ageUpdatedAt(O.G);
+    await q(`update public.organizations set filings_checked_at = $2 where id = $1`, [
+      O.G,
+      CHECKED_AT,
+    ]);
+    check(
+      'the same for a plain update of that column',
+      (await updatedAt(O.G)) === LONG_AGO,
+      await updatedAt(O.G),
+    );
+
+    await ageUpdatedAt(O.N);
+    await enrich(O.N, { ...FILED_PATCHES.description, filings_checked_at: CHECKED_AT });
+    check(
+      'a run that writes something moves updated_at',
+      (await updatedAt(O.N)) !== LONG_AGO,
+      await updatedAt(O.N),
+    );
+
+    await leaveAsFiled(O.B);
+    await ageUpdatedAt(O.B);
+    await enrich(O.B, { filings_checked_at: CHECKED_AT }, null, { clear: ['donate_url'] });
+    check(
+      'taking a link back moves updated_at',
+      (await updatedAt(O.B)) !== LONG_AGO,
+      await updatedAt(O.B),
+    );
+
+    await ageUpdatedAt(O.X);
+    await q(
+      `update public.organizations set phone = '805-555-0100', filings_checked_at = $2 where id = $1`,
+      [O.X, CHECKED_AT],
+    );
+    check(
+      'another column changing in the same statement moves updated_at',
+      (await updatedAt(O.X)) !== LONG_AGO,
+      await updatedAt(O.X),
+    );
+
+    await ageUpdatedAt(O.X);
+    await q(`update public.organizations set phone = '805-555-0199' where id = $1`, [O.X]);
+    check(
+      'an ordinary edit still moves updated_at',
+      (await updatedAt(O.X)) !== LONG_AGO,
+      await updatedAt(O.X),
+    );
+  },
+);
+
+await scenario(
+  'apply_filing_enrichment never swaps a label for an older tax year (20261110000100)',
+  'service_role',
+  null,
+  async () => {
+    await leaveAsFiled(O.B);
+    let written = await enrich(O.B, {
+      mission: 'From an older return.',
+      mission_source: FORM_990_2023,
+      description: 'From an older return.',
+      description_source: FORM_990_2023,
+      website: 'https://example.org/older',
+      website_source: 'Form 990-N, tax year 2023',
+    });
+    let row = await enrichable(O.B);
+    check(
+      'an older label replaces nothing',
+      wrote(written, []) &&
+        row.mission === 'Filed mission.' &&
+        row.mission_source === FORM_990_2024 &&
+        row.website === 'https://example.org/filed',
+      JSON.stringify({ written, row }),
+    );
+
+    written = await enrich(O.B, {
+      mission: 'From an amended return.',
+      mission_source: FORM_990_2024,
+    });
+    row = await enrichable(O.B);
+    check(
+      'the same tax year still replaces',
+      wrote(written, ['mission']) && row.mission === 'From an amended return.',
+      JSON.stringify({ written, row }),
+    );
+
+    written = await enrich(O.B, {
+      donate_url: 'https://example.org/filed/give2',
+      donate_url_source: 'https://example.org/somewhere-else',
+    });
+    row = await enrichable(O.B);
+    check(
+      'a Donate link has a page and no tax year, so it is not compared',
+      wrote(written, ['donate_url']) && row.donate_url === 'https://example.org/filed/give2',
+      JSON.stringify({ written, row }),
+    );
+  },
+);
+
+await scenario(
+  'a filing label names a form and a tax year (20261110000100)',
+  'service_role',
+  null,
+  async () => {
+    const setLabel = (column, label) =>
+      attempt(`update public.organizations set ${column} = $2 where id = $1 returning id`, [
+        O.B,
+        label,
+      ]);
+    for (const label of [
+      'Form 990, tax year 2024',
+      'Form 990-EZ, tax year 2023',
+      'Form 990-PF, tax year 2022',
+      'Form 990-N, tax year 2021',
+    ]) {
+      const r = await setLabel('mission_source', label);
+      check(`mission_source takes ${JSON.stringify(label)}`, r.ok, errText(r));
+    }
+    for (const label of [
+      'form 990, tax year 2024',
+      'Form 990 tax year 2024',
+      'Form 990-T, tax year 2024',
+      'Form 990, tax year 24',
+      'Form 990, tax year 2024 ',
+      'Form 990, tax year 2024\n',
+      'IRS Form 990, tax year 2024',
+      'filing_text',
+      '',
+    ]) {
+      const r = await setLabel('mission_source', label);
+      check(
+        `mission_source refuses ${JSON.stringify(label)}`,
+        !r.ok && r.error.code === '23514',
+        errText(r),
+      );
+    }
+    for (const column of ['description_source', 'website_source']) {
+      const good = await setLabel(column, 'Form 990-EZ, tax year 2024');
+      const bad = await setLabel(column, 'Form 990EZ, tax year 2024');
+      check(
+        `${column} takes a label and refuses a malformed one`,
+        good.ok && !bad.ok && bad.error.code === '23514',
+        `${errText(good)}; ${errText(bad)}`,
+      );
+    }
+    const page = await setLabel('donate_url_source', 'https://example.org/support');
+    const vector = await setLabel('vector_source', 'filing_text');
+    check(
+      'donate_url_source takes a page and vector_source takes filing_text',
+      page.ok && vector.ok,
+      `${errText(page)}; ${errText(vector)}`,
+    );
+
+    const before = await enrichable(O.C);
+    const malformed = await attempt(`select public.apply_filing_enrichment($1, $2::jsonb)`, [
+      O.C,
+      JSON.stringify({ mission: 'Filed mission.', mission_source: 'Form 990, 2024' }),
+    ]);
+    const after = await enrichable(O.C);
+    check(
+      'apply_filing_enrichment refuses a malformed label and writes nothing',
+      !malformed.ok &&
+        malformed.error.code === '23514' &&
+        JSON.stringify(after) === JSON.stringify(before),
+      errText(malformed),
+    );
+  },
+);
+
+await scenario(
+  'match_candidates says whether a donor can act on a candidate (20261110000100)',
+  'service_role',
+  null,
+  async () => {
+    const site = 'https://example.org/site';
+    const give = 'https://example.org/give';
+    for (const [label, website, donateUrl, expected] of [
+      ['a website only', site, null, true],
+      ['a Donate link only', null, give, true],
+      ['both', site, give, true],
+      ['neither', null, null, false],
+      ['empty strings', '', '', false],
+      ['spaces only', '   ', ' ', false],
+      ['tabs and line breaks only', '\t\n', '\r\n', false],
+      ['a no-break space and an ideographic space only', '\u00a0', '\u3000', false],
+      ['a blank website beside a Donate link', '   ', give, true],
+      ['a website beside a blank Donate link', site, '   ', true],
+    ]) {
+      await q(`update public.organizations set website = $2, donate_url = $3 where id = $1`, [
+        O.F,
+        website,
+        donateUrl,
+      ]);
+      const rows = await q(`select can_act from public.match_candidates() where id = $1`, [O.F]);
+      check(
+        `can_act is ${expected} with ${label}`,
+        rows.length === 1 && rows[0].can_act === expected,
+        JSON.stringify(rows),
+      );
+    }
+    const every = await q(`select can_act from public.match_candidates()`);
+    check(
+      'can_act is true or false on every row, never null',
+      every.length > 0 && every.every((r) => typeof r.can_act === 'boolean'),
+      `${every.length} rows`,
+    );
+
+    const definition = await q(
+      `select p.proargnames[array_upper(p.proargnames, 1)] as last_column, p.prosecdef, p.proconfig
+       from pg_proc p
+       join pg_namespace n on n.oid = p.pronamespace
+       where n.nspname = 'public' and p.proname = 'match_candidates'`,
+    );
+    check(
+      'can_act is the last column of the one match_candidates(), security definer with search_path public',
+      definition.length === 1 &&
+        definition[0].last_column === 'can_act' &&
+        definition[0].prosecdef === true &&
+        (definition[0].proconfig ?? []).includes('search_path=public'),
+      JSON.stringify(definition),
+    );
+    const grants = await q(
+      `select r.rolname, has_function_privilege(r.oid, 'public.match_candidates()', 'execute') as can
+       from pg_roles r
+       where r.rolname in ('anon', 'authenticated', 'service_role')`,
+    );
+    const can = Object.fromEntries(grants.map((g) => [g.rolname, g.can]));
+    check(
+      'only the service role may execute the recreated match_candidates()',
+      can.service_role === true && can.anon === false && can.authenticated === false,
+      JSON.stringify(can),
+    );
+    await setRequest('anon');
+    const anon = await attempt(`select count(*) from public.match_candidates()`);
+    check('anon cannot execute it', !anon.ok && anon.error.code === '42501', errText(anon));
+    await setRequest('authenticated', U.A);
+    const member = await attempt(`select count(*) from public.match_candidates()`);
+    check(
+      'a member cannot execute it',
+      !member.ok && member.error.code === '42501',
+      errText(member),
+    );
   },
 );
 
