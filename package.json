@@ -16,6 +16,7 @@
     "db:types": "supabase gen types typescript --project-id \"$SUPABASE_PROJECT_ID\" --schema public > src/lib/supabase/database.types.ts",
     "seed:irs": "tsx scripts/seed-irs.ts",
     "seed:propublica": "tsx scripts/enrich-propublica.ts",
+    "seed:filings": "tsx --conditions=react-server scripts/enrich-filings.ts",
     "tokens": "tsx scripts/tokens.ts",
     "db:check": "node scripts/db-check/run.mjs && node scripts/db-check/rls.mjs"
   },

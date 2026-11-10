@@ -11,6 +11,7 @@
 import 'server-only';
 
 import { deployContext } from '@/lib/env/deploy';
+import type { FilingRunCounts } from '@/lib/irs/filings/enrich';
 import { runImport, type ImportCounts, type RunImportResult } from '@/lib/irs/run-import';
 import {
   claimIrsRefresh,
@@ -54,8 +55,11 @@ export async function listPendingReviews(
   return { rows: (data ?? []) as ImportReview[], total: count ?? 0 };
 }
 
-/** The counts an import_logs row carries, as labeled lines, in the order SPEC 7.4 names them. */
-export const COUNT_LABELS: ReadonlyArray<[keyof ImportCounts, string]> = [
+/**
+ * The counts an import_logs row carries, as labeled lines: the IRS refresh in the order SPEC 7.4
+ * names them, then the IRS filing import. A row carries only its own run's keys.
+ */
+export const COUNT_LABELS: ReadonlyArray<[keyof ImportCounts | keyof FilingRunCounts, string]> = [
   ['new', 'New'],
   ['updated', 'Updated'],
   ['dropped', 'Dropped'],
@@ -63,6 +67,19 @@ export const COUNT_LABELS: ReadonlyArray<[keyof ImportCounts, string]> = [
   ['skipped_subsection', 'Skipped by subsection'],
   ['revoked', 'Revoked'],
   ['notified', 'Members emailed'],
+  ['examined', 'Organizations examined'],
+  ['with_filing', 'With a filing'],
+  ['missions', 'Missions'],
+  ['descriptions', 'Descriptions'],
+  ['websites', 'Websites'],
+  ['donate_links', 'Donate links'],
+  ['websites_retracted', 'Websites taken back'],
+  ['donate_links_retracted', 'Donate links taken back'],
+  ['vectors_changed', 'Vectors changed'],
+  ['skipped_claimed', 'Skipped as claimed'],
+  ['skipped_edited', 'Skipped as edited'],
+  ['sites_rejected', 'Sites rejected'],
+  ['failed', 'Failed'],
 ];
 
 /** Labeled count lines from an import_logs.counts value; unknown or missing keys are skipped. */
