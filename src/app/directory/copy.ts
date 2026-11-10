@@ -30,3 +30,15 @@ export function countLine(total: number, narrowed: boolean): string {
 export function bmfCaption(asOf: string | null | undefined): string {
   return asOf ? `Source: ${BMF_SOURCE_NAME}, ${asOf}.` : `Source: ${BMF_SOURCE_NAME}.`;
 }
+
+/**
+ * Said under every list of cards. A card shows a mission without its own source line, and the IRS
+ * file the caption names holds no missions. Static, so it needs no column and no migration.
+ */
+export const MISSION_SOURCE_SENTENCE =
+  'Missions come from each organization or its latest IRS filing.';
+
+/** The caption under the Directory's cards: the IRS file, then where the missions come from. */
+export function directoryCaption(asOf: string | null | undefined): string {
+  return `${bmfCaption(asOf)} ${MISSION_SOURCE_SENTENCE}`;
+}

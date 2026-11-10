@@ -248,6 +248,8 @@ import {
   logoUrl,
   organizationJsonLd,
   profileDescription,
+  profileDonateNote,
+  profileFilingCaption,
   safeExternalUrl,
   serializeJsonLd,
   taxPeriodLabel,
@@ -281,7 +283,9 @@ describe('/directory', () => {
     const count = screen.getByText('7 organizations');
     expect(count).toHaveClass('t-body-sm');
     expect(
-      screen.getByText('Source: IRS Exempt Organizations Business Master File, October 2026.'),
+      screen.getByText(
+        'Source: IRS Exempt Organizations Business Master File, October 2026. Missions come from each organization or its latest IRS filing.',
+      ),
     ).toHaveClass('t-caption');
     expect(container.querySelector('.vcn-org-grid')?.children).toHaveLength(7);
     // Verified first, then name; the revoked organization is not listed.
@@ -302,6 +306,18 @@ describe('/directory', () => {
     render(await directory({ q: 'food' }));
     expect(screen.getByText('1 organization matches')).toBeInTheDocument();
     expect(cardNames()).toEqual(['Ojai Valley Food Pantry']);
+  });
+
+  it('says where missions come from under search results too', async () => {
+    render(await directory({ q: 'food' }));
+    expect(
+      screen.getByText(/Missions come from each organization or its latest IRS filing\.$/),
+    ).toHaveClass('t-caption', 'text-ink-muted');
+  });
+
+  it('keeps the missions sentence off a profile, whose text has its own source line', async () => {
+    render(await profile('harbor-arts-foundation-ventura'));
+    expect(screen.queryByText(/Missions come from/)).toBeNull();
   });
 
   it('finds an organization by EIN with or without the dash', async () => {
@@ -670,6 +686,144 @@ describe('/directory/[slug]', () => {
     });
     expect(withoutMission.description).toBe('Oxnard Neighbors League, a nonprofit in Oxnard.');
   });
+
+  describe('filed text and found Donate links', () => {
+    const CAPTION = 'Source: IRS Form 990, tax year 2024, as filed by this organization.';
+    const DONATE_NOTE =
+      "We found this Donate link on the organization's website. It opens harborarts.example.org.";
+
+    /** The Harbor Arts profile with the import's columns set on its row. */
+    async function filedProfile(columns: Partial<Organization>) {
+      const row = await data.getOrganizationBySlug('harbor-arts-foundation-ventura');
+      const spy = vi
+        .spyOn(data, 'getOrganizationBySlug')
+        .mockResolvedValue({ ...row, ...columns } as Organization);
+      try {
+        return render(await profile('harbor-arts-foundation-ventura'));
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    it('shows neither line on a database without the source columns', async () => {
+      render(await profile('harbor-arts-foundation-ventura'));
+      expect(screen.getByRole('link', { name: /^Donate/ })).toBeInTheDocument();
+      expect(screen.queryByText(/as filed by this organization/)).toBeNull();
+      expect(screen.queryByText(/We found this Donate link/)).toBeNull();
+    });
+
+    it('names the filing in a caption under the text, with the classes the other caption uses', async () => {
+      const { container } = await filedProfile({
+        mission_source: 'Form 990, tax year 2024',
+        description_source: 'Form 990, tax year 2024',
+      });
+      const caption = screen.getByText(CAPTION);
+      expect(caption.tagName).toBe('P');
+      expect(caption.className).toBe('t-caption text-ink-muted');
+      expect(caption.className).toBe(
+        screen.getByText(/^Source: IRS Exempt Organizations/).className,
+      );
+      // After the text it describes, inside the prose width, before the buttons.
+      const about = screen.getByRole('region', { name: 'About' });
+      expect(about).toContainElement(caption);
+      expect(caption.closest('.vcn-prose')).not.toBeNull();
+      const programs = screen.getByRole('heading', { level: 3, name: 'Programs' });
+      expect(programs.compareDocumentPosition(caption)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(caption.compareDocumentPosition(screen.getByRole('link', { name: /^Donate/ }))).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      expect(container.querySelectorAll('.vcn-prose .vcn-btn')).toHaveLength(0);
+    });
+
+    it('names both filings when the mission and description come from different returns', async () => {
+      await filedProfile({
+        mission_source: 'Form 990, tax year 2024',
+        description_source: 'Form 990-EZ, tax year 2022',
+      });
+      expect(
+        screen.getByText(
+          'Source: IRS Form 990, tax year 2024, and IRS Form 990-EZ, tax year 2022, as filed by this organization.',
+        ),
+      ).toHaveClass('t-caption', 'text-ink-muted');
+    });
+
+    it('shows the caption from one source alone, and nothing with no text to source', async () => {
+      await filedProfile({
+        description: null,
+        mission_source: 'Form 990-EZ, tax year 2023',
+        description_source: null,
+      });
+      expect(
+        screen.getByText('Source: IRS Form 990-EZ, tax year 2023, as filed by this organization.'),
+      ).toBeInTheDocument();
+      cleanup();
+
+      await filedProfile({
+        mission: '   ',
+        description: null,
+        mission_source: 'Form 990, tax year 2024',
+        description_source: 'Form 990, tax year 2024',
+      });
+      expect(
+        screen.getByText('This organization has not added a mission yet.'),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/as filed by this organization/)).toBeNull();
+    });
+
+    it('names the text the line covers when a person has edited the other one', async () => {
+      await filedProfile({
+        mission: 'Our own new words about what we do.',
+        mission_source: null,
+        description_source: 'Form 990, tax year 2024',
+      });
+      expect(
+        screen.getByText(
+          'Source for the description: IRS Form 990, tax year 2024, as filed by this organization.',
+        ),
+      ).toHaveClass('t-caption', 'text-ink-muted');
+      expect(screen.queryByText(CAPTION)).toBeNull();
+      cleanup();
+
+      await filedProfile({
+        description: 'Our own new words about our programs.',
+        mission_source: 'Form 990, tax year 2024',
+        description_source: null,
+      });
+      expect(
+        screen.getByText(
+          'Source for the mission: IRS Form 990, tax year 2024, as filed by this organization.',
+        ),
+      ).toHaveClass('t-caption', 'text-ink-muted');
+      expect(screen.queryByText(CAPTION)).toBeNull();
+    });
+
+    it('puts the Donate note under the buttons, as plain text, only when the import found the link', async () => {
+      await filedProfile({ donate_url_source: 'https://harborarts.example.org/support' });
+      const note = screen.getByText(DONATE_NOTE);
+      expect(note.tagName).toBe('P');
+      expect(note).toHaveClass('t-caption', 'text-ink-muted');
+      expect(note.children).toHaveLength(0);
+      expect(note.closest('a')).toBeNull();
+      expect(screen.getByRole('region', { name: 'About' })).toContainElement(note);
+      expect(screen.getByRole('link', { name: /^Donate/ }).compareDocumentPosition(note)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      cleanup();
+
+      await filedProfile({ donate_url_source: null });
+      expect(screen.getByRole('link', { name: /^Donate/ })).toBeInTheDocument();
+      expect(screen.queryByText(/We found this Donate link/)).toBeNull();
+    });
+
+    it('shows no Donate note when the link is not one the page will show', async () => {
+      await filedProfile({
+        donate_url: 'javascript:alert(1)',
+        donate_url_source: 'https://harborarts.example.org/',
+      });
+      expect(screen.queryByRole('link', { name: /^Donate/ })).toBeNull();
+      expect(screen.queryByText(/We found this Donate link/)).toBeNull();
+    });
+  });
 });
 
 describe('profile helpers', () => {
@@ -680,6 +834,138 @@ describe('profile helpers', () => {
     expect(safeExternalUrl('mailto:info@example.org')).toBeNull();
     expect(safeExternalUrl('not a url')).toBeNull();
     expect(safeExternalUrl(null)).toBeNull();
+  });
+
+  describe('profileFilingCaption', () => {
+    const texts = { mission: 'Feed families.', description: 'Programs.' };
+
+    it('writes one source the way the design does when it covers all the text shown', () => {
+      expect(
+        profileFilingCaption({
+          mission: 'Feed families.',
+          description: null,
+          mission_source: 'Form 990, tax year 2024',
+        }),
+      ).toBe('Source: IRS Form 990, tax year 2024, as filed by this organization.');
+      for (const label of [
+        'Form 990-EZ, tax year 2023',
+        'Form 990-PF, tax year 2021',
+        'Form 990-N, tax year 2025',
+      ]) {
+        expect(
+          profileFilingCaption({
+            mission: '  ',
+            description: 'Programs.',
+            description_source: label,
+          }),
+        ).toBe(`Source: IRS ${label}, as filed by this organization.`);
+      }
+    });
+
+    it('names the mission or the description when the other text shown has no source', () => {
+      expect(profileFilingCaption({ ...texts, mission_source: 'Form 990, tax year 2024' })).toBe(
+        'Source for the mission: IRS Form 990, tax year 2024, as filed by this organization.',
+      );
+      expect(
+        profileFilingCaption({ ...texts, description_source: 'Form 990-EZ, tax year 2023' }),
+      ).toBe(
+        'Source for the description: IRS Form 990-EZ, tax year 2023, as filed by this organization.',
+      );
+      // A blank source column is no source, so the other text is still the only filed one.
+      expect(
+        profileFilingCaption({
+          ...texts,
+          mission_source: '  ',
+          description_source: 'Form 990, tax year 2024',
+        }),
+      ).toBe(
+        'Source for the description: IRS Form 990, tax year 2024, as filed by this organization.',
+      );
+    });
+
+    it('names a shared source once, and two different sources in page order', () => {
+      expect(
+        profileFilingCaption({
+          ...texts,
+          mission_source: 'Form 990, tax year 2024',
+          description_source: 'Form 990, tax year 2024',
+        }),
+      ).toBe('Source: IRS Form 990, tax year 2024, as filed by this organization.');
+      expect(
+        profileFilingCaption({
+          ...texts,
+          mission_source: 'Form 990-EZ, tax year 2022',
+          description_source: 'Form 990, tax year 2024',
+        }),
+      ).toBe(
+        'Source: IRS Form 990-EZ, tax year 2022, and IRS Form 990, tax year 2024, as filed by this organization.',
+      );
+    });
+
+    it('is null with no source, and reads missing and blank columns as no source', () => {
+      expect(profileFilingCaption(texts)).toBeNull();
+      expect(
+        profileFilingCaption({ ...texts, mission_source: null, description_source: null }),
+      ).toBeNull();
+      expect(
+        profileFilingCaption({ ...texts, mission_source: '  ', description_source: '' }),
+      ).toBeNull();
+    });
+
+    it('counts a source only beside text the page shows', () => {
+      const both = {
+        mission_source: 'Form 990, tax year 2024',
+        description_source: 'Form 990-EZ, tax year 2022',
+      };
+      expect(profileFilingCaption({ mission: null, description: null, ...both })).toBeNull();
+      expect(profileFilingCaption({ mission: ' ', description: '\n', ...both })).toBeNull();
+      expect(profileFilingCaption({ mission: 'Feed families.', description: null, ...both })).toBe(
+        'Source: IRS Form 990, tax year 2024, as filed by this organization.',
+      );
+      expect(profileFilingCaption({ mission: null, description: 'Programs.', ...both })).toBe(
+        'Source: IRS Form 990-EZ, tax year 2022, as filed by this organization.',
+      );
+    });
+  });
+
+  describe('profileDonateNote', () => {
+    const SOURCE = 'https://example.org/';
+    const opening = (donate_url: string | null) =>
+      profileDonateNote({ donate_url, donate_url_source: SOURCE });
+    const OPENS = "We found this Donate link on the organization's website. It opens";
+
+    it('names the host, the way the link text of a website is written', () => {
+      expect(opening('https://www.paypal.com/donate/?hosted_button_id=ABC123')).toBe(
+        `${OPENS} www.paypal.com.`,
+      );
+      expect(opening('https://harborarts.example.org/give')).toBe(
+        `${OPENS} harborarts.example.org.`,
+      );
+      expect(opening('http://givebutter.com/harbor#top')).toBe(`${OPENS} givebutter.com.`);
+      expect(opening('HTTPS://EXAMPLE.ORG:8443/Give')).toBe(`${OPENS} example.org:8443.`);
+    });
+
+    it('names where a link really goes, never what the address claims', () => {
+      expect(opening('https://paypal.com@elsewhere.example/donate')).toBe(
+        `${OPENS} elsewhere.example.`,
+      );
+    });
+
+    it('carries no path, query or markup into the line', () => {
+      expect(opening('https://example.org/<b>give</b>?a=<script>&b="x"')).toBe(
+        `${OPENS} example.org.`,
+      );
+    });
+
+    it('is null without a source, or without a link the page will show', () => {
+      const donate_url = 'https://example.org/give';
+      expect(profileDonateNote({ donate_url })).toBeNull();
+      expect(profileDonateNote({ donate_url, donate_url_source: null })).toBeNull();
+      expect(profileDonateNote({ donate_url, donate_url_source: '  ' })).toBeNull();
+      expect(opening(null)).toBeNull();
+      expect(opening('javascript:alert(1)')).toBeNull();
+      expect(opening('not a url')).toBeNull();
+    });
   });
 
   it('builds the public logo URL only when Supabase is configured', () => {

@@ -20,6 +20,8 @@ import {
   logoUrl,
   organizationJsonLd,
   profileDescription,
+  profileDonateNote,
+  profileFilingCaption,
   profileSourceCaption,
   safeExternalUrl,
   serializeJsonLd,
@@ -67,6 +69,8 @@ export default async function OrganizationPage({ params }: ProfilePageProps) {
   const description = (org.description ?? '').trim();
   const website = safeExternalUrl(org.website);
   const donateUrl = safeExternalUrl(org.donate_url);
+  const filingCaption = profileFilingCaption(org);
+  const donateNote = profileDonateNote(org);
   // Versioned by updated_at, as the dashboard does: a replaced logo of the same type keeps its
   // storage path and is served with an hour's cache, so the bare URL would show the old one.
   const logo = logoUrl(org.logo_path, { version: org.updated_at });
@@ -139,6 +143,7 @@ export default async function OrganizationPage({ params }: ProfilePageProps) {
             <div className="vcn-prose flex flex-col gap-space-4">
               {mission ? <p className="t-body whitespace-pre-line">{mission}</p> : null}
               {description ? <Markdown>{description}</Markdown> : null}
+              {filingCaption ? <p className="t-caption text-ink-muted">{filingCaption}</p> : null}
             </div>
           ) : (
             <p className="t-body text-ink-muted">This organization has not added a mission yet.</p>
@@ -163,6 +168,9 @@ export default async function OrganizationPage({ params }: ProfilePageProps) {
                 </Button>
               ) : null}
             </div>
+          ) : null}
+          {donateNote ? (
+            <p className="t-caption text-ink-muted wrap-anywhere">{donateNote}</p>
           ) : null}
         </section>
 

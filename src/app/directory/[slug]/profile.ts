@@ -1,5 +1,5 @@
 // Pure helpers for an organization profile (SPEC 5.5): safe outbound links, the logo URL, the
-// verification date, the metadata description, the source caption and the JSON-LD.
+// verification date, the metadata description, the source captions and the JSON-LD.
 
 import { site } from '@/config/site';
 import { formatEin } from '@/lib/data/format';
@@ -134,6 +134,47 @@ export function profileSourceCaption(
     ? `Revenue: ProPublica Nonprofit Explorer, return for the tax period ending ${period}.`
     : 'Revenue: ProPublica Nonprofit Explorer.';
   return `${base} ${revenue}`;
+}
+
+/**
+ * The line under a profile's mission and description (SPEC 7.6): the form and tax year the text
+ * came from, or null. A database without the source columns reads as no line. A label counts only
+ * beside text the page shows, and when the two texts share a label it is named once. When both
+ * texts show and only one is as filed, the line names that one, so words a person wrote are never
+ * credited to a filing.
+ */
+export function profileFilingCaption(
+  org: Pick<Organization, 'mission' | 'description' | 'mission_source' | 'description_source'>,
+): string | null {
+  const shown = [
+    { noun: 'mission', text: org.mission, source: org.mission_source },
+    { noun: 'description', text: org.description, source: org.description_source },
+  ].filter(({ text }) => text?.trim());
+  const filed = shown.flatMap(({ noun, source }) =>
+    source?.trim() ? [{ noun, label: source.trim() }] : [],
+  );
+  const [first] = filed;
+  if (!first) return null;
+  if (filed.length < shown.length) {
+    return `Source for the ${first.noun}: IRS ${first.label}, as filed by this organization.`;
+  }
+  const sources = [...new Set(filed.map(({ label }) => label))]
+    .map((label) => `IRS ${label}`)
+    .join(', and ');
+  return `Source: ${sources}, as filed by this organization.`;
+}
+
+/**
+ * The line under the Donate button when the import found the link (SPEC 7.6), or null. Only the
+ * link's origin is read, so https://paypal.com@elsewhere.example names where it really goes.
+ */
+export function profileDonateNote(
+  org: Pick<Organization, 'donate_url' | 'donate_url_source'>,
+): string | null {
+  const link = safeExternalUrl(org.donate_url);
+  if (!link || !org.donate_url_source?.trim()) return null;
+  const host = displayUrl(new URL(link).origin);
+  return `We found this Donate link on the organization's website. It opens ${host}.`;
 }
 
 /** The profile's absolute URL, which is also its identifier in the JSON-LD. */

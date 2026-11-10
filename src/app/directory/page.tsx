@@ -16,7 +16,7 @@ import { data } from '@/lib/data';
 import { orgToCardProps } from '@/lib/data/format';
 import { DIRECTORY_PAGE_SIZE } from '@/lib/data/types';
 
-import { bmfCaption, countLine, DIRECTORY_DESCRIPTION, DIRECTORY_LEAD } from './copy';
+import { countLine, DIRECTORY_DESCRIPTION, DIRECTORY_LEAD, directoryCaption } from './copy';
 import { searchDirectory } from './search';
 
 interface DirectoryPageProps {
@@ -79,7 +79,7 @@ export default async function DirectoryPage({ searchParams }: DirectoryPageProps
               <p className="t-body-sm text-ink-muted" role="status">
                 {countLine(result.total, narrowed)}
               </p>
-              <p className="t-caption text-ink-muted">{bmfCaption(stats.asOf)}</p>
+              <p className="t-caption text-ink-muted">{directoryCaption(stats.asOf)}</p>
             </div>
           ) : null}
 

@@ -8,6 +8,7 @@ import { moreMatchesLabel, resultsLead, resultsSourceCaption } from './copy';
 import { splitResultIds } from './load';
 
 const FIVE_MORE = ['M1', 'M2', 'M3', 'M4', 'M5'];
+const MISSIONS = 'Missions come from each organization or its latest IRS filing.';
 
 describe('splitResultIds', () => {
   it('splits a result at its saved shown_count, whatever results_count says today', () => {
@@ -103,10 +104,10 @@ describe('results copy', () => {
 
   it('dates the source line by the IRS file month, or names the file alone', () => {
     expect(resultsSourceCaption('October 2026')).toBe(
-      'Source: IRS Exempt Organizations Business Master File, October 2026.',
+      `Source: IRS Exempt Organizations Business Master File, October 2026. ${MISSIONS}`,
     );
     expect(resultsSourceCaption(null)).toBe(
-      'Source: IRS Exempt Organizations Business Master File.',
+      `Source: IRS Exempt Organizations Business Master File. ${MISSIONS}`,
     );
   });
 
@@ -116,7 +117,7 @@ describe('results copy', () => {
         { name: 'A', revenue_source: 'irs_bmf' },
         { name: 'B', revenue_source: null },
       ]),
-    ).toBe('Source: IRS Exempt Organizations Business Master File, October 2026.');
+    ).toBe(`Source: IRS Exempt Organizations Business Master File, October 2026. ${MISSIONS}`);
   });
 
   it('adds the profile page ProPublica line when every card revenue came from ProPublica', () => {
@@ -126,7 +127,7 @@ describe('results copy', () => {
         { name: 'B', revenue_source: 'propublica' },
       ]),
     ).toBe(
-      'Source: IRS Exempt Organizations Business Master File, October 2026. Revenue: ProPublica Nonprofit Explorer.',
+      `Source: IRS Exempt Organizations Business Master File, October 2026. Revenue: ProPublica Nonprofit Explorer. ${MISSIONS}`,
     );
   });
 
@@ -137,10 +138,10 @@ describe('results copy', () => {
       { name: 'Startup Ventura', revenue_source: 'propublica' },
     ];
     expect(resultsSourceCaption('October 2026', cards)).toBe(
-      'Source: IRS Exempt Organizations Business Master File, October 2026. Revenue for New West Symphony and Startup Ventura: ProPublica Nonprofit Explorer.',
+      `Source: IRS Exempt Organizations Business Master File, October 2026. Revenue for New West Symphony and Startup Ventura: ProPublica Nonprofit Explorer. ${MISSIONS}`,
     );
     expect(resultsSourceCaption(null, cards.slice(0, 2))).toBe(
-      'Source: IRS Exempt Organizations Business Master File. Revenue for New West Symphony: ProPublica Nonprofit Explorer.',
+      `Source: IRS Exempt Organizations Business Master File. Revenue for New West Symphony: ProPublica Nonprofit Explorer. ${MISSIONS}`,
     );
   });
 
@@ -150,7 +151,7 @@ describe('results copy', () => {
         { name: 'A', revenue_source: 'propublica', revenue_tax_period: '202406' },
       ]),
     ).toBe(
-      'Source: IRS Exempt Organizations Business Master File, October 2026. Revenue: ProPublica Nonprofit Explorer, return for the tax period ending June 2024.',
+      `Source: IRS Exempt Organizations Business Master File, October 2026. Revenue: ProPublica Nonprofit Explorer, return for the tax period ending June 2024. ${MISSIONS}`,
     );
     expect(
       resultsSourceCaption('October 2026', [
@@ -158,7 +159,7 @@ describe('results copy', () => {
         { name: 'B', revenue_source: 'propublica', revenue_tax_period: '202406' },
       ]),
     ).toBe(
-      'Source: IRS Exempt Organizations Business Master File, October 2026. Revenue: ProPublica Nonprofit Explorer, returns for the tax period ending June 2024.',
+      `Source: IRS Exempt Organizations Business Master File, October 2026. Revenue: ProPublica Nonprofit Explorer, returns for the tax period ending June 2024. ${MISSIONS}`,
     );
   });
 
@@ -174,13 +175,19 @@ describe('results copy', () => {
       'Source: IRS Exempt Organizations Business Master File, October 2026. ' +
         'Revenue for A and D: ProPublica Nonprofit Explorer, returns for the tax period ending June 2024. ' +
         'Revenue for C: ProPublica Nonprofit Explorer, return for the tax period ending December 2023. ' +
-        'Revenue for E: ProPublica Nonprofit Explorer.',
+        `Revenue for E: ProPublica Nonprofit Explorer. ${MISSIONS}`,
     );
     // Every card enriched, but from two periods: each period names its organizations.
     expect(resultsSourceCaption(null, [cards[0]!, cards[2]!])).toBe(
       'Source: IRS Exempt Organizations Business Master File. ' +
         'Revenue for A: ProPublica Nonprofit Explorer, return for the tax period ending June 2024. ' +
-        'Revenue for C: ProPublica Nonprofit Explorer, return for the tax period ending December 2023.',
+        `Revenue for C: ProPublica Nonprofit Explorer, return for the tax period ending December 2023. ${MISSIONS}`,
     );
+  });
+
+  it('ends every caption with where the missions come from', () => {
+    for (const cards of [[], [{ name: 'A', revenue_source: 'propublica' }]]) {
+      expect(resultsSourceCaption('October 2026', cards).endsWith(` ${MISSIONS}`)).toBe(true);
+    }
   });
 });

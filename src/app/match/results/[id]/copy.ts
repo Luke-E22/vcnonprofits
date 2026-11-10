@@ -1,6 +1,7 @@
 // The results page's counted copy and its source line (SPEC 5.3; BRAND.md: every number names its
 // source). Pure, so the page and its tests share them.
 
+import { MISSION_SOURCE_SENTENCE } from '@/app/directory/copy';
 import { taxPeriodLabel } from '@/app/directory/[slug]/profile';
 import { BMF_SOURCE_NAME } from '@/lib/irs/summary';
 
@@ -79,14 +80,22 @@ function proPublicaSource(period: string | null, returns: number): string {
  * tax period when the card carries one. It reads as on the profile when every card in the list is
  * enriched from the same period, and otherwise names the organizations for each period, so no
  * card's revenue is credited to the wrong source or date.
+ *
+ * It ends with the sentence the Directory carries about missions, which the IRS file does not hold.
  */
 export function resultsSourceCaption(
   asOf: string | null | undefined,
   cards: readonly CaptionCard[] = [],
 ): string {
   const base = asOf ? `Source: ${BMF_SOURCE_NAME}, ${asOf}.` : `Source: ${BMF_SOURCE_NAME}.`;
+  const revenue = proPublicaLines(cards);
+  return [base, revenue, MISSION_SOURCE_SENTENCE].filter(Boolean).join(' ');
+}
+
+/** The lines crediting ProPublica for the cards whose revenue came from it, or an empty string. */
+function proPublicaLines(cards: readonly CaptionCard[]): string {
   const enriched = cards.filter((card) => card.revenue_source === 'propublica');
-  if (enriched.length === 0) return base;
+  if (enriched.length === 0) return '';
   // The enriched cards by the month their return closed, in card order; null is undated.
   const byPeriod = new Map<string | null, string[]>();
   for (const card of enriched) {
@@ -96,10 +105,12 @@ export function resultsSourceCaption(
   const groups = [...byPeriod];
   const [only] = groups;
   if (enriched.length === cards.length && groups.length === 1 && only) {
-    return `${base} Revenue: ${proPublicaSource(only[0], only[1].length)}`;
+    return `Revenue: ${proPublicaSource(only[0], only[1].length)}`;
   }
-  const lines = groups.map(
-    ([period, names]) => `Revenue for ${listOf(names)}: ${proPublicaSource(period, names.length)}`,
-  );
-  return `${base} ${lines.join(' ')}`;
+  return groups
+    .map(
+      ([period, names]) =>
+        `Revenue for ${listOf(names)}: ${proPublicaSource(period, names.length)}`,
+    )
+    .join(' ');
 }

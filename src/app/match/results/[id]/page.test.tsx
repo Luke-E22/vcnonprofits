@@ -27,7 +27,9 @@ afterEach(cleanup);
 const RESULT_ID = '2ad0e2be-e217-4682-b031-145ac3fa2b41';
 const DISCLOSURE =
   'Featured organizations are coalition members that support Ventura County Nonprofits. Every result also had to match your answers.';
+const MISSIONS = 'Missions come from each organization or its latest IRS filing.';
 const SOURCE = 'Source: IRS Exempt Organizations Business Master File, October 2026.';
+const CAPTION = `${SOURCE} ${MISSIONS}`;
 
 const ARTS_ANSWERS = {
   q1: 'across_county',
@@ -159,14 +161,14 @@ describe('/match/results/[id]', () => {
     expect(screen.getByText(DISCLOSURE)).toHaveClass('t-caption');
   });
 
-  it('gives the IRS figures on the cards their source, under the top row and the five more', async () => {
+  it('gives the IRS figures and the missions on the cards their source, under the top row and the five more', async () => {
     await renderPage();
     expect(screen.getAllByText('Revenue $250K to $1M', { exact: false }).length).toBeGreaterThan(0);
-    const sources = screen.getAllByText(SOURCE);
+    const sources = screen.getAllByText(CAPTION);
     expect(sources).toHaveLength(2);
     for (const line of sources) expect(line).toHaveClass('t-caption');
     const details = screen.getByText('See five more matches').closest('details') as HTMLElement;
-    expect(within(details).getByText(SOURCE)).toBeInTheDocument();
+    expect(within(details).getByText(CAPTION)).toBeInTheDocument();
   });
 
   it('names the file without a date when the stats cannot be read', async () => {
@@ -174,7 +176,7 @@ describe('/match/results/[id]', () => {
     dataMock.getStats.mockRejectedValue(new Error('settings down'));
     await renderPage();
     expect(
-      screen.getAllByText('Source: IRS Exempt Organizations Business Master File.'),
+      screen.getAllByText(`Source: IRS Exempt Organizations Business Master File. ${MISSIONS}`),
     ).toHaveLength(2);
     warn.mockRestore();
   });
@@ -258,11 +260,13 @@ describe('/match/results/[id]', () => {
     );
     await renderPage();
     expect(
-      screen.getByText(`${SOURCE} Revenue for Organization 2: ProPublica Nonprofit Explorer.`),
+      screen.getByText(
+        `${SOURCE} Revenue for Organization 2: ProPublica Nonprofit Explorer. ${MISSIONS}`,
+      ),
     ).toHaveClass('t-caption');
     // The five more carry IRS revenue only, so their line stays as it was.
     const details = screen.getByText('See five more matches').closest('details') as HTMLElement;
-    expect(within(details).getByText(SOURCE)).toBeInTheDocument();
+    expect(within(details).getByText(CAPTION)).toBeInTheDocument();
   });
 
   it('dates the ProPublica line when a card carries the return tax period', async () => {
@@ -275,7 +279,7 @@ describe('/match/results/[id]', () => {
     await renderPage();
     expect(
       screen.getByText(
-        `${SOURCE} Revenue for Organization 2: ProPublica Nonprofit Explorer, return for the tax period ending June 2024.`,
+        `${SOURCE} Revenue for Organization 2: ProPublica Nonprofit Explorer, return for the tax period ending June 2024. ${MISSIONS}`,
       ),
     ).toHaveClass('t-caption');
   });
