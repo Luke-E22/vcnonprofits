@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  canActOn,
   causeKeyOf,
   compareNewsNewestFirst,
   einDigits,
@@ -265,6 +266,26 @@ describe('row shaping', () => {
     const candidateRow = { ...org, verified: undefined };
     expect(toOrgCandidate(candidateRow, true).verified).toBe(false);
     expect(toOrgCandidate(candidateRow, true, true).verified).toBe(true);
+  });
+
+  it('toOrgCandidate reads can_act only as a true value, and a missing one counts as false', () => {
+    const org = makeOrganization({ ein: '123456789', slug: 'a', name: 'A' });
+    expect(toOrgCandidate({ ...org, can_act: true }, false).can_act).toBe(true);
+    expect(toOrgCandidate({ ...org, can_act: false }, false).can_act).toBe(false);
+    expect(toOrgCandidate({ ...org, can_act: null }, false).can_act).toBe(false);
+    expect(toOrgCandidate(org, false).can_act).toBe(false);
+    // Only the flag counts: the results page passes organizations rows, which have links and no flag.
+    const linked = { ...org, website: 'https://example.org', donate_url: 'https://example.org/g' };
+    expect(toOrgCandidate(linked, false).can_act).toBe(false);
+  });
+
+  it('canActOn is true when a website or a Donate link holds any text', () => {
+    expect(canActOn({ website: 'https://example.org', donate_url: null })).toBe(true);
+    expect(canActOn({ website: null, donate_url: 'https://example.org/give' })).toBe(true);
+    expect(canActOn({ website: ' example.org ', donate_url: '' })).toBe(true);
+    expect(canActOn({ website: null, donate_url: null })).toBe(false);
+    expect(canActOn({ website: '   ', donate_url: '\t\n' })).toBe(false);
+    expect(canActOn({ website: '  ', donate_url: '　﻿' })).toBe(false);
   });
 
   it('toMatchResultOrganization keeps the card columns and what Why this matched needs', () => {

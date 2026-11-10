@@ -28,6 +28,7 @@ import type { OrgCandidate } from '@/lib/match/types';
 import type { NewsItem, Organization, PolicyPosition, QuizResult } from '@/lib/supabase/types';
 
 import {
+  canActOn,
   clampPickLimit,
   compareNewsNewestFirst,
   einDigits,
@@ -772,7 +773,12 @@ export class FixtureDataSource implements DataSource {
       .filter(
         (org) => isPublicOrganization(org) && org.donor_match_eligible && org.match_vector !== null,
       )
-      .map((org) => toOrgCandidate(org, org.founding_partner || org.featured_comped));
+      .map((org) =>
+        toOrgCandidate(
+          { ...org, can_act: canActOn(org) },
+          org.founding_partner || org.featured_comped,
+        ),
+      );
   }
 
   async saveQuizResult(input: QuizResultInput): Promise<{ id: string }> {

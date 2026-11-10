@@ -633,6 +633,45 @@ describe('SupabaseDataSource Donor Match', () => {
     expect(await source.getMatchCandidates()).toHaveLength(1);
   });
 
+  it('passes can_act through from the match_candidates rows', async () => {
+    const other = { ...CANDIDATE_ROW, id: UUIDS.b, slug: 'other', name: 'Other' };
+    const { source, admin } = dataSource(
+      {},
+      {
+        'rpc:match_candidates': pagedById([
+          { ...CANDIDATE_ROW, can_act: true },
+          { ...other, can_act: false },
+        ]),
+      },
+    );
+    const candidates = await source.getMatchCandidates();
+    expect(candidates.map((c) => [c.id, c.can_act])).toEqual([
+      [ORG.id, true],
+      [UUIDS.b, false],
+    ]);
+    expect(admin.tableNames).toEqual([]);
+  });
+
+  it('reads a database without can_act as false, and asks it for no new column', async () => {
+    const { source, admin } = dataSource(
+      {},
+      { 'rpc:match_candidates': pagedById([CANDIDATE_ROW]) },
+    );
+    const [candidate] = await source.getMatchCandidates();
+    expect(candidate.can_act).toBe(false);
+    // The function is read whole: no select list, so a database that lacks the column still answers.
+    expect(admin.chained('rpc:match_candidates').map((call) => call.method)).not.toContain(
+      'select',
+    );
+
+    const older = dataSource(
+      { organizations: pagedById([]) },
+      { 'rpc:match_candidates': pagedById([legacyRow(CANDIDATE_ROW)]) },
+    );
+    const [fromOlder] = await older.source.getMatchCandidates();
+    expect(fromOlder.can_act).toBe(false);
+  });
+
   it('lets the admin preview read the candidates, and any verified ids, with one service role client', async () => {
     const admin = fakeClient({
       'rpc:match_candidates': pagedById([{ ...CANDIDATE_ROW, verified: true }]),

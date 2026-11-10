@@ -5,6 +5,7 @@ import {
   assembleResults,
   featuredReaches,
   isFeaturedCandidate,
+  NEAR_TIE_BAND,
   rankScored,
   tieBreakKey,
   type ScoredOrg,
@@ -12,7 +13,7 @@ import {
 import { buildDonorProfile } from './donor';
 import { runMatch } from './index';
 import { cityOptionId, OUTSIDE_COUNTY_OPTION_ID } from './questions';
-import { scoreOrganization } from './score';
+import { SCORE_WEIGHTS, scoreOrganization } from './score';
 import { DEFAULT_MATCH_SETTINGS, type Answers, type MatchSettings } from './types';
 import {
   FOUNDING_PARTNER_VECTORS,
@@ -20,7 +21,7 @@ import {
   SERRA_CROSS_CONSERVANCY_EIN,
   STARTUP_VENTURA_EIN,
 } from './vectors';
-import { makeOrg, vector } from './test-helpers';
+import { makeOrg, mulberry32, vector } from './test-helpers';
 
 /**
  * Scored organizations for the assembly tests. Each is countywide unless the entry says otherwise,
@@ -34,6 +35,7 @@ function pool(
     featured?: boolean;
     founding?: boolean;
     verified?: boolean;
+    canAct?: boolean;
     countywide?: boolean;
     cities?: string[];
     id?: string;
@@ -46,6 +48,7 @@ function pool(
       featured_active: e.featured ?? false,
       founding_partner: e.founding ?? false,
       verified: e.verified ?? false,
+      can_act: e.canAct,
       countywide: e.countywide ?? true,
       cities_served: e.cities ?? [],
     }),
@@ -118,6 +121,172 @@ describe('rankScored', () => {
     expect(answersSeed({})).toBe(answersSeed({}));
     expect(tieBreakKey('org-1', 7)).toBe(tieBreakKey('org-1', 7));
     expect(tieBreakKey('org-1', 7)).not.toBe(tieBreakKey('org-1', 8));
+  });
+});
+
+describe('rankScored ties: organizations a donor can act on', () => {
+  const names = (ranked: ScoredOrg[]) => ranked.map((r) => r.org.name);
+  /** A band that treats near scores as ties, for the behavior a wider setting would give. */
+  const BAND = 0.03;
+  /** Every order the seed can produce for these entries, across twenty seeds. */
+  const ordersAcrossSeeds = (entries: ScoredOrg[], band: number = NEAR_TIE_BAND) =>
+    new Set(
+      Array.from({ length: 20 }, (_, seed) => names(rankScored(entries, seed, band)).join(',')),
+    );
+
+  it('ties only on equal scores unless the band is widened', () => {
+    expect(NEAR_TIE_BAND).toBe(0);
+    const near = pool([
+      { name: 'No link', score: 0.5001 },
+      { name: 'Has a website', score: 0.5, canAct: true },
+    ]);
+    expect(ordersAcrossSeeds(near)).toEqual(new Set(['No link,Has a website']));
+  });
+
+  it('keeps any wider band under a third of the smallest group weight in the score', () => {
+    expect(BAND).toBeLessThan(Math.min(...Object.values(SCORE_WEIGHTS)) / 3);
+  });
+
+  it('puts an organization a donor can act on ahead of one less than the band above it', () => {
+    for (let seed = 0; seed < 20; seed++) {
+      const ranked = rankScored(
+        pool([
+          { name: 'No link', score: 0.52 },
+          { name: 'Has a website', score: 0.5, canAct: true },
+        ]),
+        seed,
+        BAND,
+      );
+      expect(names(ranked)).toEqual(['Has a website', 'No link']);
+    }
+    const barelyInside = pool([
+      { name: 'No link', score: 0.5 + BAND - 0.0001 },
+      { name: 'Has a website', score: 0.5, canAct: true },
+    ]);
+    expect(ordersAcrossSeeds(barelyInside, BAND)).toEqual(new Set(['Has a website,No link']));
+  });
+
+  it('wins equal scores for the organization a donor can act on, over a verified one', () => {
+    const ranked = rankScored(
+      pool([
+        { name: 'Verified, no link', score: 0.5, verified: true },
+        { name: 'Has a website', score: 0.5, canAct: true },
+      ]),
+    );
+    expect(names(ranked)).toEqual(['Has a website', 'Verified, no link']);
+  });
+
+  it('leaves a real score gap beyond the band alone, however large', () => {
+    for (const gap of [BAND + 0.0001, 0.05, 0.3, 0.9]) {
+      const entries = pool([
+        { name: 'Has a website', score: 0.1, canAct: true },
+        { name: 'No link', score: 0.1 + gap },
+      ]);
+      expect(ordersAcrossSeeds(entries, BAND), String(gap)).toEqual(
+        new Set(['No link,Has a website']),
+      );
+    }
+  });
+
+  it('gives equal ranking scores to one a donor can act on, then verified, then the hash', () => {
+    const equal = (who: { acting?: boolean; other?: boolean }, otherCanAct: boolean) =>
+      pool([
+        { name: 'Has a website', score: 0.5, canAct: true, verified: who.acting },
+        { name: 'Other', score: 0.5, canAct: otherCanAct, verified: who.other },
+      ]);
+    expect(ordersAcrossSeeds(equal({ other: true }, false))).toEqual(
+      new Set(['Has a website,Other']),
+    );
+    expect(ordersAcrossSeeds(equal({ other: true }, true))).toEqual(
+      new Set(['Other,Has a website']),
+    );
+    // Neither is verified, or both are: the seed decides, and each comes first some of the time.
+    expect(ordersAcrossSeeds(equal({}, true))).toEqual(
+      new Set(['Has a website,Other', 'Other,Has a website']),
+    );
+    expect(ordersAcrossSeeds(equal({ acting: true, other: true }, true)).size).toBe(2);
+  });
+
+  it('falls to the id last, when the seeded hash collides at a tied ranking score', () => {
+    expect(tieBreakKey('org-499967', 0)).toBe(tieBreakKey('org-1164200', 0));
+    const entries = pool([
+      { name: 'Later id', id: 'org-499967', score: 0.5 },
+      { name: 'Earlier id', id: 'org-1164200', score: 0.5 },
+    ]);
+    expect(names(rankScored(entries, 0))).toEqual(['Earlier id', 'Later id']);
+    expect(names(rankScored([...entries].reverse(), 0))).toEqual(['Earlier id', 'Later id']);
+  });
+
+  it('counts a missing or false can_act the same, and ranks by real score among equals', () => {
+    const entries = (canAct: boolean | undefined) =>
+      pool([
+        { name: 'Low', score: 0.5, canAct },
+        { name: 'Mid', score: 0.51, canAct },
+        { name: 'High', score: 0.52, canAct },
+      ]);
+    // Everyone or no one can be acted on: nothing moves anybody past anybody.
+    for (const canAct of [undefined, false, true]) {
+      expect(names(rankScored(entries(canAct), 0, BAND)), String(canAct)).toEqual([
+        'High',
+        'Mid',
+        'Low',
+      ]);
+    }
+    expect(names(rankScored(entries(undefined), 3))).toEqual(names(rankScored(entries(false), 3)));
+  });
+
+  it('moves each organization only past the ones inside its band, in a mixed field', () => {
+    const ranked = rankScored(
+      pool([
+        { name: 'A no link', score: 0.8 },
+        { name: 'B website', score: 0.78, canAct: true },
+        { name: 'C no link', score: 0.77 },
+        { name: 'D website', score: 0.7, canAct: true },
+        { name: 'E no link', score: 0.72 },
+        { name: 'F no link', score: 0.69 },
+      ]),
+      0,
+      BAND,
+    );
+    expect(names(ranked)).toEqual([
+      'B website',
+      'A no link',
+      'C no link',
+      'D website',
+      'E no link',
+      'F no link',
+    ]);
+  });
+
+  it('never changes a score, and keeps the highest score of a repeated organization', () => {
+    const entries = pool([
+      { name: 'Twice', score: 0.4, canAct: true },
+      { name: 'Twice', score: 0.6, canAct: true },
+      { name: 'Over one', score: 0.97, canAct: true },
+      { name: 'No link', score: 0.61 },
+    ]);
+    const before = entries.map((entry) => ({ ...entry }));
+    const ranked = rankScored(entries, 0, BAND);
+    expect(names(ranked)).toEqual(['Over one', 'Twice', 'No link']);
+    expect(ranked.map((r) => r.score)).toEqual([0.97, 0.6, 0.61]);
+    expect(entries).toEqual(before);
+    expect(ranked[0]).toBe(entries[2]);
+  });
+
+  it('breaks no rule of a sort: any input order gives the same ranking', () => {
+    const rng = mulberry32(20261110);
+    const entries = pool(
+      Array.from({ length: 60 }, (_, i) => ({
+        name: `Org ${i}`,
+        score: Math.round(rng() * 40) / 100,
+        canAct: rng() < 0.5,
+        verified: rng() < 0.2,
+      })),
+    );
+    const order = names(rankScored(entries, 11));
+    const shuffled = [...entries].sort(() => rng() - 0.5);
+    expect(names(rankScored(shuffled, 11))).toEqual(order);
+    expect(names(rankScored([...entries].reverse(), 11))).toEqual(order);
   });
 });
 
@@ -319,6 +488,163 @@ describe('assembleResults', () => {
       featuredOrgIds: [],
       resultOrgIds: [],
     });
+  });
+});
+
+describe('assembleResults with organizations a donor can act on', () => {
+  it('fills organic slots and the next five with ties going to one a donor can act on', () => {
+    const out = assembleResults(
+      pool([
+        { name: 'O1', score: 0.6 },
+        { name: 'Link A', score: 0.6, canAct: true },
+        { name: 'O2', score: 0.5 },
+        { name: 'O3', score: 0.4 },
+        { name: 'Link B', score: 0.4, canAct: true },
+        { name: 'O4', score: 0.3 },
+      ]),
+      SETTINGS,
+    );
+    expect(out.resultOrgIds).toEqual(['Link A', 'O1', 'O2']);
+    expect(out.more.map((r) => r.org.name)).toEqual(['Link B', 'O3', 'O4']);
+    expect(out.results.map((r) => r.score)).toEqual([0.6, 0.6, 0.5]);
+    expect(out.more.map((r) => r.score)).toEqual([0.4, 0.4, 0.3]);
+  });
+
+  it('holds featured_min_score to the real score, not the ranking score', () => {
+    const below = 0.29;
+    const out = assembleResults(
+      pool([
+        { name: 'F under', score: below, featured: true, canAct: true },
+        { name: 'F founding under', score: below, founding: true, canAct: true },
+        { name: 'O1', score: 0.8 },
+        { name: 'O2', score: 0.7 },
+        { name: 'O3', score: 0.6 },
+        { name: 'O4', score: 0.2 },
+      ]),
+      SETTINGS,
+    );
+    expect(out.featuredOrgIds).toEqual([]);
+    expect(out.resultOrgIds).toEqual(['O1', 'O2', 'O3']);
+    const everyId = [...out.resultOrgIds, ...out.more.map((r) => r.org.id)];
+    expect(everyId).not.toContain('F under');
+    expect(everyId).not.toContain('F founding under');
+  });
+
+  it('lets a Featured organization with no website clear on its real score', () => {
+    const out = assembleResults(
+      pool([
+        { name: 'F no link', score: 0.3, featured: true },
+        { name: 'O1', score: 0.8, canAct: true },
+        { name: 'O2', score: 0.7, canAct: true },
+      ]),
+      SETTINGS,
+    );
+    expect(out.featuredOrgIds).toEqual(['F no link']);
+    expect(out.results[0]).toMatchObject({ score: 0.3, featured: true });
+  });
+
+  it('marks exactly the Featured slots, and never shows an unplaced Featured organization', () => {
+    const out = assembleResults(
+      pool([
+        { name: 'F1', score: 0.7, featured: true, canAct: true },
+        { name: 'F2', score: 0.65, featured: true, canAct: true },
+        { name: 'F3 past the cap', score: 0.6, featured: true, canAct: true },
+        { name: 'O1', score: 0.5, canAct: true },
+        { name: 'O2', score: 0.45 },
+      ]),
+      SETTINGS,
+    );
+    expect(out.results.map((r) => [r.org.name, r.featured])).toEqual([
+      ['F1', true],
+      ['F2', true],
+      ['O1', false],
+    ]);
+    expect(out.featuredOrgIds).toEqual(['F1', 'F2']);
+    expect(out.more.map((r) => r.org.name)).toEqual(['O2']);
+  });
+
+  it('never lets the band move one Featured organization ahead of another', () => {
+    const out = assembleResults(
+      pool([
+        { name: 'F no link', score: 0.6, featured: true },
+        { name: 'F website', score: 0.58, featured: true, canAct: true },
+        { name: 'O1', score: 0.5 },
+      ]),
+      { ...SETTINGS, featured_max_slots: 1 },
+    );
+    expect(out.featuredOrgIds).toEqual(['F no link']);
+  });
+
+  it('still breaks an exact tie between Featured organizations the usual way', () => {
+    const scored = pool([
+      { name: 'F one', score: 0.6, featured: true },
+      { name: 'F two', score: 0.6, featured: true, verified: true },
+      { name: 'O1', score: 0.5 },
+    ]);
+    const out = assembleResults(scored, { ...SETTINGS, featured_max_slots: 1 });
+    expect(out.featuredOrgIds).toEqual(['F two']);
+  });
+
+  it('keeps the Featured city rule: the band does not reach a donor it does not serve', () => {
+    const scored = pool([
+      {
+        name: 'Local featured',
+        score: 0.9,
+        featured: true,
+        canAct: true,
+        countywide: false,
+        cities: ['Ventura'],
+      },
+      { name: 'Countywide featured', score: 0.5, featured: true },
+      { name: 'O1', score: 0.8 },
+    ]);
+    expect(assembleResults(scored, SETTINGS, 0, 'Ventura').featuredOrgIds).toEqual([
+      'Local featured',
+      'Countywide featured',
+    ]);
+    expect(assembleResults(scored, SETTINGS, 0, 'Oxnard').featuredOrgIds).toEqual([
+      'Countywide featured',
+    ]);
+  });
+
+  it('leaves the score of every result as scoreOrganization gives it, end to end', () => {
+    const shape = {
+      'cause.basic_needs': 1,
+      'beneficiary.adults_families': 0.7,
+      'giving.money': 1,
+      'horizon.relief': 0.9,
+    };
+    const answers: Answers = {
+      q2: 'outside_county',
+      q1: 'not_sure',
+      q3: 'immediate_help',
+      q4: 'adults_families',
+      q5: 'family_groceries',
+      q6: 'money',
+      q7: 'no_preference',
+      q12: 'this_month',
+    };
+    const close = makeOrg({
+      id: 'closest',
+      name: 'Closest',
+      countywide: true,
+      vector: vector({ ...shape, 'size.small': 1, 'size.established': 1 }),
+    });
+    const withLink = makeOrg({
+      id: 'with-link',
+      name: 'With a link',
+      countywide: true,
+      can_act: true,
+      vector: vector({ ...shape, 'horizon.build': 0.3, 'size.small': 1, 'size.established': 1 }),
+    });
+    const donor = buildDonorProfile(answers);
+    const closeScore = scoreOrganization(donor, close);
+    const linkScore = scoreOrganization(donor, withLink);
+    expect(closeScore).toBeGreaterThan(linkScore);
+
+    const run = runMatch(answers, [close, withLink]);
+    expect(run.resultOrgIds).toEqual(['closest', 'with-link']);
+    expect(run.results.map((r) => r.score)).toEqual([closeScore, linkScore]);
   });
 });
 

@@ -301,12 +301,19 @@ export function toOrgPick(row: OrgPickSource): OrgPick {
   };
 }
 
+/** A website or a Donate link with any text in it: match_candidates' can_act, for preview mode. */
+export function canActOn(row: Pick<Organization, 'website' | 'donate_url'>): boolean {
+  return `${row.website ?? ''}${row.donate_url ?? ''}`.trim() !== '';
+}
+
 /**
  * A match_candidates row, or an organizations row with featured_active decided by the caller, as
  * the OrgCandidate src/lib/match scores. The stored jsonb is coerced to a complete vector. verified
  * is read when the row carries it (an organizations row does, and so does a match_candidates row
  * since 20261028000400; readMatchCandidates passes it either way, from its own read of the
- * verified ids on an older database), and breaks ties in the ranking.
+ * verified ids on an older database), and breaks ties in the ranking. can_act comes only from a
+ * match_candidates row since 20261110000100, or from the preview data's canActOn: any other row
+ * has none, and that reads as false.
  */
 export function toOrgCandidate(
   row: Pick<
@@ -321,7 +328,7 @@ export function toOrgCandidate(
     | 'donor_match_eligible'
     | 'irs_status'
     | 'match_vector'
-  > & { verified?: boolean | null },
+  > & { verified?: boolean | null; can_act?: boolean | null },
   featuredActive: boolean,
   verified: boolean = row.verified === true,
 ): OrgCandidate {
@@ -337,6 +344,7 @@ export function toOrgCandidate(
     donor_match_eligible: row.donor_match_eligible,
     irs_status: row.irs_status,
     verified,
+    can_act: row.can_act === true,
     vector: normalizeVector(row.match_vector),
   };
 }

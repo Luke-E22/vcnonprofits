@@ -145,6 +145,12 @@ export interface OrgCandidate {
    * changes a score. Left out, it counts as false.
    */
   verified?: boolean;
+  /**
+   * The profile has a website or a Donate link, so a donor can do something with this match. It
+   * only breaks ties in the ranking (rankScored), never changes a score. Left out, it counts as
+   * false.
+   */
+  can_act?: boolean;
   vector: MatchVector;
 }
 

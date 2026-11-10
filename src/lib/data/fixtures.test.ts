@@ -702,6 +702,32 @@ describe('FixtureDataSource getMatchCandidates', () => {
       true,
     );
   });
+
+  it('derives can_act from the website or the Donate link, as match_candidates does', async () => {
+    const candidate = (slug: string, links: Partial<Organization>) =>
+      makeOrganization({
+        ein: '890123457',
+        slug,
+        name: slug,
+        match_vector: { ...emptyVector(), 'cause.health': 1 },
+        ...links,
+      });
+    const rows = [
+      candidate('website-only', { website: 'https://example.org', donate_url: null }),
+      candidate('donate-only', { website: null, donate_url: 'https://example.org/give' }),
+      candidate('both', { website: 'example.org', donate_url: 'https://example.org/give' }),
+      candidate('neither', { website: null, donate_url: null }),
+      candidate('blank', { website: '   ', donate_url: '' }),
+    ];
+    const candidates = await source({ organizations: rows }).getMatchCandidates();
+    expect(Object.fromEntries(candidates.map((c) => [c.slug, c.can_act]))).toEqual({
+      'website-only': true,
+      'donate-only': true,
+      both: true,
+      neither: false,
+      blank: false,
+    });
+  });
 });
 
 describe('FixtureDataSource quiz results', () => {

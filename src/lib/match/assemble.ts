@@ -81,12 +81,31 @@ export function tieBreakKey(orgId: string, seed: number): number {
 }
 
 /**
- * Highest score first. Equal scores put a verified organization first, then order by a hash of
- * the organization id seeded with the donor's answers (answersSeed), then by id. So a tie never
- * falls back to alphabetical order, which would favor the same names in every result, yet one set
- * of answers always gives the same order. One entry per organization, its highest score.
+ * How close two scores must be to count as tied. An organization with no website and no Donate link
+ * leaves a donor with nowhere to go, so among ties the one a donor can act on goes first (Luke,
+ * November 10, 2026). Zero means only equal scores tie. A vector is an estimate, so a small band
+ * would be defensible: on 300 sample donors, 0.03 takes the top three results a donor can act on
+ * from 50 to 71 percent, at an average cost of 0.006 of score per changed slot. Widening it is
+ * Luke's call.
  */
-export function rankScored(scored: readonly ScoredOrg[], seed: number = 0): ScoredOrg[] {
+export const NEAR_TIE_BAND = 0;
+
+/**
+ * Highest score first, an organization a donor can act on ranking as if its score were actBand
+ * higher. That is only the sort key: an entry keeps its real score, which the threshold reads.
+ * Equal ranking scores put an organization a donor can act on first, then a verified one, then
+ * order by a hash of the organization id seeded with the donor's answers (answersSeed), then by id.
+ * So a tie never falls back to alphabetical order, which would favor the same names in every
+ * result, yet one set of answers always gives the same order. One entry per organization, its
+ * highest score.
+ */
+export function rankScored(
+  scored: readonly ScoredOrg[],
+  seed: number = 0,
+  actBand: number = NEAR_TIE_BAND,
+): ScoredOrg[] {
+  const rankingScore = ({ org, score }: ScoredOrg): number =>
+    org.can_act === true ? score + actBand : score;
   const best = new Map<string, ScoredOrg>();
   for (const entry of scored) {
     const seen = best.get(entry.org.id);
@@ -96,7 +115,8 @@ export function rankScored(scored: readonly ScoredOrg[], seed: number = 0): Scor
   for (const id of best.keys()) keys.set(id, tieBreakKey(id, seed));
   return [...best.values()].sort(
     (a, b) =>
-      b.score - a.score ||
+      rankingScore(b) - rankingScore(a) ||
+      Number(b.org.can_act === true) - Number(a.org.can_act === true) ||
       Number(b.org.verified === true) - Number(a.org.verified === true) ||
       (keys.get(a.org.id) ?? 0) - (keys.get(b.org.id) ?? 0) ||
       (a.org.id < b.org.id ? -1 : a.org.id > b.org.id ? 1 : 0),
@@ -125,8 +145,9 @@ export function assembleResults(
   );
 
   // Steps 2 and 3: Featured organizations that clear the threshold and reach the donor's home
-  // city (featuredReaches), highest first.
-  const featuredPicks = ranked
+  // city (featuredReaches), highest score first. A wider tie band would order organic results
+  // only, so it could never move one paid placement ahead of another.
+  const featuredPicks = rankScored(scored, seed, 0)
     .filter(
       (entry) =>
         isFeaturedCandidate(entry.org) &&

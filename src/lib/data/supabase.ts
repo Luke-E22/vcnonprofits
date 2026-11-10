@@ -184,9 +184,13 @@ async function readAllById<Row extends { id: string }>(
 
 /**
  * A match_candidates row. Since 20261028000400_followups the function returns verified beside the
- * other columns; a database from before that migration returns rows without it.
+ * other columns, and since 20261110000100_filing_enrichment can_act; a database from before either
+ * migration returns rows without that column.
  */
-type MatchCandidateRowWithVerified = MatchCandidateRow & { verified?: boolean | null };
+type MatchCandidateRowWithVerified = Omit<MatchCandidateRow, 'verified' | 'can_act'> & {
+  verified?: boolean | null;
+  can_act?: boolean | null;
+};
 
 /** True when a match_candidates row carries the verified flag (20261028000400 and later). */
 function carriesVerified(row: MatchCandidateRowWithVerified): boolean {
@@ -220,7 +224,9 @@ async function readVerifiedIds(supabase: ServerSupabaseClient): Promise<Set<stri
  * does not depend on the scan. Each row carries verified, which breaks ties in the ranking, so
  * the read is match_candidates alone. A database from before 20261028000400 returns rows without
  * it; then, and only then, the verified ids are read beside it through readClient (the data source
- * passes the request client; the admin Donor Match preview may pass its service role client).
+ * passes the request client; the admin Donor Match preview may pass its service role client). Each
+ * row also carries can_act, which breaks ties; toOrgCandidate reads it from the row, and a
+ * database from before 20261110000100 has none, so every organization ranks by its score alone.
  */
 export async function readMatchCandidates(
   admin: AdminSupabaseClient,
