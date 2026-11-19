@@ -632,6 +632,7 @@ One line per shipped change. Newest first within a phase.
 - Give the home hero a coastal gradient (deep navy behind the headline easing toward Pacific blue, a soft gold glow at the top right, kelp at the bottom left), the footer and other navy bands a navy-to-blue sweep, page headers and the member strip a sand wash with pale Pacific and kelp glows, and the site header a thin accent bar in the chart colors.
 - Add tests/e2e/gradients.spec.ts: it hides the text in each gradient area, screenshots the background and checks every pixel against each text color the gradient carries, in light and dark at desktop and phone widths. Worst cases: hero muted text 4.93:1 (light, phone), footer muted text 4.9:1 (dark), page header Pacific text 4.52:1 (light, the plain sand).
 - Show the gradients in the styleguide.
+- Upgrade next and eslint-config-next from 16.4.3 to 16.4.5, the first release patched for two moderate advisories in 'use cache' functions (GHSA-mfr8-8qww-v76h, GHSA-vc7v-qv4w-wrv8). The site was not exposed: it has no 'use cache' or unstable_cache call and Cache Components are off. A 16.4.3 build had stopped on the Next.js security check (package.json, pnpm-lock.yaml).
 
 ## IRS profile import
 
