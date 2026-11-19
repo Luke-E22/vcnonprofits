@@ -681,6 +681,14 @@ Decided November 10, 2026. SPEC 4, 5.10, 6.6 and 7.6 have the rules.
 - Correct the record: generic purposes of up to three words are dropped, and the classification count leaves out names with no filed text (CHANGELOG.md, SPEC.md).
 - Try a filing import write again when the connection drops, up to five times over about half a minute. In the first live run, 37 of the 3,855 writes failed this way in one burst (scripts/enrich-filings.ts).
 
+## Links to lukeerickson.com
+
+Luke asked for this on November 18, 2026.
+
+- Mark the footer credit to https://lukeerickson.com/ nofollow, since it is on every page (src/components/site/Footer.tsx).
+- Name the founder on About, with a followed link to https://lukeerickson.com/ and a link to Startup Ventura. The line names Startup Ventura, a founding partner, as Luke's organization; SPEC 5.8 otherwise names founding partners only with their logos (src/app/about/page.tsx).
+- Add the coalition's Organization JSON-LD to the root layout, once per page: name, url, founder and area served. It is an Organization rather than an NGO while the legal entity is open (SPEC 14 item 7), and has no sameAs, because the codebase names no social profile (src/lib/seo/organization.ts, src/app/layout.tsx).
+
 ## Open questions for Luke
 
 Beyond SPEC.md section 14, which still stands in full:

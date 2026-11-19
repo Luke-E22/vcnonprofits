@@ -80,8 +80,11 @@ export function Footer() {
           <ThemeToggle />
           <p className="t-body-sm text-on-navy-muted">
             Website by{' '}
+            {/* nofollow: this credit is on every page, a sitewide template link. The followed link
+                to lukeerickson.com is the founder line on /about. */}
             <a
-              href="https://lukeerickson.com"
+              href="https://lukeerickson.com/"
+              rel="nofollow"
               className="inline-flex min-h-11 items-center text-on-navy underline-offset-4 hover:underline"
             >
               Luke Erickson

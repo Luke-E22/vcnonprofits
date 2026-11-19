@@ -116,6 +116,15 @@ export default async function AboutPage() {
             members publish and the coalition&apos;s own announcements. Donor Match is a short quiz
             that points donors to organizations that fit what they care about.
           </p>
+          {/* Luke's copy of November 18, 2026. It names Startup Ventura, a founding partner, as
+              Luke's organization; SPEC 5.8 otherwise names founding partners only with their
+              logos. The one followed link to lukeerickson.com: the footer credit is nofollow. It
+              says who founded the coalition, not who runs it, so WHO_RUNS_IT stays open. */}
+          <p>
+            Ventura County Nonprofits was founded by{' '}
+            <a href="https://lukeerickson.com/">Luke Erickson</a>, founder and executive director of{' '}
+            <a href="https://startupventura.com">Startup Ventura</a>.
+          </p>
           {WHO_RUNS_IT ? <p>{WHO_RUNS_IT}</p> : null}
         </div>
         {!WHO_RUNS_IT && preview ? (

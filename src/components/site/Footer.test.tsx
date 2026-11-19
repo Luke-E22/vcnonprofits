@@ -7,10 +7,12 @@ import { Footer } from './Footer';
 afterEach(cleanup);
 
 describe('Footer', () => {
-  it('credits the site to Luke Erickson with a link to lukeerickson.com', () => {
+  it('credits the site to Luke Erickson with a nofollow link to lukeerickson.com', () => {
     render(<Footer />);
     const credit = screen.getByRole('link', { name: 'Luke Erickson' });
-    expect(credit).toHaveAttribute('href', 'https://lukeerickson.com');
+    expect(credit).toHaveAttribute('href', 'https://lukeerickson.com/');
+    // A sitewide template link: the followed link is the founder line on /about.
+    expect(credit).toHaveAttribute('rel', 'nofollow');
     expect(credit.closest('p')).toHaveTextContent('Website by Luke Erickson');
   });
 

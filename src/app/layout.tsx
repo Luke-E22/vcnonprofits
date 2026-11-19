@@ -3,6 +3,7 @@ import { Footer, Header, SkipLink } from '@/components/site';
 import { PlausibleAnalytics } from '@/components/site/PlausibleAnalytics';
 import { THEME_INIT_SCRIPT } from '@/components/site/theme';
 import { site } from '@/config/site';
+import { serializeJsonLd, siteOrganizationJsonLd } from '@/lib/seo/organization';
 import { newsreader, publicSans } from './fonts';
 import './globals.css';
 
@@ -25,6 +26,11 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        {/* The coalition's Organization, once per page from here, never from a page itself. */}
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: serializeJsonLd(siteOrganizationJsonLd()) }}
+        />
       </head>
       <body className="relative flex min-h-dvh flex-col">
         <SkipLink />

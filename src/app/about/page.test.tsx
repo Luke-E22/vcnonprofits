@@ -118,19 +118,39 @@ describe('About page', () => {
     for (const heading of headings) expect(heading).toHaveClass('t-heading-1');
   });
 
-  it('names the four pillars in two paragraphs and names no founding partner', async () => {
+  it('names the four pillars, then the founder, and names no other founding partner', async () => {
     await renderAbout();
     const section = region('What we are');
     const paragraphs = section.querySelectorAll('.t-body.vcn-prose > p');
-    expect(paragraphs).toHaveLength(2);
+    expect(paragraphs).toHaveLength(3);
     const text = Array.from(paragraphs, (p) => p.textContent).join(' ');
     for (const pillar of ['Policy Agenda', 'Directory', 'News', 'Donor Match']) {
       expect(text).toContain(pillar);
     }
     expect(section.textContent).not.toMatch(/founding partner/i);
     expect(section.textContent).not.toContain('New West Symphony');
-    expect(section.textContent).not.toContain('Startup Ventura');
+    expect(section.textContent).not.toContain('Serra Cross');
+    // Startup Ventura appears only as the founder's organization (Luke, November 18, 2026).
+    expect(section.textContent?.match(/Startup Ventura/g)).toHaveLength(1);
     expect(section.querySelector('img')).toBeNull();
+  });
+
+  it('names the founder with a followed link to lukeerickson.com', async () => {
+    await renderAbout();
+    const section = region('What we are');
+    const founder = within(section)
+      .getByText(/was founded by/)
+      .closest('p');
+    expect(founder).toHaveTextContent(
+      'Ventura County Nonprofits was founded by Luke Erickson, founder and executive director of Startup Ventura.',
+    );
+    const luke = within(section).getByRole('link', { name: 'Luke Erickson' });
+    expect(luke).toHaveAttribute('href', 'https://lukeerickson.com/');
+    expect(luke).not.toHaveAttribute('rel');
+    expect(within(section).getByRole('link', { name: 'Startup Ventura' })).toHaveAttribute(
+      'href',
+      'https://startupventura.com',
+    );
   });
 
   it('never claims more than the IRS import holds or who runs the coalition', async () => {
