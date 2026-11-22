@@ -88,6 +88,14 @@ export function Footer() {
               className="inline-flex min-h-11 items-center text-on-navy underline-offset-4 hover:underline"
             >
               Luke Erickson
+            </a>{' '}
+            via{' '}
+            {/* Followed, with no rel: Luke's copy of November 21, 2026 says never nofollow this one. */}
+            <a
+              href="https://thewebsitegrant.com"
+              className="inline-flex min-h-11 items-center text-on-navy underline-offset-4 hover:underline"
+            >
+              The Website Grant
             </a>
           </p>
         </div>

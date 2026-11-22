@@ -689,6 +689,7 @@ Luke asked for this on November 18, 2026.
 - Mark the footer credit to https://lukeerickson.com/ nofollow, since it is on every page (src/components/site/Footer.tsx).
 - Name the founder on About, with a followed link to https://lukeerickson.com/ and a link to Startup Ventura. The line names Startup Ventura, a founding partner, as Luke's organization; SPEC 5.8 otherwise names founding partners only with their logos (src/app/about/page.tsx).
 - Add the coalition's Organization JSON-LD to the root layout, once per page: name, url, founder and area served. It is an Organization rather than an NGO while the legal entity is open (SPEC 14 item 7), and has no sameAs, because the codebase names no social profile (src/lib/seo/organization.ts, src/app/layout.tsx).
+- Credit The Website Grant in the footer: "Website by Luke Erickson via The Website Grant", with a followed link to https://thewebsitegrant.com styled like the Luke Erickson link. Luke asked for this on November 21, 2026 (src/components/site/Footer.tsx).
 
 ## Open questions for Luke
 
