@@ -63,13 +63,10 @@ export default async function JoinPage({ searchParams }: { searchParams: Promise
 
   return (
     <>
-      <PageHeader title="Join the coalition">
-        <ul className="t-lead vcn-prose flex flex-col gap-space-1 text-ink-muted">
-          <li>Your profile in the Directory, claimed and verified.</li>
-          <li>Your news on the county feed.</li>
-          <li>A seat at the table when the coalition speaks to the county.</li>
-        </ul>
-      </PageHeader>
+      <PageHeader
+        title="Join the coalition"
+        lead="As a member, you get a verified profile in the Directory, post your stories to News and sign the positions we take to the county."
+      />
 
       <Section aria-labelledby="plans-heading" className="pt-0 md:pt-0">
         <Container>

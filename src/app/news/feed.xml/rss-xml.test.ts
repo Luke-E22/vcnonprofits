@@ -89,7 +89,7 @@ describe('rssDocument', () => {
   const channel = {
     title: 'Ventura County Nonprofits News',
     link: 'https://vcnonprofits.org/news',
-    description: "What members publish and the coalition's own announcements, in one feed.",
+    description: 'Stories from members and announcements from the coalition, in one feed.',
     language: 'en-us',
     lastBuildDate: new Date('2026-10-16T18:30:00Z'),
     selfUrl: 'https://vcnonprofits.org/news/feed.xml',

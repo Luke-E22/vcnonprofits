@@ -81,8 +81,8 @@ function NextSteps({ claim, organization }: Pick<WelcomeView, 'claim' | 'organiz
         <ol className="t-body vcn-prose flex list-decimal flex-col gap-space-2 pl-space-5 text-ink">
           <li>Finish your claim, so the profile shows as verified.</li>
           <li>
-            Once the claim is approved, your dashboard opens: edit your profile, post to News and
-            sign the Policy Agenda.
+            Once we approve the claim, you can edit your profile, post to News and sign the Policy
+            Agenda from your dashboard.
           </li>
         </ol>
         <div className="flex flex-wrap gap-space-3">
@@ -97,8 +97,8 @@ function NextSteps({ claim, organization }: Pick<WelcomeView, 'claim' | 'organiz
     return (
       <>
         <p className="t-body vcn-prose text-ink">
-          Let the person who claimed the profile know the membership is in place. The profile, News
-          posts and the membership are managed from their dashboard.
+          Let the person who claimed the profile know the membership is in place. They manage the
+          profile, News posts and membership from their dashboard.
         </p>
         <div className="flex flex-wrap gap-space-3">
           <Button variant="secondary" href={`/directory/${organization.slug}`}>
@@ -149,7 +149,7 @@ function Welcome({ view }: { view: WelcomeView }) {
           <Notice tone="gold" title="Your claim on this profile is pending.">
             <p>
               Membership and the claim are separate steps. Finish or check your claim on the claim
-              page; the profile shows as verified once it is approved.
+              page; the profile shows as verified once we approve it.
             </p>
           </Notice>
         ) : null}

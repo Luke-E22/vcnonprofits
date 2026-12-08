@@ -166,7 +166,7 @@ describe('GET /news/feed.xml', () => {
     expect(channel.title).toBe('Ventura County Nonprofits News');
     expect(channel.link).toBe(`${BASE}/news`);
     expect(channel.description).toBe(
-      "What members publish and the coalition's own announcements, in one feed.",
+      'Stories from members and announcements from the coalition, in one feed.',
     );
     expect(channel.description).not.toMatch(/county.s nonprofits|every nonprofit/i);
     expect(channel.language).toBe('en-us');

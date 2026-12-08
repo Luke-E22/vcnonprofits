@@ -288,7 +288,7 @@ describe('organizationRevoked', () => {
   it('states the IRS data fact and that nothing was deleted, without a legal conclusion', () => {
     const { text } = samples.organizationRevoked;
     expect(text).toContain('no longer lists Food Share of Ventura County as active');
-    expect(text).toContain('Nothing was deleted');
+    expect(text).toContain('We deleted nothing');
     expect(text.toLowerCase()).not.toContain('revoked');
   });
 });

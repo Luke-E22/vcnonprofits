@@ -236,7 +236,7 @@ export async function submitDomainClaim(
   }
 
   // The approval could not finish and was undone, so the pending row waits for an admin and
-  // claimReceived ("nothing on the profile changes until the claim is approved") is true. When
+  // claimReceived ("nothing on the profile changes until we approve the claim") is true. When
   // the undo failed too, that email would not be, so it is not sent.
   if (result.error !== 'partially_applied') await pendingNotice(false);
   return { status: 'pending', dispute: false };

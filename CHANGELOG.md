@@ -691,10 +691,19 @@ Luke asked for this on November 18, 2026.
 - Add the coalition's Organization JSON-LD to the root layout, once per page: name, url, founder and area served. It is an Organization rather than an NGO while the legal entity is open (SPEC 14 item 7), and has no sameAs, because the codebase names no social profile (src/lib/seo/organization.ts, src/app/layout.tsx).
 - Credit The Website Grant in the footer: "Website by Luke Erickson via The Website Grant", with a followed link to https://thewebsitegrant.com styled like the Luke Erickson link. Luke asked for this on November 21, 2026 (src/components/site/Footer.tsx).
 
+## Copy review
+
+Luke asked for this on December 1, 2026, after a stop-slop review of the public copy.
+
+- Rewrite the Join intro as one second-person sentence instead of three fragments, and update SPEC 5.7 to match (src/app/join/page.tsx).
+- Name who acts in the claim flow, Join success page, emails and Privacy: "when we decide", "until we approve the claim", "we pause posting", "we paused imports", "We deleted nothing" (src/components/claims, src/app/join/success/page.tsx, src/lib/email/templates, src/app/privacy/page.tsx).
+- Tighten the Featured card, the email note on Donor Match results, the results email opening, the About page and the News intro, which is also the RSS feed description (src/components/join/FeaturedCard.tsx, src/components/match/EmailMatchesForm.tsx, src/lib/email/templates/quiz-results.ts, src/app/about/page.tsx, src/app/news/feed.xml/news-feed.ts).
+
 ## Open questions for Luke
 
 Beyond SPEC.md section 14, which still stands in full:
 
+- Analytics: Privacy says the site counts page visits with Vercel Analytics, but the site runs on Netlify and loads no analytics script. The code supports Plausible once NEXT_PUBLIC_PLAUSIBLE_DOMAIN is set. Say which, if any, so Privacy can name it.
 - Filing import, blank missions: 46 of the 1,335 Form 990 and 990-EZ returns give no usable mission, and 39 of those have usable programs, which go in the description. A program line never replaces a filed mission, and none fills a blank one today. Say if the first program should fill a blank mission.
 - Filing import, email domain claims: a website the import wrote opens the instant email domain claim when it is the home page of its own domain, with only the automated site check behind it. Say if those claims should wait in the admin queue until someone has looked.
 - Filing import, near ties: only equal scores count as ties today. On the 3,291 eligible organizations and 300 sample donors in the final dry run, the top three results a donor can act on are 49.6% with exact ties, and would be 71.4% if scores within 0.03 counted as tied, at an average cost of 0.006 of score per changed slot. Say if near ties should count.

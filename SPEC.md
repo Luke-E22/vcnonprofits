@@ -245,7 +245,7 @@ Key/value for tunables: `match.results_count` (3), `match.featured_max_slots` (2
 - Coalition announcements (`source='coalition'`, `featured=true`) get the gold top rule.
 
 ### 5.7 Join `/join`
-- `display`: "Join the coalition". `lead` in the second person: what membership gets them, in three lines: a verified profile, your news on the county feed, a seat at the table.
+- `display`: "Join the coalition". `lead` in the second person: what membership gets them, in one sentence: a verified profile in the Directory, your stories in News, and your name on the positions the coalition takes to the county.
 - Plan cards, one primary button on the recommended plan only. Prices from Stripe Prices via env, never hardcoded in JSX. See section 8 for the tier structure. [CONFIRM prices].
 - Featured add-on card explains what Featured means in Donor Match, with the cap per cause area if one is set.
 - Checkout flow: pick plan, sign in by magic link if not signed in, pick the organization to attach (search by name or EIN), Stripe Checkout, back to `/join/success` which tells them the claim is pending if the org was not already claimed.

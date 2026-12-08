@@ -34,7 +34,7 @@ function DisputeNotice({ org }: { org: ClaimOrganization }) {
     <Notice tone="gold" title="This profile is already claimed.">
       <p>
         If you run {org.name}, you can still claim it. Your claim goes to an admin as a dispute, and
-        we will email you when it is decided.
+        we will email you when we decide.
       </p>
     </Notice>
   );
@@ -65,7 +65,7 @@ function SignedOut({ org, preview }: { org: ClaimOrganization; preview: boolean 
           <p className="t-body-strong">A document</p>
           <p className="t-body">
             Upload an IRS determination letter or a board resolution that names you. We review it by
-            hand and email you when it is decided.
+            hand and email you when we decide.
           </p>
         </li>
       </ol>
@@ -167,7 +167,7 @@ function OpenClaim({
         </h2>
         <p className="t-body vcn-prose">
           An IRS determination letter or a board resolution that names you. We review it by hand and
-          email you when it is decided. Nothing on the profile changes until then.
+          email you when we decide. Nothing on the profile changes until then.
         </p>
         <DocumentClaimForm
           slug={org.slug}
@@ -233,8 +233,8 @@ export function ClaimPanel({ org, state, viewer }: ClaimPanelProps) {
           <Notice tone="pacific" title="Your claim is with us.">
             <p>
               {state.dispute
-                ? 'Someone else already holds this profile, so an admin will look at both claims. We will email you when it is decided.'
-                : 'We review every claim by hand and will email you when it is decided. Nothing on the profile changes until then.'}
+                ? 'Someone else already holds this profile, so an admin will look at both claims. We will email you when we decide.'
+                : 'We review every claim by hand and will email you when we decide. Nothing on the profile changes until then.'}
             </p>
             <p>Sent {formatDateLong(state.claim.created_at)}.</p>
           </Notice>

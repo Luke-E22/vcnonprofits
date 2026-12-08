@@ -204,10 +204,10 @@ describe('createNotifier', () => {
     expect(sent[0]).toMatchObject({
       from: FROM,
       to: 'director@example.org',
-      subject: 'Your profile for Oxnard Learning Center is hidden for now',
+      subject: 'We have hidden the Oxnard Learning Center profile for now',
     });
     expect(sent[0].text).toContain('no longer lists Oxnard Learning Center as active');
-    expect(sent[0].html).toContain('Nothing was deleted');
+    expect(sent[0].html).toContain('We deleted nothing');
     expect(lines.at(-1)).toMatch(/member notified$/);
     expect(lines.join('\n')).not.toContain('director@example.org');
   });

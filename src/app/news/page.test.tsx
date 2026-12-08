@@ -128,7 +128,7 @@ describe('/news', () => {
   it('has the News title and description', () => {
     expect(metadata.title).toBe('News');
     expect(metadata.description).toBe(
-      "What members publish and the coalition's own announcements, in one feed.",
+      'Stories from members and announcements from the coalition, in one feed.',
     );
   });
 
@@ -143,7 +143,7 @@ describe('/news', () => {
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
     expect(screen.getByRole('heading', { level: 1, name: 'News' })).toBeInTheDocument();
     expect(
-      screen.getByText("What members publish and the coalition's own announcements, in one feed."),
+      screen.getByText('Stories from members and announcements from the coalition, in one feed.'),
     ).toBeInTheDocument();
     const rss = screen.getByRole('link', { name: 'Subscribe by RSS' });
     expect(rss).toHaveAttribute('href', '/news/feed.xml');

@@ -105,16 +105,16 @@ export default async function AboutPage() {
       <AboutSection id="what-we-are" title="What we are" first>
         <div className="t-body vcn-prose flex flex-col gap-space-4">
           <p>
-            We bring nonprofits across the county together so they can speak with one voice to city
-            councils, the Board of Supervisors and state agencies, and so donors, officials and the
-            press can find them in one place.
+            We bring nonprofits across the county together to speak with one voice to city councils,
+            the Board of Supervisors and state agencies. We also put them in one place, so donors,
+            officials and the press can find them.
           </p>
           <p>
-            The coalition works through four parts. The Policy Agenda sets out the positions we take
-            and how many organizations signed each one. The Directory lists nonprofits across the
-            county, drawn from public IRS records, and every listing is free. News carries what
-            members publish and the coalition&apos;s own announcements. Donor Match is a short quiz
-            that points donors to organizations that fit what they care about.
+            The Policy Agenda sets out the positions we take and how many organizations signed each
+            one. The Directory lists nonprofits across the county, drawn from public IRS records,
+            and every listing is free. News carries what members publish and the coalition&apos;s
+            own announcements. Donor Match is a short quiz that points donors to organizations that
+            fit what they care about.
           </p>
           {/* Luke's copy of November 18, 2026. It names Startup Ventura, a founding partner, as
               Luke's organization; SPEC 5.8 otherwise names founding partners only with their

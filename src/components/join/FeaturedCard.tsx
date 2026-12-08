@@ -41,10 +41,10 @@ export function FeaturedCard({ price, capPerCause, organization, fullCauses }: F
         <Tag tone="gold">Featured</Tag>
       </div>
       <p className="t-body vcn-prose text-ink">
-        Featured can put your nonprofit at the top of Donor Match results, with the gold Featured
-        tag, when it clears the minimum match score for what a donor told us. Every results page
-        tells donors which organizations are Featured and that each one also had to match their
-        answers.
+        With Featured, your nonprofit can appear at the top of Donor Match results, under the gold
+        Featured tag, when it meets the minimum match score for a donor&apos;s answers. We label
+        Featured organizations on every results page and tell donors that each one also had to match
+        their answers.
       </p>
       <p className={price?.formatted ? 't-heading-3 text-ink' : 't-body-strong text-ink-muted'}>
         {planPriceText(price)}

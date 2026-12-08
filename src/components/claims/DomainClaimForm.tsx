@@ -21,7 +21,7 @@ export function DomainClaimForm({ slug, domain, dispute }: DomainClaimFormProps)
   if (state.status === 'pending') {
     return (
       <Notice tone="pacific" title="Your claim is with us.">
-        <p>We will email you when it is decided.</p>
+        <p>We will email you when we decide.</p>
       </Notice>
     );
   }

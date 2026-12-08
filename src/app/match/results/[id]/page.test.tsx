@@ -323,7 +323,7 @@ describe('/match/results/[id]', () => {
     expect(screen.getByRole('button', { name: 'Copy a link to share' })).toBeInTheDocument();
     const field = screen.getByLabelText('Email me my matches');
     expect(field).toHaveAttribute('type', 'email');
-    expect(field).toHaveAccessibleDescription(/We use it for nothing else\./);
+    expect(field).toHaveAccessibleDescription(/We use your email only to send these matches./);
     expect(screen.getByRole('button', { name: 'Send my matches' })).toBeInTheDocument();
   });
 

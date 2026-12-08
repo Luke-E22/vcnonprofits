@@ -42,9 +42,9 @@ describe('notifyHiddenProfile', () => {
       html: string;
     };
     expect(message.to).toBe('director@example.org');
-    expect(message.subject).toBe('Your profile for Oxnard Learning Center is hidden for now');
+    expect(message.subject).toBe('We have hidden the Oxnard Learning Center profile for now');
     expect(message.text).toContain('no longer lists Oxnard Learning Center as active');
-    expect(message.text).toContain('Nothing was deleted');
+    expect(message.text).toContain('We deleted nothing');
 
     sendEmailMock.mockResolvedValueOnce({ skipped: true, reason: 'RESEND_API_KEY is not set' });
     expect(await notifyHiddenProfile(organization)).toBe(false);
@@ -56,7 +56,7 @@ describe('notifyHiddenProfile', () => {
     sendEmailMock.mockResolvedValueOnce({ sent: true, id: 'em_2' });
     expect(await notifyHiddenProfile({ ...organization, reason: 'unknown' })).toBe(true);
     const message = sendEmailMock.mock.calls[0][0] as { to: string; subject: string };
-    expect(message.subject).toBe('Your profile for Oxnard Learning Center is hidden for now');
+    expect(message.subject).toBe('We have hidden the Oxnard Learning Center profile for now');
   });
 
   it('sends nothing when the member has no email', async () => {

@@ -10,9 +10,9 @@ export function claimReceived({ orgName, name }: ClaimReceivedInput): EmailConte
     blocks: [
       paragraph(greeting),
       paragraph(
-        `We received your claim for ${orgName}. We review every claim by hand and will email you when it is decided.`,
+        `We received your claim for ${orgName}. We review every claim by hand and will email you when we decide.`,
       ),
-      paragraph('Nothing on the profile changes until the claim is approved.'),
+      paragraph('Nothing on the profile changes until we approve the claim.'),
       paragraph('If you have a question, reply to this email.'),
     ],
   });

@@ -9,7 +9,7 @@ export function paymentFailed({ orgName, portalUrl }: PaymentFailedInput): Email
     blocks: [
       paragraph(`We could not collect the membership payment for ${orgName}.`),
       paragraph(
-        'Your profile stays verified. If the payment is not settled within 14 days, posting pauses and Featured placement is removed until it is.',
+        'Your profile stays verified. If the payment still has not gone through after 14 days, we pause posting and remove Featured placement until it does.',
       ),
       button('Update your billing details', portalUrl),
       paragraph('If you already fixed this, you can ignore this email.'),

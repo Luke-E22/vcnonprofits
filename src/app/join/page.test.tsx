@@ -82,7 +82,9 @@ describe('/join', () => {
     expect(
       screen.getByRole('heading', { level: 1, name: 'Join the coalition' }),
     ).toBeInTheDocument();
-    expect(screen.getByText('Your news on the county feed.')).toBeInTheDocument();
+    expect(
+      screen.getByText(/^As a member, you get a verified profile in the Directory/),
+    ).toBeInTheDocument();
     expect(screen.getAllByText('Pricing to be confirmed')).toHaveLength(4);
     for (const tier of ['quarterly', 'monthly', 'weekly']) {
       expect(screen.getByRole('link', { name: `Choose the ${tier} plan` })).toHaveAttribute(

@@ -60,8 +60,7 @@ export function EmailMatchesForm({ resultId, action }: EmailMatchesFormProps) {
           aria-describedby={NOTE_ID}
         />
         <p id={NOTE_ID} className="t-caption text-ink-muted">
-          This is the only place we ask for your email, and only to send these matches. We use it
-          for nothing else.
+          We use your email only to send these matches.
         </p>
       </div>
       <div>

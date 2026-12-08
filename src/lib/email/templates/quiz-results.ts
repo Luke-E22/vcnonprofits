@@ -44,7 +44,7 @@ export function quizResults({ resultsUrl, matches }: QuizResultsInput): EmailCon
   return composeEmail({
     subject: 'Your Donor Match results',
     blocks: [
-      paragraph('Here are the organizations that fit what you told us.'),
+      paragraph('These organizations fit what you told us.'),
       entries(matches.map(entryFor)),
       caption(FEATURED_DISCLOSURE),
       button('See your results', resultsUrl),

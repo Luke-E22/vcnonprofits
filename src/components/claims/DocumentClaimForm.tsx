@@ -67,7 +67,7 @@ export function DocumentClaimForm({ slug, orgId, userId, primary }: DocumentClai
   if (state.status === 'pending') {
     return (
       <Notice tone="pacific" title="Your claim is with us.">
-        <p>We review every claim by hand and will email you when it is decided.</p>
+        <p>We review every claim by hand and will email you when we decide.</p>
       </Notice>
     );
   }

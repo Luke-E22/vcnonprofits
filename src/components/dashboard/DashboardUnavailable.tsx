@@ -26,7 +26,7 @@ export function DashboardUnavailable({ reason }: { reason: DashboardUnavailableR
       <Notice tone="gold" title="Your profile is not attached to an organization.">
         <p>
           Find your organization in the <Link href="/directory">Directory</Link> and claim its
-          profile. Once the claim is approved, you manage it here.
+          profile. Once we approve the claim, you manage it here.
         </p>
       </Notice>
     );

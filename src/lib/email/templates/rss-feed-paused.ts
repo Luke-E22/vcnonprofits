@@ -13,7 +13,7 @@ export function rssFeedPaused({
     subject: 'Your RSS feed is paused',
     blocks: [
       paragraph(
-        `We could not fetch the feed for ${orgName} ${PAUSE_AFTER_FAILURES} times in a row, so imports from it are paused.`,
+        `We could not fetch the feed for ${orgName} ${PAUSE_AFTER_FAILURES} times in a row, so we paused imports from it.`,
       ),
       paragraph(`Feed: ${feedUrl}`),
       paragraph(

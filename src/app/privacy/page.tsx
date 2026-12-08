@@ -19,17 +19,17 @@ export default function PrivacyPage() {
   return (
     <LegalDraftPage
       title="Privacy"
-      lead="What this site collects and what it does with it."
+      lead="The information we collect and how we use it."
       sections={[
         {
           id: 'what-we-collect',
           heading: 'What we collect',
-          body: 'Donor Match stores your answers and your matches, and collects your email address only if you ask to have your results emailed to you. If you sign in, we keep the email address you sign in with. If you claim a profile, we also keep the note you write and any document you upload to verify the claim. If you join the Featured waitlist, we keep the email address you give and the cause area you chose. Members publish their profile details, logo and News stories on the site, including stories imported from a feed they connect. When an organization signs a Policy Agenda position, its name and city appear on that position while its profile is public. Membership is paid through Stripe, which holds the card details; this site never receives them. The site counts page visits with Vercel Analytics.',
+          body: 'Donor Match stores your answers and your matches, and collects your email address only if you ask to have your results emailed to you. If you sign in, we keep the email address you sign in with. If you claim a profile, we also keep the note you write and any document you upload to verify the claim. If you join the Featured waitlist, we keep the email address you give and the cause area you chose. Members publish their profile details, logo and News stories on the site, including stories imported from a feed they connect. When an organization signs a Policy Agenda position, its name and city appear on that position while its profile is public. You pay for membership through Stripe, which holds the card details; this site never receives them. The site counts page visits with Vercel Analytics.',
         },
         {
           id: 'how-we-use-it',
           heading: 'How we use it',
-          body: 'A donor email address is used only to send the results that donor asked for and for nothing else. The email address you sign in with is used to sign you in and to write to you about your profile, claim, membership and News feed. A claim document is kept private: only the person who uploaded it and the people who review claims can open it, and it is used only to decide the claim.',
+          body: 'We use a donor email address only to send the results that donor asked for. We use the email address you sign in with to sign you in and to write to you about your profile, claim, membership and News feed. We keep a claim document private: only the person who uploaded it and the people who review claims can open it, and we use it only to decide the claim.',
         },
         {
           id: 'your-choices',
